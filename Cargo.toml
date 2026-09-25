@@ -26,3 +26,6 @@ name = "dux-scan"
 path = "dux/scanner.rs"
 
 # --- future scripts: add a [[bin]] block here ---
+
+[workspace]
+members = ["photo/engine"]

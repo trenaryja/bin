@@ -64,6 +64,8 @@ async function resolveMode(): Promise<TsMode> {
 cleanBunTemp()
 intro(`${pkg.name} build`)
 const tsMode = await resolveMode()
+// Before TypeScript: `--compile` embeds the engine libraries cargo builds.
+await Promise.all([buildRust(), buildGo()])
 
 // ── TypeScript ────────────────────────────────────────────────────────────────
 
@@ -139,7 +141,7 @@ async function buildRust(): Promise<void> {
 	const rustTarget = targets.find((t): t is RustTarget => t.lang === 'rust')
 	const crate = rustTarget?.crate ?? '.'
 
-	const proc = Bun.spawn(['cargo', 'build', '--release'], {
+	const proc = Bun.spawn(['cargo', 'build', '--release', '--workspace'], {
 		cwd: join(ROOT, crate),
 		stdout: 'ignore',
 		stderr: 'pipe',
@@ -188,8 +190,6 @@ async function buildGo(): Promise<void> {
 		}),
 	)
 }
-
-await Promise.all([buildRust(), buildGo()])
 
 const serviceTargets = tsTargets.filter((target) => target.service)
 
