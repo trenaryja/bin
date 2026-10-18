@@ -93,15 +93,19 @@ async function searchPrompt(ecosystem: Ecosystem): Promise<symbol | string[]> {
 
 		fetchId += 1
 		const currentId = fetchId
-		debounceTimer = setTimeout(async () => {
-			const results = await searchPackages(input, ecosystem)
-			// Only update if this is still the latest search
-			if (currentId !== fetchId) return
-			searchResults = results.map((r: SearchResult) => ({
-				value: r.name,
-				label: r.name + (r.version ? chalk.dim(`@${r.version}`) : ''),
-				hint: r.description ?? undefined,
-			}))
+		debounceTimer = setTimeout(() => {
+			// A failed fetch reads as no results, the same as a registry's non-ok answer.
+			void searchPackages(input, ecosystem)
+				.catch(() => [])
+				.then((results) => {
+					// Only update if this is still the latest search
+					if (currentId !== fetchId) return
+					searchResults = results.map((r: SearchResult) => ({
+						value: r.name,
+						label: r.name + (r.version ? chalk.dim(`@${r.version}`) : ''),
+						hint: r.description ?? undefined,
+					}))
+				})
 		}, 200)
 	})
 
