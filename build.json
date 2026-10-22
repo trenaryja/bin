@@ -16,6 +16,7 @@
 		{ "lang": "typescript", "entry": "sayx/sayx.tsx", "output": "sayx" },
 		{ "lang": "typescript", "entry": "cosmigen/cli.ts", "output": "cosmigen" },
 		{ "lang": "typescript", "entry": "dux/dux.tsx", "output": "dux" },
-		{ "lang": "typescript", "entry": "hub/cli.ts", "output": "hub" }
+		{ "lang": "typescript", "entry": "hub/cli.ts", "output": "hub" },
+		{ "lang": "typescript", "entry": "mounts/cli.ts", "output": "mounts" }
 	]
 }
