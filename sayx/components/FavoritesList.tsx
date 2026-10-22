@@ -70,7 +70,7 @@ export function FavoritesList({ favorites, config, cursor, onRemove }: Favorites
 						</Box>
 					)}
 
-					{selectedMeta?.tags.length && (
+					{!!selectedMeta?.tags.length && (
 						<Box flexWrap='wrap' gap={1} marginTop={1}>
 							{selectedMeta.tags.map((tag) => (
 								<Text key={tag} color='blue'>

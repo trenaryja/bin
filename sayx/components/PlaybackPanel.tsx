@@ -94,7 +94,7 @@ export function PlaybackPanel({
 							{selectedMeta.bio}
 						</Text>
 					)}
-					{selectedMeta?.tags.length && (
+					{!!selectedMeta?.tags.length && (
 						<Box flexWrap='wrap' gap={1} marginTop={0}>
 							{selectedMeta.tags.map((tag) => (
 								<Text key={tag} color='blue'>
