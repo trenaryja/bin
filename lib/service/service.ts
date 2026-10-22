@@ -6,7 +6,7 @@ import { basename, join } from 'path'
 import buildConfig from '../../build.json'
 
 const ROOT = join(import.meta.dir, '../..')
-const VERBS = ['serve', 'status', 'logs', 'start', 'stop', 'restart'] as const
+const VERBS = ['serve', 'install', 'status', 'logs', 'start', 'stop', 'restart'] as const
 
 type Verb = (typeof VERBS)[number]
 
@@ -63,8 +63,8 @@ const bootstrap = async (name: string) => {
 }
 
 /** Runs `<program> serve` under launchd with the installing shell's PATH — launchd's own has no Homebrew. */
-export const installService = async (name: string, program: string) => {
-	const { plist, log } = agent(name)
+const installService = async (name: string, program: string) => {
+	const { plist } = agent(name)
 	const desired = plistFor(name, program)
 	mkdirSync(join(homedir(), 'Library/LaunchAgents'), { recursive: true })
 	mkdirSync(join(homedir(), 'Library/Logs'), { recursive: true })
@@ -75,18 +75,20 @@ export const installService = async (name: string, program: string) => {
 		await Bun.write(plist, desired)
 		await bootstrap(name)
 	}
-
-	return { plist, log }
 }
 
 /**
  * - Symlinked targets see their real entry path, not the .bin/ name, so look it up in build.json.
  * - Compiled targets have no entry path on disk, so they're named after the binary.
  */
-const serviceName = (entryPath: string) =>
-	buildConfig.targets.find(
+const resolveService = (entryPath: string) => {
+	const output = buildConfig.targets.find(
 		(target) => 'entry' in target && typeof target.entry === 'string' && join(ROOT, target.entry) === entryPath,
-	)?.output ?? basename(process.execPath)
+	)?.output
+	return output
+		? { name: output, program: join(ROOT, '.bin', output) }
+		: { name: basename(process.execPath), program: process.execPath }
+}
 
 const pickVerb = async (name: string): Promise<Verb> => {
 	const argument = process.argv[2]
@@ -102,15 +104,19 @@ const pickVerb = async (name: string): Promise<Verb> => {
 	return answer
 }
 
-/** `serve` runs in the foreground (what launchd calls); every other verb manages the LaunchAgent. Pass `import.meta.path`. */
+/** `serve` runs in the foreground (what launchd calls); `install` points the LaunchAgent at this checkout; the rest manage it. Pass `import.meta.path`. */
 export const runService = async (entryPath: string, serve: () => unknown) => {
-	const name = serviceName(entryPath)
+	const { name, program } = resolveService(entryPath)
 	const { target, plist, log } = agent(name)
 	const verb = await pickVerb(name)
 
 	if (verb === 'serve') return serve()
+	if (verb === 'install') {
+		await installService(name, program)
+		return console.log(`${name} running from ${program} · logs at ${log}`)
+	}
 	if (!existsSync(plist)) {
-		console.error(`${name} has no LaunchAgent yet — add "service": true to its build.json target and build`)
+		console.error(`${name} has no LaunchAgent yet — run \`${name} install\``)
 		process.exit(1)
 	}
 
