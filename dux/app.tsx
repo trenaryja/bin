@@ -42,6 +42,10 @@ export function renderBar(size: number, total: number, width: number): string {
 
 // ── Hook: useScanner ─────────────────────────────────────────────────────────
 
+/** `??=` in a hook makes React Compiler skip it, and `x = x ?? y` still does. */
+const timerOrStart = (timer: ReturnType<typeof setTimeout> | null, start: () => ReturnType<typeof setTimeout>) =>
+	timer ?? start()
+
 function useScanner(targetPath: string, showHidden: boolean, maxDepth?: number) {
 	const [entryCount, setEntryCount] = useState(0)
 	const [skippedCount, setSkippedCount] = useState(0)
@@ -94,7 +98,7 @@ function useScanner(targetPath: string, showHidden: boolean, maxDepth?: number) 
 			}
 
 			// Debounce renders to every 50ms during scan
-			flushTimer ??= setTimeout(flush, 50)
+			flushTimer = timerOrStart(flushTimer, () => setTimeout(flush, 50))
 		})
 
 		let errorBuffer = ''
@@ -107,17 +111,19 @@ function useScanner(targetPath: string, showHidden: boolean, maxDepth?: number) 
 			}
 
 			// Debounce stderr renders to batch rapid permission errors
-			errorFlushTimer ??= setTimeout(() => {
-				errorFlushTimer = null
-				const pending = errorBuffer
-				errorBuffer = ''
-				setError((prev) => {
-					if (prev && prev.length >= MAX_ERROR_LENGTH) return prev
-					const current = (prev ?? '') + pending
-					return current.length > MAX_ERROR_LENGTH ? `${current.slice(0, MAX_ERROR_LENGTH)}…` : current
-				})
-				setRenderTick((n) => n + 1)
-			}, 100)
+			errorFlushTimer = timerOrStart(errorFlushTimer, () =>
+				setTimeout(() => {
+					errorFlushTimer = null
+					const pending = errorBuffer
+					errorBuffer = ''
+					setError((prev) => {
+						if (prev && prev.length >= MAX_ERROR_LENGTH) return prev
+						const current = (prev ?? '') + pending
+						return current.length > MAX_ERROR_LENGTH ? `${current.slice(0, MAX_ERROR_LENGTH)}…` : current
+					})
+					setRenderTick((n) => n + 1)
+				}, 100),
+			)
 		})
 
 		child.on('close', () => {
