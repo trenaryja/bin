@@ -97,6 +97,8 @@ github.com/ollama/ollama v0.40.19 h1:nRMxNGjhVQM9Ruc5Ol78/ej9cQnH83j1ZIEnp2qj8j8
 github.com/ollama/ollama v0.40.19/go.mod h1:VB1qenaqFHAY/oJ9tMYSg9cJjehUpa9gL45FzN4/rsg=
 github.com/ollama/ollama v0.40.21 h1:XlSkCKlRFD6K3eI7UmfumFwixh3FdNGbdP7dOD6ETEQ=
 github.com/ollama/ollama v0.40.21/go.mod h1:htdKX8rnftDuS6DlxinM7x2qXZo2c4gVtYz8/TzWm2Q=
+github.com/ollama/ollama v0.40.22 h1:r8EUtIkh2TnfwmLdCdUYfrIl8K+qcSzFfR64JvfGX/c=
+github.com/ollama/ollama v0.40.22/go.mod h1:htdKX8rnftDuS6DlxinM7x2qXZo2c4gVtYz8/TzWm2Q=
 github.com/pkg/diff v0.0.0-20210226163009-20ebb0f2a09e/go.mod h1:pJLUxLENpZxwdsKMEsNbx1VGcRFpLqf3715MtcvvzbA=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
