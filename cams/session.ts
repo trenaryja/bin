@@ -1,0 +1,500 @@
+import * as R from 'remeda'
+import { type Chosen, type GroupState, type PhoneGroup, phoneGroup } from './android'
+import { severe } from './caps'
+import { frameMs, type Latency, SYNC_NOT_APPLIED } from './clock'
+import { controlMemory, parseSettings } from './controls'
+import {
+	type Canvas,
+	type Decoder,
+	type Feed,
+	feedName,
+	feedSpec,
+	type Group,
+	groupOf,
+	HEADLESS_CANVAS,
+	type Held,
+	isAudio,
+	MIC,
+	type Orient,
+	SCREEN,
+	type Stream,
+	type StreamOptions,
+} from './core'
+import { type Due, encoderSeam } from './encoderSeam'
+import { failoverPlan, stoppable } from './failover'
+import { applyGroupState } from './groupState'
+import type { Log } from './log'
+import { type ObsLink, removeObsSources, syncObsFeeds, withObs } from './obs'
+import { serialQueue } from './queue'
+import { reconciler, settled } from './reconcile'
+import { groupKey, markFeed, recoverFeeds } from './recover'
+import { type Remembered, rememberedFile } from './remembered'
+import { type FeedStatus, type PhoneHealth, type SessionStatus, startAgain } from './status'
+import { floorWarner, missesWhileLive } from './steer'
+import { COOL_HOLD_MS, screenCap } from './thermal'
+import { obsView, tileListener } from './tiles'
+import { feedServing, pipeVerbs } from './viewer'
+import { watchHealth } from './watch'
+
+/** What each feed's camera holds below its phone's floors (`missesWhileLive`), by phone and stream. */
+const floorMisser =
+	(
+		feeds: ReadonlyMap<string, FeedStatus>,
+		chosen: ReadonlyMap<string, Chosen>,
+		options: (phone: string) => StreamOptions,
+	) =>
+	(phone: string, stream: Stream) => {
+		const name = feedName({ phone, stream })
+		return missesWhileLive(feeds.get(name)?.state === 'live', chosen.get(name), options(phone).steer.floors)
+	}
+
+const streamingPhones = (groups: Iterable<{ phone: string; streams: readonly Stream[] }>) =>
+	new Set([...groups].filter(({ streams }) => streams.length > 0).map(({ phone }) => phone))
+
+/** A session's status: every feed (a picture's with its arriving rate) with its latency, streaming phones' health, each phone's orientation. */
+const sessionStatus = ({
+	feeds,
+	rate,
+	latency,
+	health,
+	streaming,
+	orient,
+	settings,
+	below,
+	learned,
+}: {
+	feeds: ReadonlyMap<string, FeedStatus>
+	rate: (name: string) => number | undefined
+	latency: (name: string) => Latency | undefined
+	health: Iterable<[string, PhoneHealth]>
+	streaming: Set<string>
+	orient: { of: (phone: string) => Orient; changed: Iterable<string> }
+	settings: (feed: Feed) => Record<string, string>
+	below: (feed: Feed) => string[]
+	learned: (feed: Feed) => string[]
+}): SessionStatus => ({
+	feeds: Array.from(feeds.values(), (status) => {
+		const lag = latency(feedName(status.feed))
+		if (isAudio(status.feed.stream)) return { ...status, ...(lag && { latency: lag }) }
+		const set = settings(status.feed)
+		const misses = below(status.feed)
+		const kept = learned(status.feed)
+		return {
+			...status,
+			arriving: rate(feedName(status.feed)),
+			...(lag && { latency: lag }),
+			...(!R.isEmpty(set) && { settings: set }),
+			...(misses.length > 0 && { below: misses }),
+			...(kept.length > 0 && { learned: kept }),
+		}
+	}),
+	phones: R.pick(Object.fromEntries(health), [...streaming]),
+	orient: Object.fromEntries(
+		R.unique([...feeds.values().map(({ feed }) => feed.phone), ...orient.changed]).map((phone) => [
+			phone,
+			orient.of(phone),
+		]),
+	),
+})
+
+/** A feed's latency, only while read, like the arriving rate: a feed no one reads has no frames to time. */
+const readLatency =
+	(rate: (name: string) => number | undefined, latencies: { of: (name: string, now: number) => Latency | undefined }) =>
+	(name: string) => (rate(name) === undefined ? undefined : latencies.of(name, performance.now()))
+
+/** What a session's status says of a feed's camera: the settings it holds, those below its phone's floors, those recovery learned. */
+const feedNotes = (
+	settings: ReturnType<typeof controlMemory>,
+	missesOf: ReturnType<typeof floorMisser>,
+	recovery: ReturnType<typeof recoveryFor>,
+) => ({
+	settings: ({ phone, stream }: Feed) => settings.of(phone, stream),
+	below: ({ phone, stream }: Feed) => missesOf(phone, stream),
+	learned: ({ phone, stream }: Feed) => recovery.learnedOf(phone, stream),
+})
+
+/** Recovery for a session's feeds: steered by its phones' `options`, and told each reading of their camera services (`health`). */
+const recoveryFor = ({
+	options,
+	health,
+	...rest
+}: Omit<Parameters<typeof recoverFeeds>[0], 'health' | 'steer' | 'relay' | 'dynamicRange'> & {
+	options: (phone: string) => StreamOptions
+	health: ReturnType<typeof watchHealth>
+}) => {
+	const recovery = recoverFeeds({
+		...rest,
+		health: health.of,
+		steer: (phone) => options(phone).steer,
+		relay: (phone) => options(phone).relay,
+		dynamicRange: (phone) => options(phone).dynamicRange,
+	})
+	health.memory((phone, { cameraKb }) => recovery.heard(phone, cameraKb))
+	return recovery
+}
+
+/** A group's server options at each start: its phone's, turned (`orientOf`) and steered by recovery, with the encoders the phone's other groups hold; a screen starting beside them at thermal severe is held to them (`screenCap`). */
+const groupOptions =
+	({
+		recovery,
+		options,
+		orientOf,
+		held,
+		health,
+		log,
+	}: {
+		recovery: ReturnType<typeof recoveryFor>
+		options: (phone: string) => StreamOptions
+		orientOf: (phone: string) => Orient
+		held: (phone: string, group: Group) => Held[]
+		health: Pick<ReturnType<typeof watchHealth>, 'of'>
+		log: Log
+	}) =>
+	(phone: string, group: Group) =>
+	(running: readonly Stream[]): StreamOptions => {
+		const beside = held(phone, group)
+		const hold = group === SCREEN ? screenCap(beside, severe(health.of(phone)), options(phone).steer) : undefined
+		const steered = recovery.cap(phone, running, { ...options(phone), orient: orientOf(phone) }, hold)
+		if (hold)
+			log(
+				`${SCREEN} starts at thermal ${health.of(phone)?.thermal} beside ${beside.map(({ stream }) => stream).join('+')}; held to at most ${steered.fps} fps, ${Math.max(steered.width, steered.height)}x${Math.min(steered.width, steered.height)}, back up once below severe for ${COOL_HOLD_MS / 1000} s`,
+				{ phone },
+			)
+		return { ...recovery.route(phone, running, steered), held: beside }
+	}
+
+/** Restarts `phone`'s `group` behind every queued change, if it is still due once its turn comes (`due`, what `encoderSeam` calls): its refused streams that come `back`, through `reconcile`; a `stepUp`, on the streams it runs. */
+const stepUp =
+	({
+		feeds,
+		groups,
+		enqueue,
+		reconcile,
+		changed,
+		log,
+	}: {
+		feeds: Map<string, FeedStatus>
+		groups: ReadonlyMap<string, { runner: PhoneGroup; streams: readonly Stream[] }>
+		enqueue: (what: string, run: () => Promise<void>) => Promise<void>
+		reconcile: () => Promise<void>
+		changed: () => void
+		log: Log
+	}) =>
+	(phone: string, group: Group, due: () => Due) => {
+		void enqueue('stepping a feed back up', async () => {
+			const restarting = due()
+			if (!restarting) return
+			if ('back' in restarting) {
+				const why = 'starting again: what it was refused beside is off'
+				return startAgain({ feeds, log, changed }, { phone, streams: restarting.back }, why, reconcile)
+			}
+			const stepping = groups.get(groupKey(phone, group))
+			if (stepping && stepping.streams.length > 0) await stepping.runner.set(stepping.streams)
+		})
+	}
+
+/** The session's encoder seam (`encoderSeam`): a group's ceiling is its phone's options under what recovery learned for its streams, a stall's retry brings its feed back, and restarts queue as `stepUp`. */
+const sessionSeam = ({
+	recovery,
+	options,
+	...rest
+}: Parameters<typeof stepUp>[0] & {
+	recovery: ReturnType<typeof recoveryFor>
+	options: (phone: string) => StreamOptions
+}) =>
+	encoderSeam(
+		{
+			feeds: rest.feeds,
+			ceiling: (phone, group) =>
+				recovery.cap(phone, rest.groups.get(groupKey(phone, group))?.streams ?? [], options(phone)),
+			returns: (feed) => recovery.returning(feedName(feed)),
+		},
+		stepUp(rest),
+	)
+
+const cameraVerbs = ({
+	feeds,
+	groups,
+	listeners,
+	orients,
+	settings,
+	enqueue,
+	changed,
+	reconcile,
+	status,
+}: {
+	feeds: ReadonlyMap<string, FeedStatus>
+	groups: ReadonlyMap<string, { runner: PhoneGroup; streams: readonly Stream[] }>
+	listeners: Set<() => void>
+	orients: Map<string, Orient>
+	settings: ReturnType<typeof controlMemory>
+	enqueue: (what: string, run: () => Promise<void>) => Promise<void>
+	changed: () => void
+	reconcile: () => Promise<void>
+	status: () => SessionStatus
+}) => ({
+	/** Points `phone`'s cameras another way (`ORIENTS`); restarts them if streaming (~1.5 s), the mic untouched. */
+	orient: async (phone: string, orient: Orient) => {
+		const cameras = groups.get(groupKey(phone, 'camera'))
+		await enqueue('turning a phone', async () => {
+			orients.set(phone, orient)
+			changed()
+			// Running: restarted the new way round. Failed: retried, since the old way may have been what failed.
+			if (cameras && cameras.streams.length > 0) await cameras.runner.set(cameras.streams)
+			else await reconcile()
+		})
+		await settled(
+			feeds,
+			listeners,
+			(cameras?.streams ?? []).map((stream) => feedName({ phone, stream })),
+		)
+		return status()
+	},
+	/** Sets `feed`'s camera (`CONTROLS`), numbers eased over `ms`; kept across restarts, and every lens stream of that camera follows. */
+	adjust: (feed: Feed, words: readonly string[], ms: number) => {
+		if (groupOf(feed.stream) !== 'camera')
+			throw new Error(`${feedSpec(feed)} has no camera settings: \`cams set\` takes a camera or lens feed`)
+		if (!feeds.has(feedName(feed))) throw new Error(`${feedSpec(feed)} isn't in this session — \`cams on\` it first`)
+		const line = settings.ask(feed.phone, feed.stream, parseSettings(words), ms)
+		if (line) groups.get(groupKey(feed.phone, 'camera'))?.runner.control(line)
+		changed()
+		return status()
+	},
+})
+
+/** The OBS scene a session's feeds that are on show in, its canvas, how OBS draws them, and how it's reached (none, OBS's own). */
+type SessionObs = { scene: string; canvas: Canvas; labels: boolean; decode: Decoder; link?: ObsLink }
+
+/** Shows `feeds` that are on in OBS's `obs.scene` and hides the rest; with no `obs`, does nothing. */
+const obsSync = ({
+	obs,
+	feeds,
+	options,
+	chosen,
+	viewer,
+	portOf,
+	failover,
+	log,
+}: {
+	obs?: SessionObs
+	feeds: ReadonlyMap<string, FeedStatus>
+	options: (phone: string) => StreamOptions
+	chosen: ReadonlyMap<string, Chosen>
+	viewer: { url: (feed: Feed) => string }
+	portOf: (feed: Feed) => number | undefined
+	failover: ReadonlyMap<string, readonly Feed[]>
+	log: Log
+}) => {
+	let told = false
+	return async () => {
+		if (!obs) return
+		if (!told && obs.decode === 'obs' && feeds.values().some(({ feed }) => options(feed.phone).sync === 'aligned')) {
+			told = true
+			log(SYNC_NOT_APPLIED, { level: 'warning' })
+		}
+		return withObs(
+			(socket) => {
+				const { shown, hidden, slates, failovers } = obsView(feeds.values().toArray(), {
+					decode: obs.decode,
+					sizeOf: (feed) => R.pick(chosen.get(feedName(feed)) ?? obs.canvas, ['width', 'height']),
+					urlOf: viewer.url,
+					portOf,
+					fps: obs.canvas.fps,
+					shows: failoverPlan(feeds, failover).shows,
+				})
+				return syncObsFeeds(socket, obs.scene, { shown, hidden, labels: obs.labels, slates, failovers })
+			},
+			log,
+			obs.link?.open,
+		)
+	}
+}
+
+/** What a phone's group's state change does to the session: feeds and `chosen` follow it, floors are warned of, and a live group gets OBS, recovery, health and its remembered settings. */
+const groupUpdater =
+	({
+		feeds,
+		groups,
+		chosen,
+		settings,
+		warnFloors,
+		health,
+		recovery,
+		changed,
+		sync,
+	}: {
+		feeds: ReadonlyMap<string, FeedStatus>
+		groups: ReadonlyMap<string, { runner: PhoneGroup; streams: Stream[] | readonly Stream[] }>
+		chosen: Map<string, Chosen>
+		settings: ReturnType<typeof controlMemory>
+		warnFloors: (phone: string, streams: readonly Stream[]) => void
+		health: ReturnType<typeof watchHealth>
+		recovery: ReturnType<typeof recoveryFor>
+		changed: () => void
+		sync: () => void
+	}) =>
+	(phone: string, streams: readonly Stream[], state: GroupState) => {
+		applyGroupState({ feeds: feeds.values(), chosen }, phone, streams, state)
+		if (state.state === 'live') warnFloors(phone, streams)
+		// Streams that failed for good leave what the group runs, so turning one back on differs from it and starts it afresh.
+		const group = groups.get(groupKey(phone, groupOf(streams[0] ?? MIC)))
+		if (state.state === 'failed' && group) group.streams = group.streams.filter((stream) => !streams.includes(stream))
+		changed()
+		if (state.state !== 'live') return
+		// A camera's size is known once live, and a Media Source's port once forwarded: OBS catches up.
+		sync()
+		if (groupOf(streams[0] ?? MIC) === 'camera') recovery.ran(phone)
+		health.live(phone, state.serial)
+		for (const line of settings.replay(phone, streams)) group?.runner.control(line)
+	}
+
+/** A live set of feeds, each toggled at any time while the rest keep streaming; each phone's group restarts only when its own streams change, and every feed keeps one OBS source, hidden while off. `options` gives a phone's server options at each start of its server. */
+export const startSession = ({
+	obs,
+	resolve,
+	options,
+	failover = new Map(),
+	remembered = rememberedFile(),
+	log,
+}: {
+	/** None streams only to pipes. */
+	obs?: SessionObs
+	resolve: string
+	options: (phone: string) => StreamOptions
+	/** Each tile's backups by feed name (`failoverChains`): none, no failover. */
+	failover?: ReadonlyMap<string, readonly Feed[]>
+	/** Where phones' learned caps and relay paths persist: none, the user's cache. */
+	remembered?: Remembered
+	log: Log
+}) => {
+	const controller = new AbortController()
+	const feeds = new Map<string, FeedStatus>()
+	const groups = new Map<string, { phone: string; group: Group; runner: PhoneGroup; streams: readonly Stream[] }>()
+	const chosen = new Map<string, Chosen>()
+	/** Each phone's orientation where `orient` changed it from its `options`. */
+	const orients = new Map<string, Orient>()
+	const orientOf = (phone: string) => orients.get(phone) ?? options(phone).orient
+	const settings = controlMemory()
+	const listeners = new Set<() => void>()
+	const changed = () => {
+		for (const listener of listeners) listener()
+	}
+	const { enqueue, idle } = serialQueue(log)
+	const { portOf, hub, latencies, links, viewer } = feedServing({
+		feeds,
+		groups,
+		syncOf: (phone) => options(phone).sync,
+		frameMs: frameMs((obs?.canvas ?? HEADLESS_CANVAS).fps),
+		signal: controller.signal,
+		log,
+		pipe: (feed, sound) => self.stream(feed, { sound }),
+	})
+	const { run: syncObs, stop: stopSync } = stoppable(
+		obsSync({ obs, feeds, options, chosen, viewer, portOf, failover, log }),
+	)
+	const phones = () => streamingPhones(groups.values())
+	const health = watchHealth({ phones, log, changed })
+	const recovery = recoveryFor({ feeds, groups, chosen, ...links, options, health, enqueue, log, changed, remembered })
+
+	const seam = sessionSeam({ feeds, groups, enqueue, reconcile: () => reconcile(), changed, log, recovery, options })
+	listeners.add(seam.check)
+	const serverOptions = groupOptions({ recovery, options, orientOf, held: seam.starting, health, log })
+	const missesOf = floorMisser(feeds, chosen, options)
+	const warnFloors = floorWarner(log, missesOf)
+	const update = groupUpdater({
+		feeds,
+		groups,
+		chosen,
+		settings,
+		warnFloors,
+		health,
+		recovery,
+		changed,
+		sync: () => void enqueue('updating OBS', syncObs),
+	})
+
+	const reconcile = reconciler({
+		feeds,
+		groups,
+		listeners,
+		log,
+		runnerFor: (phone, group) =>
+			phoneGroup({
+				phone,
+				resolve,
+				owned: () => Array.from(groups.values(), (held) => held.runner.id),
+				options: serverOptions(phone, group),
+				log: (line, fields) => log(line, { phone, ...(group !== 'camera' && { stream: group }), ...fields }),
+				onState: (running, state) => update(phone, running, state),
+				onRefused: (running, refusal) => {
+					settings.forget(phone, running, refusal)
+					changed()
+				},
+				onOverloaded: (running, ran, why) => recovery.overloaded(phone, running, ran, why),
+			}),
+	})
+
+	listeners.add(tileListener(feeds, failover, { enqueue, sync: syncObs, reconcile, changed }))
+
+	const status = () =>
+		sessionStatus({
+			feeds,
+			rate: hub.rate,
+			latency: readLatency(hub.rate, latencies),
+			health: health.read(),
+			streaming: phones(),
+			orient: { of: orientOf, changed: orients.keys() },
+			...feedNotes(settings, missesOf, recovery),
+		})
+	const pipes = pipeVerbs({ feeds, hub, viewer, enqueue, changed, reconcile })
+	const self = {
+		/** Turns `targets` on or off (`toggle` flips each); off with none named turns every feed off. Resolves once each feed turned on is live or failing, or after `SETTLE_MS`. */
+		set: async (targets: Feed[], to: boolean | 'toggle') => {
+			const named = targets.length > 0 || to !== false ? targets : Array.from(feeds.values(), ({ feed }) => feed)
+			await enqueue('turning feeds on or off', async () => {
+				for (const feed of named)
+					markFeed(feeds, feed, (entry) => {
+						entry.on = to === 'toggle' ? !entry.on : to
+					})
+				changed()
+				await reconcile()
+				await syncObs()
+			})
+			await settled(feeds, listeners, named.map(feedName))
+			return status()
+		},
+		...pipes,
+		...cameraVerbs({
+			feeds,
+			groups,
+			listeners,
+			orients,
+			settings,
+			enqueue,
+			changed,
+			reconcile,
+			status,
+		}),
+		status,
+		watch: (listener: () => void) => {
+			listeners.add(listener)
+			return () => listeners.delete(listener)
+		},
+		close: async () => {
+			// Stopped on purpose: no feed is on, so none fails over or steps up, and no OBS sync runs while the sources are removed.
+			seam.close()
+			for (const feed of feeds.values()) feed.on = false
+			await stopSync()
+			health.close()
+			recovery.close()
+			await idle()
+			hub.close()
+			await Promise.all(groups.values().map(({ runner }) => runner.close()))
+			controller.abort()
+			await viewer.done
+			if (obs) await removeObsSources(obs.scene, feeds.keys().toArray(), obs.link?.running)
+		},
+	}
+	return self
+}
+export type Session = ReturnType<typeof startSession>

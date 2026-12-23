@@ -1,0 +1,124 @@
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import { sessionEventText, sessionRunning, streamFromSession } from './control'
+import { type Feed, feedSpec, HEADLESS_CANVAS, isAudio, parseStreamOptions, type UpOptions } from './core'
+import type { Log } from './log'
+import { startSession } from './session'
+import { formatEvent, SessionEvent } from './status'
+
+/** Aborts on Ctrl+C, a kill, or the terminal closing: each pipe verb still cleans up after it. */
+const stopSignal = () => {
+	const controller = new AbortController()
+	for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, () => controller.abort())
+	return controller.signal
+}
+
+/** `feed` as MPEG-TS, with its sound when `sound` (`soundOf`): through the `cams up` running for `options.scene` when there is one (OBS keeps its view), else from a session of this process's own, with no OBS, on `options` (the feed's phone's). `close` ends the read, and the session when it's this process's. */
+const openFeed = async (feed: Feed, options: UpOptions, log: Log, sound = false) => {
+	if (await sessionRunning(options.scene)) {
+		const body = await streamFromSession(options.scene, feedSpec(feed), sound)
+		return { body, close: () => body.cancel().catch(() => {}) }
+	}
+	const stream = parseStreamOptions(options, HEADLESS_CANVAS)
+	const session = startSession({ resolve: options.resolve, options: () => stream, log })
+	const body = await session.stream(feed, { sound })
+	return {
+		body,
+		close: async () => {
+			await body.cancel().catch(() => {})
+			await session.close()
+		},
+	}
+}
+
+/** Whether `error` is the reader of stdout going away (`| head`, a closed player): the pipe's normal end, not a failure. */
+const isClosedPipe = (error: unknown) =>
+	error instanceof Error &&
+	'code' in error &&
+	['EPIPE', 'ERR_STREAM_PREMATURE_CLOSE', 'ABORT_ERR'].includes(String(error.code))
+
+/** `cams cat`: `feed` as MPEG-TS on stdout, a picture with its sound (`soundOf`) unless `mute`; survives phone restarts. Refuses a terminal: binary video there garbles it. */
+export const catFeed = async (feed: Feed, { mute, ...options }: UpOptions & { mute: boolean }, log: Log) => {
+	if (process.stdout.isTTY)
+		throw new Error(
+			`cams cat writes video to stdout: pipe it to a player or file — \`cams cat ${feedSpec(feed)} | ffplay -\`, \`| iina --stdin\`, \`> clip.ts\``,
+		)
+	const signal = stopSignal()
+	const { body, close } = await openFeed(feed, options, log, !mute)
+	try {
+		await pipeline(Readable.fromWeb(body), process.stdout, { signal }).catch((error: unknown) => {
+			if (!isClosedPipe(error)) throw error
+		})
+	} finally {
+		await close()
+	}
+}
+
+export const snapFeed = async (
+	feed: Feed,
+	{ format, timeout, ...options }: UpOptions & { format: string; timeout: string },
+	log: Log,
+) => {
+	if (isAudio(feed.stream)) throw new Error(`snap takes a picture feed (a camera, lens or screen), not ${feed.stream}`)
+	if (format !== 'jpg' && format !== 'png') throw new Error(`bad --format "${format}": jpg or png`)
+	const timeoutS = Number(timeout)
+	if (!(timeoutS > 0)) throw new Error(`bad --timeout "${timeout}": seconds, above 0`)
+	const ffmpeg = Bun.which('ffmpeg')
+	if (!ffmpeg) throw new Error('snap decodes with ffmpeg, which is not on PATH — install it (Homebrew: ffmpeg)')
+	const { body, close } = await openFeed(feed, options, log)
+	const decoder = Bun.spawn(
+		[
+			ffmpeg,
+			'-hide_banner',
+			'-loglevel',
+			'error',
+			'-f',
+			'mpegts',
+			'-i',
+			'pipe:0',
+			'-frames:v',
+			'1',
+			'-f',
+			'image2pipe',
+			'-c:v',
+			format === 'jpg' ? 'mjpeg' : 'png',
+			'-q:v',
+			'2',
+			'pipe:1',
+		],
+		// ffmpeg stops reading once it has its frame; closing the feed then ends it.
+		{ stdin: body, stdout: 'pipe', stderr: 'pipe' },
+	)
+	const timer = setTimeout(() => decoder.kill(), timeoutS * 1000)
+	try {
+		const image = await new Response(decoder.stdout).bytes()
+		const code = await decoder.exited
+		if (code !== 0 || image.length === 0) {
+			const why = (await new Response(decoder.stderr).text()).trim()
+			throw new Error(
+				decoder.signalCode
+					? `no frame from ${feedSpec(feed)} within ${timeoutS} s — \`cams ls\` shows why, or raise --timeout`
+					: `ffmpeg could not decode a frame: ${why || `exit ${code}`}`,
+			)
+		}
+		process.stdout.write(image)
+	} finally {
+		clearTimeout(timer)
+		await close()
+	}
+}
+
+export const watchEvents = async (scene: string, json: boolean) => {
+	const signal = stopSignal()
+	const text = await sessionEventText(scene)
+	const reader = text.getReader()
+	signal.addEventListener('abort', () => void reader.cancel(), { once: true })
+	let carry = ''
+	for (;;) {
+		const { done, value = '' } = await reader.read().catch(() => ({ done: true, value: undefined }))
+		if (done) return
+		const lines = (carry + value).split('\n')
+		carry = lines.pop() ?? ''
+		for (const line of lines) if (line) console.log(json ? line : formatEvent(SessionEvent.parse(JSON.parse(line))))
+	}
+}

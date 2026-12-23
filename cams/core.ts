@@ -1,0 +1,464 @@
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import * as R from 'remeda'
+import { z } from 'zod'
+import { CLOCK } from './clock'
+import { CONTROLS, SET_OPTIONS, SET_SWITCHES } from './controls'
+import { LOG_FORMATS } from './log'
+import { bitsOf, type OptionShape, parseSteer, ranged, rangeOf, STEER_KEYS, STEER_OPTIONS, steered } from './steer'
+
+export const MIC = 'mic'
+/** The phone's display, streamed like a lens (`server/Screen.java`). */
+export const SCREEN = 'screen'
+/** Everything the phone plays, Android 12+; its speaker goes quiet while captured (`server/PlaybackAudio.java`). */
+export const SCREEN_AUDIO = 'screen-audio'
+
+/** Something a phone streams: `mic`, `screen`, `screen-audio`, `back`/`front` (each side's default camera), or a lens named by `CamsServer list` from its focal length against the default's (`wide`, `tele2`, `front-ultrawide`…), so no per-model table. */
+export type Stream = string
+export const STREAM = /^[a-z][a-z0-9-]*$/
+export const isStream = (value: string | undefined): value is Stream => value !== undefined && STREAM.test(value)
+
+/**
+ * The streams cams names, in the menu's and completion's order; any other name is a lens (a camera that shares the camera server and carries the mic).
+ * - `basic`: every phone has it, so the menu always shows it.
+ * - `audio`: heard, not seen: AAC on the audio PID, a Browser Source that shows nothing, no picture to snap.
+ * - `solo`: runs in a phone server process of its own, named after it, so toggling it never restarts another.
+ * - `sound`: the stream a picture carries in a pipe.
+ */
+type StreamKind = { basic?: true; audio?: true; solo?: true; sound?: Stream }
+const NAMED = {
+	back: { basic: true, sound: MIC },
+	front: { basic: true, sound: MIC },
+	[MIC]: { basic: true, audio: true, solo: true },
+	[SCREEN]: { solo: true, sound: SCREEN_AUDIO },
+	[SCREEN_AUDIO]: { audio: true, solo: true },
+} as const satisfies Record<string, StreamKind>
+type Named = keyof typeof NAMED
+const KINDS: ReadonlyMap<Stream, StreamKind> = new Map(Object.entries(NAMED))
+/** Every named stream, in table order: what completion offers and the help and refusals list. */
+export const STREAM_NAMES: readonly Stream[] = KINDS.keys().toArray()
+/** The streams every phone has, in the menu's order; another lens gets a column once a feed of it exists. */
+export const BASIC_STREAMS: readonly Stream[] = STREAM_NAMES.filter((stream) => KINDS.get(stream)?.basic)
+
+export const isAudio = (stream: Stream) => KINDS.get(stream)?.audio === true
+
+type Solo = { [K in Named]: (typeof NAMED)[K] extends { solo: true } ? K : never }[Named]
+/** The phone server process a stream runs in: cameras share one (streaming together needs one camera session and one encoder budget); every other stream runs alone (`solo` in `NAMED`). */
+export type Group = 'camera' | Solo
+const isSolo = (stream: Stream): stream is Solo => KINDS.get(stream)?.solo === true
+export const groupOf = (stream: Stream): Group => (isSolo(stream) ? stream : 'camera')
+
+/**
+ * An encoder another of a phone's groups takes (as encoded, upright): what a server starting a group counts against the phone's hardware encoder budget (`held=` in `SERVER.streamArgs`).
+ * - Its size and fps are what that group runs, or, while it is `starting`, the ceiling its start may ask for (`requestedHeld`); a refusal beside it says which.
+ */
+export type Held = { stream: Stream; width: number; height: number; fps: number; starting?: true }
+/** The group on the same phone whose start `group` waits for: a screen waits for the cameras, so they take the hardware encoder first and it fits in what they leave; any other group waits for none. */
+export const startsAfter = (group: Group): Group | undefined =>
+	group === 'camera' || isAudio(group) ? undefined : 'camera'
+
+/** The sound a picture stream carries in a pipe: a screen its playback audio, a camera its phone's mic; a sound itself has none. */
+export const soundOf = (stream: Stream): Stream | undefined => {
+	const kind = KINDS.get(stream)
+	return kind?.audio ? undefined : (kind?.sound ?? MIC)
+}
+
+/** The jars in a phone's `/data/local/tmp` listing that no running server (`running` ids) holds and no live run of this process (`owned` ids) is about to launch, left by a killed session (measured: 4 pairs on one phone after a night of restarts; a sibling runner's sweep removed a mid-restart runner's jars). */
+export const staleJars = (files: readonly string[], running: readonly string[], owned: readonly string[]) =>
+	files.filter((file) => {
+		const id = /^cams-([0-9a-f]{8})(?:-scrcpy)?\.jar$/.exec(file)?.[1]
+		return id !== undefined && !running.includes(id) && !owned.includes(id)
+	})
+/** What to stream when a phone refuses `requested` together: the set that last went live, when it's a smaller part of `requested`, so turning on one stream too many leaves the others running; otherwise `requested` less its last stream. */
+export const fallbackStreams = (requested: readonly Stream[], lastLive: readonly Stream[]) =>
+	lastLive.length > 0 && lastLive.length < requested.length && lastLive.every((stream) => requested.includes(stream))
+		? lastLive
+		: requested.slice(0, -1)
+
+/** Which way is up, as `CamsServer` takes it: `auto` reads the tilt at each start; `follow` also restarts the camera once the phone turns and stays turned (~1.5 s gap); a number pins it, in degrees counterclockwise from upright portrait. */
+export const ORIENTS = ['auto', 'follow', '0', '90', '180', '270'] as const
+export type Orient = (typeof ORIENTS)[number]
+/** Words for the pinned ones: `landscape` is the usual way, turned counterclockwise. */
+const ORIENT_ALIASES: Record<string, Orient> = { portrait: '0', landscape: '90' }
+/** Every word `parseOrient` takes, in the order help lists them. */
+export const ORIENT_WORDS = [...ORIENTS.slice(0, 2), ...R.keys(ORIENT_ALIASES), ...ORIENTS.slice(2)]
+
+/** `auto`, `follow`, `portrait`, `landscape`, or degrees -> the orientation; anything else throws, naming the choices. */
+export const parseOrient = (value: string): Orient => {
+	const orient = ORIENT_ALIASES[value] ?? ORIENTS.find((choice) => choice === value)
+	if (!orient) throw new Error(`bad orientation "${value}": expected ${ORIENT_WORDS.join(', ')}`)
+	return orient
+}
+
+/** The orientation after `orient` in the menu's `r` cycle: auto, follow, then each pinned quarter turn, then auto again. */
+export const nextOrient = (orient: Orient): Orient => ORIENTS[(ORIENTS.indexOf(orient) + 1) % ORIENTS.length] ?? 'auto'
+
+export const RELAYS = ['auto', 'on', 'off'] as const
+export const CODECS = ['auto', 'h264', 'hevc'] as const
+/** The server's `DynamicRange` names: `standard` is 8-bit SDR; the rest are 10-bit BT.2020 HEVC. */
+export const DYNAMIC_RANGES = ['sdr', 'auto', 'hlg', 'hdr10', 'hdr10+'] as const
+export const DECODERS = ['browser', 'obs'] as const
+export type Decoder = (typeof DECODERS)[number]
+export const LABELS = ['on', 'off'] as const
+export const SYNCS = ['aligned', 'fastest'] as const
+
+/** Every input `cams up` takes besides its feeds, defined once: the CLI derives its flags, defaults and help from this, and the config file its keys (`choices`, where closed, become its JSON Schema's enums). */
+export const UP_OPTIONS = {
+	size: {
+		default: 'auto',
+		...ranged('size'),
+		help: "each camera's largest size within WxH; auto = OBS's canvas, max = all the camera has (`cams status --json` lists them). A range (1280x720.., ..1920x1080) holds auto within it, its floor soft as --fps's",
+	},
+	fps: {
+		default: 'auto',
+		help: "each camera's highest frame rate up to this; auto = OBS's, max = the camera's best. A range (30..60, 30.., ..15) holds auto within it; its floor is soft: a phone that can't hold it streams the best it holds, warns in the log and `cams ls`, and retries the floor with growing waits. Above its ordinary rates a lone back, front or wide runs its high-speed mode (other lenses can't: Camera2 offers it only through the default camera, at the wide's glass) (every Pixel tested: 120 and 240 at 1080p and 720p; `cams status --json` lists them), with automatic exposure, focus and white balance",
+		...ranged('fps'),
+	},
+	bitrate: {
+		default: 'auto',
+		...ranged('bitrate'), // zero is the server's auto, so only the word asks for it
+		help: "bits/s per camera, optional k or M: a ceiling the phone lowers live while its link can't carry it, so a slow link costs detail, not frames; auto = 4M per 1080p30, scaled by size and √fps; max = the encoder's own ceiling (measured 100–240M at 4K30). A range (2M..8M, ..2M) holds the auto bitrate within it",
+	},
+	orient: {
+		default: 'auto',
+		help: "which way is up: auto = the phone's tilt at each start; follow = also when it turns (~1.5 s gap); or pin portrait, landscape, 0, 90, 180, 270 (degrees turned counterclockwise from upright portrait). `cams orient` changes it live",
+		choices: ORIENT_WORDS,
+	},
+	codec: {
+		default: 'auto',
+		help: "each picture's encoding. hevc: H.265, about the same detail in half the bits, so a shared Wi-Fi carries more phones at full size; h264: every decoder plays it, browsers without hardware HEVC included; auto = hevc where the phone encodes it, else h264",
+		choices: CODECS,
+	},
+	'dynamic-range': {
+		default: 'sdr',
+		help: "each camera's tonal range, by the names TVs and video sites use. sdr = 8-bit; hlg = 10-bit HDR (BT.2020, HLG) in HEVC Main 10, which an SDR screen still shows as a plain picture; hdr10, hdr10+ = 10-bit PQ, dark on an SDR screen unless tone-mapped; auto = the first of hlg, hdr10, hdr10+ the camera and encoder both carry (`cams status --json` lists each camera's dynamicRange and encoder profiles), else sdr",
+		choices: DYNAMIC_RANGES,
+	},
+	relay: {
+		default: 'auto',
+		help: 'path from camera to encoder. on: through a GPU pass, which turns frames upright (a Pixel 4 XL camera service grows ~245 kB/s per stream on it); off: straight into the encoder wherever no turn is needed (Pixel 4 XL: two lenses hold 30 fps, 2.5 at 60); auto: straight only for a lone, unturned stream',
+		choices: RELAYS,
+	},
+	decode: {
+		default: 'browser',
+		help: "browser: an OBS Browser Source decodes with WebCodecs (0.2–0.3 s glass-to-OBS, measured); obs: a Media Source decodes (0.6–1 s, OBS's own buffering)",
+		choices: DECODERS,
+	},
+	sync: {
+		default: 'aligned',
+		help: "aligned: every feed on the wall plays at one shared delay (the slowest feed's p95 latency plus a frame), so feeds from different phones land within a frame of each other; fastest: each frame shows as soon as it is decoded, lowest latency. Applies to --decode browser: a Media Source reads the phone itself, so its latency is not measured",
+		choices: SYNCS,
+	},
+	scene: {
+		default: 'cams',
+		help: 'OBS scene (created if missing) holding the nested "<scene> tiles" scene the feeds land in; also names the session `cams on|off|ls` control',
+	},
+	labels: {
+		default: 'off',
+		help: 'on: an OBS text label naming each feed (phone:stream) over its tile, to tell tiles apart; off',
+		choices: LABELS,
+	},
+	resolve: {
+		default: join(homedir(), '.claude/skills/adb/src/adb-find.sh'),
+		help: 'command that connects a phone adb does not know yet, given its name, and prints its serial. A bare address (100.64.0.7, phone.lan) needs none: cams finds its debug port',
+	},
+	'log-format': {
+		default: 'text',
+		help: 'text, or json: one object per line (_time, _msg, level, app, phone, stream), for VictoriaLogs, jq or any JSON-lines ingest',
+		choices: LOG_FORMATS,
+	},
+	...STEER_OPTIONS,
+	preset: {
+		default: 'none',
+		help: 'a named bundle of the options a phone takes (config `presets`, over the built-ins streamer, security, timelapse, multicam): its values sit below the options named beside it; none = no preset',
+	},
+} as const satisfies Record<string, OptionShape>
+export type UpOptions = { [K in keyof typeof UP_OPTIONS]: string }
+export type UpOption = keyof UpOptions
+
+/** The `cams up` options the phone server takes as arguments (`SERVER.streamArgs`). */
+export const SERVER_OPTIONS = [
+	'size',
+	'fps',
+	'bitrate',
+	'orient',
+	'relay',
+	'codec',
+	'dynamic-range',
+] as const satisfies readonly UpOption[]
+/** The options a preset sets: the server's, and what steers auto quality (`steer.ts`). */
+export const PRESET_OPTIONS = [...SERVER_OPTIONS, ...STEER_KEYS, 'sync'] as const satisfies readonly UpOption[]
+/** The `cams up` options each phone can have of its own (config `phones.<phone>`): a preset's, and the preset itself. */
+export const PHONE_OPTIONS = [...PRESET_OPTIONS, 'preset'] as const satisfies readonly UpOption[]
+export type PhoneOptions = Pick<UpOptions, (typeof PHONE_OPTIONS)[number]>
+
+/** What `auto` means with no OBS canvas to match (`cams cat`, `cams snap` without `cams up`): 1080p60, the most every phone measured (Pixel 4 XL, 5a, 7 Pro, 10 Pro XL) held per camera. */
+export const HEADLESS_CANVAS: Canvas = { width: 1920, height: 1080, fps: 60 }
+
+export const SNAP_OPTIONS = {
+	format: { default: 'jpg', help: 'jpg or png' },
+	timeout: {
+		default: '20',
+		help: 'seconds to wait for a frame before failing: a cold start took up to 5 s, retries back off to 8 s, keyframes come every 2 s (measured)',
+	},
+} as const
+
+/** Each command and the flags it reads, defined once: the CLI dispatches on these keys and completion offers them. Value flags take the next word. */
+export const COMMANDS = {
+	up: { values: R.keys(UP_OPTIONS), switches: [] },
+	on: { values: ['scene'], switches: [] },
+	off: { values: ['scene'], switches: [] },
+	ls: { values: ['scene'], switches: ['json'] },
+	watch: { values: ['scene'], switches: ['json'] },
+	cat: { values: [...PHONE_OPTIONS, 'scene', 'resolve'], switches: ['mute'] },
+	url: { values: ['scene'], switches: ['mute'] },
+	snap: { values: [...PHONE_OPTIONS, 'scene', 'resolve', ...R.keys(SNAP_OPTIONS)], switches: [] },
+	orient: { values: ['scene'], switches: [] },
+	set: { values: ['scene', ...R.keys(SET_OPTIONS)], switches: R.keys(SET_SWITCHES) },
+	status: { values: [], switches: ['json'] },
+	config: { values: R.keys(UP_OPTIONS), switches: ['json', 'schema'] },
+	obs: { values: [], switches: [] },
+	completions: { values: [], switches: [] },
+} as const satisfies Record<string, { values: readonly string[]; switches: readonly string[] }>
+export type Command = keyof typeof COMMANDS
+export const isCommand = (word?: string): word is Command => word !== undefined && Object.hasOwn(COMMANDS, word)
+
+export const FEED_COMMANDS: ReadonlySet<Command> = new Set(['up', 'on', 'off', 'cat', 'url', 'snap', 'set'])
+
+export const SHELLS = ['zsh'] as const
+
+/** Completion candidates for the word being typed, the last of `words` (everything after `cams`, possibly empty); the shell filters them by prefix. `phones` are names the resolve command knows; a phone offers itself and each `:stream`, minus feeds already on the line. */
+export const complete = (words: readonly string[], phones: readonly string[]): string[] => {
+	const [command, ...rest] = words
+	if (rest.length === 0) return R.keys(COMMANDS)
+	if (!isCommand(command)) return []
+	const { values, switches } = COMMANDS[command]
+	const current = rest.at(-1) ?? ''
+	const previous = rest.at(-2)
+	if (values.some((name) => previous === `--${name}`)) return []
+	if (current.startsWith('-')) return [...values, ...switches, 'help'].map((name) => `--${name}`)
+	if (command === 'completions') return rest.length === 1 ? [...SHELLS] : []
+	if (command === 'orient')
+		return rest.length === 1 ? [...phones] : rest.length === 2 ? [...ORIENTS, ...R.keys(ORIENT_ALIASES)] : []
+	if (command === 'set' && rest.length > 1) return R.keys(CONTROLS).map((key) => `${key}=`)
+	if (!FEED_COMMANDS.has(command)) return []
+	const taken = new Set(rest.slice(0, -1))
+	return phones
+		.flatMap((phone) => [phone, ...STREAM_NAMES.map((stream) => `${phone}:${stream}`)])
+		.filter((spec) => !taken.has(spec))
+}
+
+/** The zsh hook `eval "$(cams completions zsh)"` installs: each Tab asks `cams complete` for candidates. */
+export const ZSH_COMPLETION = `_cams() {
+  local -a candidates
+  candidates=(\${(f)"$(cams complete -- "\${(@)words[2,CURRENT]}" 2>/dev/null)"})
+  compadd -- $candidates
+}
+compdef _cams cams
+`
+
+export type Feed = { phone: string; stream: Stream }
+
+/** `<phone>[:<stream>]` -> a feed; the phone is an adb serial, ip:port, or a name the resolve command knows. */
+export const parseFeed = (spec: string): Feed => {
+	const cut = spec.lastIndexOf(':')
+	const tail = spec.slice(cut + 1)
+	// The last `:` part is a stream, or the port of an ip:port phone; anything else is a typo, not a phone name.
+	const [phone, stream] = cut > 0 && !/^\d+$/.test(tail) ? [spec.slice(0, cut), tail] : [spec, 'back']
+	if (!phone || !isStream(stream))
+		throw new Error(
+			`bad feed "${spec}": expected <phone>[:<stream>], a stream being ${STREAM_NAMES.join(', ')} or a lens \`cams status\` lists`,
+		)
+	return { phone, stream }
+}
+
+export const feedName = ({ phone, stream }: Feed) => `${phone} ${stream}`
+export const feedSpec = ({ phone, stream }: Feed) => `${phone}:${stream}`
+/** Whether an OBS source name is an audio feed's: heard, not seen, so kept out of the grid. */
+export const isAudioName = (name: string) =>
+	STREAM_NAMES.some((stream) => isAudio(stream) && name.endsWith(` ${stream}`))
+
+export const uniqueFeeds = (feeds: Feed[]) => R.uniqueBy(feeds, feedName)
+
+/** OBS's output canvas: what `auto` sizes and frame rates match. */
+export type Canvas = { width: number; height: number; fps: number }
+
+/** What `max` sends as a size side, rate or bitrate: the server's largest int, no bound at all, so each camera's and encoder's own best wins; a size of it both ways also lifts the server's preference for the canvas's shape (`chooseSizes`), so a 4:3 sensor streams whole. */
+export const NO_BOUND = 2 ** 31 - 1
+
+/** The `cams up` options a phone's camera server takes, checked and converted: size and fps become upper bounds each camera fits itself within, and a bitrate of 0 asks the server to scale it with the size it picks. */
+export const parseStreamOptions = (
+	options: Pick<
+		UpOptions,
+		'size' | 'fps' | 'bitrate' | 'orient' | 'relay' | 'codec' | 'dynamic-range' | 'sync' | keyof typeof STEER_OPTIONS
+	>,
+	canvas: Canvas,
+) => {
+	const { orient, relay, codec, sync } = options
+	const asked = options['dynamic-range']
+	const steer = parseSteer(options)
+	const size = rangeOf(options.size).ask
+	const fps = rangeOf(options.fps).ask
+	const bitrate = rangeOf(options.bitrate).ask
+	// parseSteer checked each spelling, so a WxH, a number and bits/s read whole.
+	const [width = 0, height = 0] =
+		size === 'auto'
+			? [canvas.width, canvas.height]
+			: size === 'max'
+				? [NO_BOUND, NO_BOUND]
+				: size.split('x').map(Number)
+	const rate = fps === 'auto' ? canvas.fps : fps === 'max' ? NO_BOUND : Number(fps)
+	const bits = bitrate === 'auto' ? 0 : bitrate === 'max' ? NO_BOUND : (bitsOf(bitrate) ?? 0)
+	const path = RELAYS.find((name) => name === relay)
+	if (!path) throw new Error(`bad --relay "${relay}": expected ${RELAYS.join(', ')}`)
+	const format = CODECS.find((name) => name === codec)
+	if (!format) throw new Error(`bad --codec "${codec}": expected ${CODECS.join(', ')}`)
+	const dynamicRange = DYNAMIC_RANGES.find((name) => name === asked)
+	if (!dynamicRange) throw new Error(`bad --dynamic-range "${asked}": expected ${DYNAMIC_RANGES.join(', ')}`)
+	const aligned = SYNCS.find((name) => name === sync)
+	if (!aligned) throw new Error(`bad --sync "${sync}": expected ${SYNCS.join(' or ')}`)
+	return {
+		...steered({ width, height, fps: rate, bitrate: bits }, steer),
+		orient: parseOrient(orient),
+		relay: path,
+		codec: format,
+		dynamicRange,
+		sync: aligned,
+		steer,
+	}
+}
+/** A phone server's options: the parsed `cams up` options, and `held`, no user option but the encoders the phone's other groups already run, filled in at each start. */
+export type StreamOptions = ReturnType<typeof parseStreamOptions> & { held?: readonly Held[] }
+
+const BESIDE = 'refused-beside'
+
+/** The on-device server, `server/CamsServer.java`: its entry point, arguments and the contract of its output. */
+export const SERVER = {
+	main: 'CamsServer',
+	/** Printed once every camera streams; each camera's chosen size, rate and bitrate come before it. */
+	ready: 'ready',
+	/** A camera's `<stream> <W>x<H> <fps>fps <n>Mbps rates=<r,…> sizes=<WxH,…>` line (as encoded, so already turned upright) -> what it chose, every rate it could run at under the bound and every size its lens offers there (each highest first, sizes as long and short side: the ladder cams steps down and climbs); anything else -> undefined. */
+	chosen: (line: string) => {
+		const match = /^([a-z][a-z0-9-]*) (\d+)x(\d+) (\d+)fps(?: |$)/.exec(line)
+		if (!match?.[1]) return
+		const width = Number(match[2])
+		const height = Number(match[3])
+		const fps = Number(match[4])
+		const list = (key: string) =>
+			/ (?<key>[a-z]+)=(?<value>\S+)/g[Symbol.matchAll](line).find((field) => field.groups?.key === key)?.groups?.value
+		const rates = list('rates')?.split(',').map(Number) ?? [fps]
+		const sizes = (list('sizes')?.split(',') ?? [`${width}x${height}`]).map((size) => {
+			const [w = 0, h = 0] = size.split('x').map(Number)
+			return { long: Math.max(w, h), short: Math.min(w, h) }
+		})
+		return { stream: match[1], width, height, fps, rates, sizes }
+	},
+	/** A camera's `<stream> path=<direct|relay>[ needs=<turn|clock>]` line, printed once its frames have a route to the encoder: `direct` is camera straight to encoder, `needs` why a relay can't be skipped (the picture needs turning upright, or the camera's clock isn't the boot clock); anything else -> undefined. */
+	path: (line: string) => {
+		const match = /^([a-z][a-z0-9-]*) path=(direct|relay)(?: needs=(turn|clock))?$/.exec(line)
+		if (!match?.[1]) return
+		const path = match[2] === 'direct' ? 'direct' : 'relay'
+		const needs = match[3] === 'turn' ? 'turn' : match[3] === 'clock' ? 'clock' : undefined
+		return { stream: match[1], path, needs } as const
+	},
+	/** Exit codes: the request can never work on this phone, a screen or its sound the phone can't provide included (don't retry; the feed fails naming the cause); `orient=follow` saw a turn, or the screen's display turned or changed size (restart now); another app took a camera (restart now: the next run waits for it to let go); the hardware took the request but couldn't run it, an encoder failing or a session the camera wouldn't configure (step down a notch and restart). */
+	exit: { unsupported: 3, turned: 4, taken: 5, overloaded: 6 },
+	/** Printed on its own line just before an `unsupported` exit that the phone's other groups' encoders (`Held`) left no room for: `<beside> <stream>,…`, the streams it was refused beside (`CamsServer.Held.refusal`). */
+	beside: BESIDE,
+	/** A `beside` line -> the streams it names; anything else -> undefined. */
+	refusedBeside: (line: string): Stream[] | undefined => {
+		const [tag, list, ...rest] = line.split(' ')
+		const streams = list?.split(',') ?? []
+		return tag === BESIDE && rest.length === 0 && streams.length > 0 && streams.every(isStream) ? streams : undefined
+	},
+	clock: CLOCK,
+	socket: (scid: string, stream: Stream) => `cams_${scid}_${stream}`,
+	/** The MPEG-TS PID each stream's muxer writes (`TsMuxer.video()` / `TsMuxer.audio()`). */
+	pid: (stream: Stream) => (isAudio(stream) ? 0x1_01 : 0x1_00),
+	/** The server's arguments: `<scid>`, each of `SERVER_OPTIONS` as `<key>=<value>`, `held=<stream>:<W>x<H>@<fps>[:starting],…` while the phone's other groups take encoders (`Held`), then the streams. */
+	streamArgs: (scid: string, options: Omit<StreamOptions, 'steer'>, streams: readonly Stream[]) => [
+		scid,
+		`size=${options.width}x${options.height}`,
+		`fps=${options.fps}`,
+		`bitrate=${options.bitrate}`,
+		`orient=${options.orient}`,
+		`relay=${options.relay}`,
+		`codec=${options.codec}`,
+		`dynamic-range=${options.dynamicRange}`,
+		...(options.held?.length
+			? [
+					`held=${options.held.map(({ stream, width, height, fps, starting }) => `${stream}:${width}x${height}@${fps}${starting ? ':starting' : ''}`).join(',')}`,
+				]
+			: []),
+		...streams,
+	],
+	/** A running server's `ps` args after `app_process / CamsServer` -> its id and streams; a `list` run or anything else -> undefined. */
+	parseArgs: (args: string) => {
+		const [scid, ...rest] = args.trim().split(/\s+/)
+		const streams = rest.filter(isStream)
+		return scid && /^[0-9a-f]{8}$/.test(scid) && streams.length > 0 ? { scid, streams } : undefined
+	},
+	listArgs: ['list'],
+}
+
+/** What `CamsServer list` prints: the phone's cameras, the id sets it can stream at once (`getConcurrentCameraIds`), and its lenses by stream name, each with its 35 mm-equivalent focal length and its zoom against its side's default. */
+export const PhoneCameras = z.object({
+	cameras: z.array(
+		z.object({
+			id: z.string(),
+			facing: z.string(),
+			sizes: z.array(z.string()),
+			fps: z.array(z.number()),
+			/** `<W>x<H>@<fps>`: the sizes and rates above `fps` its high-speed mode streams one camera at, with automatic exposure, focus and white balance. */
+			highSpeed: z.array(z.string()),
+			/** Its dynamic-range profiles, spelled as `--dynamic-range` takes them (`sdr`, `hlg`, `hdr10`, `hdr10+`); one cams doesn't stream yet keeps Android's `DynamicRangeProfiles` name (`DOLBY_VISION_10B_HDR_REF`…). Empty before Android 13. */
+			dynamicRange: z.array(z.string()).default([]),
+			/** What it offers of the `cams set` settings that vary most by phone (`Controls.offers`): its `stabilize` modes, its torch's brightness levels (0 without a torch, 1 when it can't dim), the largest WxH it runs `blur` at (null without), and whether it takes `lowlight`. */
+			controls: z
+				.object({
+					stabilize: z.array(z.string()),
+					torchLevels: z.number(),
+					blur: z.string().nullable(),
+					lowlight: z.boolean(),
+				})
+				.optional(),
+		}),
+	),
+	concurrent: z.array(z.array(z.string())),
+	lenses: z.array(
+		z.object({
+			name: z.string(),
+			id: z.string(),
+			physical: z.string().nullable(),
+			facing: z.string(),
+			equivalentMm: z.number(),
+			zoom: z.number(),
+		}),
+	),
+	/** Each codec's default encoder's profiles, as `CodecProfileLevel` names them without the codec (`Main`, `Main10`, `High`…). */
+	encoders: z.record(z.string(), z.array(z.string())).default({}),
+})
+export type PhoneCameras = z.infer<typeof PhoneCameras>
+
+const cameraFor = (phone: PhoneCameras, facing: string) => phone.cameras.find((camera) => camera.facing === facing)
+
+/** Whether every facing exists on this phone and can stream together, per the phone's own concurrency table. */
+export const canStream = (phone: PhoneCameras, facings: readonly string[]) => {
+	const ids = facings.map((facing) => cameraFor(phone, facing)?.id).filter((id) => id !== undefined)
+	if (ids.length < facings.length) return false
+	return ids.length < 2 || phone.concurrent.some((combo) => ids.every((id) => combo.includes(id)))
+}
+
+export type PhoneStatus = { serial: string; model: string } & ({ cameras: PhoneCameras } | { error: string })
+
+/** `cams status` for people: one line per phone, its lenses as `cams` names them with their zoom, and whether back + front stream at once (a side's lenses always stream together). */
+export const formatStatus = (phones: PhoneStatus[]) =>
+	phones
+		.map((phone) => {
+			const label = `${phone.model || phone.serial} (${phone.serial})`
+			if ('error' in phone) return `${label}: ${phone.error}`
+			const lenses = phone.cameras.lenses.map(({ name, zoom }) => `${name} ${zoom}×`)
+			const both = canStream(phone.cameras, ['back', 'front']) ? 'back + front at once' : 'back or front, not both'
+			return `${label}: ${lenses.join(', ')} — ${both}`
+		})
+		.join('\n') || 'no phones connected'

@@ -50,6 +50,16 @@
 			"output": "mounts"
 		},
 		{
+			"lang": "android",
+			"entry": "cams/server",
+			"output": "target/android/cams-server.jar"
+		},
+		{
+			"lang": "typescript",
+			"entry": "cams/cli.ts",
+			"output": "cams"
+		},
+		{
 			"lang": "shell",
 			"entry": "proc-guard/guard.sh",
 			"output": "pkill"

@@ -1,0 +1,186 @@
+import * as R from 'remeda'
+import { z } from 'zod'
+import { describeLatency, Latency } from './clock'
+import { feedName, ORIENTS, STREAM, type Stream } from './core'
+import type { Log } from './log'
+
+/** Where a feed stands in a session. `retrying` keeps trying with backoff until it's turned off: a phone asleep, rebooting or off Wi-Fi comes back by itself. `failed` is a request the phone can never meet (a lens it lacks, cameras it can't stream together); turning the feed off and on tries again. `learned` is what the session found best for the feed's set and applies itself (a relay path), until its entry in the learned file is removed. */
+export const FeedStatus = z.object({
+	feed: z.object({ phone: z.string(), stream: z.string().regex(STREAM) }),
+	/** Wanted on: `cams on`, or toggled in `cams up`. */
+	on: z.boolean(),
+	state: z.enum(['off', 'starting', 'live', 'retrying', 'failed']),
+	/** Why the last start failed, while retrying or failed. */
+	error: z.string().optional(),
+	/** The streams a failed start was refused beside, the phone's other groups' encoders (`SERVER.refusedBeside`): it starts again once they stop or settle smaller. */
+	beside: z.array(z.string().regex(STREAM)).optional(),
+	/** A camera's size and frame rate, as it last went live. */
+	chosen: z
+		.object({
+			width: z.number(),
+			height: z.number(),
+			fps: z.number(),
+			/** How its frames reach the encoder: straight (`direct`), or through the GPU relay that turns them upright. */
+			path: z.enum(['direct', 'relay']).optional(),
+		})
+		.optional(),
+	/** Frames per second arriving on this Mac, while anything reads it: below `chosen.fps` means Wi-Fi or the phone can't keep up. */
+	arriving: z.number().optional(),
+	latency: Latency.optional(),
+	/** Pipes reading it (`cams cat`, `cams snap`): each keeps it streaming, even while it's off in OBS. */
+	piped: z.number().int().positive().optional(),
+	/** Tiles it stands in for (failover): each keeps it streaming while its own feed is down. */
+	standby: z.number().int().positive().optional(),
+	/** A camera's settings from `cams set`, as typed: kept across restarts. */
+	settings: z.record(z.string(), z.string()).optional(),
+	/** The floors (`--fps 30..`, `--size 1280x720..`) a live camera holds below, soft: it streams the best it holds, and the floor is retried. */
+	below: z.array(z.string()).optional(),
+	learned: z.array(z.string()).optional(),
+	displayOff: z.boolean().optional(),
+})
+export type FeedStatus = z.infer<typeof FeedStatus>
+export type FeedState = FeedStatus['state']
+
+/** Brings `phone`'s `streams` back from failed: each marked starting with its failure cleared, `why` logged, `changed` told, then `restart` run (a stall's retry, a refusal's come-back). */
+export const startAgain = (
+	{ feeds, log, changed }: { feeds: ReadonlyMap<string, FeedStatus>; log: Log; changed: () => void },
+	{ phone, streams }: { phone: string; streams: readonly Stream[] },
+	why: string,
+	restart: () => Promise<void>,
+) => {
+	for (const stream of streams) {
+		const status = feeds.get(feedName({ phone, stream }))
+		if (!status) continue
+		status.state = 'starting'
+		delete status.error
+		delete status.beside
+	}
+	log(`${streams.join('+')} ${why}`, { phone })
+	changed()
+	return restart()
+}
+
+export const THERMAL = ['none', 'light', 'moderate', 'severe', 'critical', 'emergency', 'shutdown'] as const
+
+export const PhoneHealth = z.object({
+	battery: z.number(),
+	charging: z.boolean(),
+	temperatureC: z.number(),
+	thermal: z.enum(THERMAL),
+})
+export type PhoneHealth = z.infer<typeof PhoneHealth>
+
+/** What `cams ls --json` prints: every feed, the health of each phone streaming one, and each phone's orientation. */
+export const SessionStatus = z.object({
+	feeds: z.array(FeedStatus),
+	phones: z.record(z.string(), PhoneHealth),
+	orient: z.record(z.string(), z.enum(ORIENTS)),
+})
+export type SessionStatus = z.infer<typeof SessionStatus>
+
+/** `dumpsys battery` then `dumpsys thermalservice`'s `Thermal Status:` line -> the phone's health; undefined when either is missing. */
+export const parseHealth = (dumpsys: string): PhoneHealth | undefined => {
+	const field = (name: string) => new RegExp(String.raw`^\s*${name}: (\S+)`, 'm').exec(dumpsys)?.[1]
+	const battery = Number(field('level'))
+	const tenths = Number(field('temperature'))
+	const thermal = THERMAL[Number(field('Thermal Status'))]
+	if (!Number.isFinite(battery) || !Number.isFinite(tenths) || !thermal) return undefined
+	const charging = ['AC', 'USB', 'Wireless', 'Dock'].some((source) => field(`${source} powered`) === 'true')
+	return { battery, charging, temperatureC: tenths / 10, thermal }
+}
+
+/** Below this, unplugged, a phone is close to dying: a little above Android's own low-battery warning (15% by default). */
+const LOW_BATTERY = 20
+/** From here Android throttles: the Pixel 7 Pro's 60 fps camera fell to 30 at `critical` (measured); `emergency` and up shut cameras off. */
+const HOT = THERMAL.indexOf('severe')
+
+/** What needs a person: a low unplugged battery, or heat that throttles or will stop the cameras. */
+export const healthWarnings = ({ battery, charging, thermal }: PhoneHealth) => [
+	...(battery < LOW_BATTERY && !charging ? [`battery ${battery}% and unplugged: plug it in`] : []),
+	...(THERMAL.indexOf(thermal) >= HOT
+		? [
+				THERMAL.indexOf(thermal) >= THERMAL.indexOf('emergency')
+					? `thermal ${thermal}: Android is shutting the cameras off — cool it or turn feeds off`
+					: `thermal ${thermal}: Android throttles the camera (fps drops) — cool it, plug it in, or turn a feed off`,
+			]
+		: []),
+]
+
+export const describeHealth = ({ battery, charging, temperatureC, thermal }: PhoneHealth) =>
+	`${battery}% ${charging ? 'charging' : 'unplugged'} · ${temperatureC.toFixed(1)}°C · thermal ${thermal}`
+
+export const describeFeed = ({
+	state,
+	error = 'unknown error',
+	chosen,
+	arriving,
+	piped,
+	standby,
+	settings = {},
+	below = [],
+	learned = [],
+	latency,
+	displayOff,
+}: FeedStatus) => {
+	const marks = `${latency ? ` · ${describeLatency(latency)}` : ''}${displayOff ? ' · display off' : ''}${standby ? ' · failover backup' : ''}`
+	const extra = `${piped ? ` · ${piped} pipe${piped === 1 ? '' : 's'}` : ''}${marks}${R.entries(settings)
+		.map(([key, value]) => ` ${key}=${value}`)
+		.join('')}${below.map((miss) => ` ⚠ ${miss}`).join('')}${learned.map((item) => ` · learned ${item}`).join('')}`
+	if (state === 'live' && chosen)
+		return `live ${chosen.width}x${chosen.height} ${chosen.fps}fps${chosen.path === 'relay' ? ' via relay' : chosen.path === 'direct' ? ' direct' : ''}${arriving === undefined ? '' : ` (${arriving.toFixed(1)} arriving)`}${extra}`
+	return `${state === 'retrying' || state === 'failed' ? `${state}: ${error}` : state}${extra}`
+}
+
+/** One line of `cams watch --json`: a feed's or phone's new state, or a warning that just started; `at` is ISO 8601. */
+export const SessionEvent = z.discriminatedUnion('type', [
+	z.object({ type: z.literal('feed'), at: z.string(), ...FeedStatus.shape }),
+	z.object({ type: z.literal('phone'), at: z.string(), phone: z.string(), ...PhoneHealth.shape }),
+	z.object({ type: z.literal('warning'), at: z.string(), phone: z.string(), warning: z.string() }),
+])
+export type SessionEvent = z.infer<typeof SessionEvent>
+
+/** The events from `before` to `after` (everything, with no `before`), stamped `at`; a feed's arriving rate or latency alone is no change, since each moves every frame. */
+export const sessionEvents = (before: SessionStatus | undefined, after: SessionStatus, at: string): SessionEvent[] => {
+	const steady = (status: FeedStatus) => R.omit(status, ['arriving', 'latency'])
+	const feeds = after.feeds.filter((status) => {
+		const was = before?.feeds.find(({ feed }) => feedName(feed) === feedName(status.feed))
+		return !was || !R.isDeepEqual(steady(was), steady(status))
+	})
+	const phones = R.entries(after.phones).filter(([phone, health]) => !R.isDeepEqual(before?.phones[phone], health))
+	return [
+		...feeds.map((status) => ({ type: 'feed' as const, at, ...status })),
+		...phones.flatMap(([phone, health]) => {
+			const was = before?.phones[phone]
+			const old = new Set(was ? healthWarnings(was) : [])
+			return [
+				{ type: 'phone' as const, at, phone, ...health },
+				...healthWarnings(health)
+					.filter((warning) => !old.has(warning))
+					.map((warning) => ({ type: 'warning' as const, at, phone, warning })),
+			]
+		}),
+	]
+}
+
+export const formatEvent = (event: SessionEvent) => {
+	const time = new Date(event.at).toTimeString().slice(0, 8)
+	if (event.type === 'feed') return `${time}  ${feedName(event.feed)}  ${describeFeed(event)}`
+	if (event.type === 'phone') return `${time}  ${event.phone}  ${describeHealth(event)}`
+	return `${time}  ${event.phone}  ⚠ ${event.warning}`
+}
+
+export const formatSession = ({ feeds, phones }: SessionStatus) => {
+	if (feeds.length === 0) return 'no feeds yet — `cams on <phone>[:<stream>]`'
+	const width = Math.max(
+		...feeds.map(({ feed }) => feedName(feed).length),
+		...R.keys(phones).map((phone) => phone.length),
+	)
+	return [
+		...feeds.map((status) => `${feedName(status.feed).padEnd(width)}  ${describeFeed(status)}`),
+		...(R.isEmpty(phones) ? [] : ['']),
+		...R.entries(phones).flatMap(([phone, health]) => [
+			`${phone.padEnd(width)}  ${describeHealth(health)}`,
+			...healthWarnings(health).map((warning) => `${''.padEnd(width)}  ⚠ ${warning}`),
+		]),
+	].join('\n')
+}
