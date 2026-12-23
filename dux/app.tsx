@@ -175,6 +175,18 @@ type Navigation = {
 	clampedCursor: number
 }
 
+function resolvePath(root: TreeNode, path: string[]) {
+	let current = root
+
+	for (const segment of path) {
+		const child = current.children.get(segment)
+		if (!child) return { current, pathValid: false }
+		current = child
+	}
+
+	return { current, pathValid: true }
+}
+
 function useNavigation(root: TreeNode): Navigation {
 	const { rows } = useWindowSize()
 	const [path, setPath] = useState<string[]>([])
@@ -182,19 +194,7 @@ function useNavigation(root: TreeNode): Navigation {
 	const [scrollOffset, setScrollOffset] = useState(0)
 	const { exit } = useApp()
 
-	let current = root
-	let pathValid = true
-
-	for (const segment of path) {
-		const child = current.children.get(segment)
-
-		if (!child) {
-			pathValid = false
-			break
-		}
-
-		current = child
-	}
+	const { current, pathValid } = resolvePath(root, path)
 
 	const children = getSortedChildren(current)
 	const clampedCursor = Math.min(cursor, Math.max(0, children.length - 1))
