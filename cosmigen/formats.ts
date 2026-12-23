@@ -1,6 +1,6 @@
+import { analyzeFidelity, exampleValue } from './introspect'
 import type { FieldMeta, Format, GeneratedFile } from './types'
 import { FORMAT_CATEGORIES } from './types'
-import { analyzeFidelity, exampleValue } from './introspect'
 
 /** Functions, symbols, Maps and Sets have no JSON/YAML representation, so they are dropped */
 const isRenderable = (field: FieldMeta) => !field.isFunction && !field.isSymbol && !field.isMap && !field.isSet
@@ -25,9 +25,9 @@ function yamlFieldLines(field: FieldMeta, indent: string): string[] {
 		return [`${indent}${field.name}:`, yamlContent(field.children, `${indent}  `)]
 
 	if (!Array.isArray(value)) return [`${indent}${field.name}: ${yamlScalar(value)}`]
-	if (value.length === 0) return [`${indent}${field.name}: []`]
-
-	return [`${indent}${field.name}:`, ...value.map((item) => `${indent}  - ${yamlScalar(item)}`)]
+	return value.length === 0
+		? [`${indent}${field.name}: []`]
+		: [`${indent}${field.name}:`, ...value.map((item) => `${indent}  - ${yamlScalar(item)}`)]
 }
 
 /** Generate YAML content from fields */
@@ -44,15 +44,12 @@ function yamlContent(fields: FieldMeta[], indent = ''): string {
 }
 
 function yamlScalar(val: unknown): string {
-	if (val === null) return 'null'
-	if (val === undefined) return 'null'
+	if (val === null || val === undefined) return 'null'
 	if (typeof val === 'string') {
 		if (val === '') return '""'
-		if (/[!"#%&'*:>@[\]`{|}]/.test(val) || val.includes('\n')) return JSON.stringify(val)
-		return val
+		return /[!"#%&'*:>@[\]`{|}]/.test(val) || val.includes('\n') ? JSON.stringify(val) : val
 	}
-	if (typeof val === 'number' || typeof val === 'boolean') return String(val)
-	return JSON.stringify(val)
+	return typeof val === 'number' || typeof val === 'boolean' ? String(val) : JSON.stringify(val)
 }
 
 /** Generate a JS function placeholder for function-typed fields */
@@ -63,9 +60,9 @@ function jsFunctionPlaceholder(field: FieldMeta, indent: string): string {
 /** Render a JS value for a field, handling nested objects with complex types */
 function jsFieldValue(field: FieldMeta, indent: string): string {
 	if (field.isFunction) return jsFunctionPlaceholder(field, indent)
-	if (field.isDate) {
-		return `new Date(${field.defaultValue ? `'${(field.defaultValue as Date).toISOString()}'` : ''})`
-	}
+	if (field.isDate)
+		return `new Date(${field.defaultValue instanceof Date ? `'${field.defaultValue.toISOString()}'` : ''})`
+
 	if (field.isMap) return 'new Map()'
 	if (field.isSet) return 'new Set()'
 
@@ -86,28 +83,20 @@ function jsFieldValue(field: FieldMeta, indent: string): string {
 function jsModuleContent(fields: FieldMeta[], opts: { esm: boolean; typescript: boolean; moduleName: string }): string {
 	const lines: string[] = []
 
-	if (opts.typescript) {
-		lines.push(`/** @type {import('cosmiconfig').Config} */`)
-	}
+	if (opts.typescript) lines.push(`/** @type {import('cosmiconfig').Config} */`)
 
 	// Build the config object
 	const configLines: string[] = []
 
 	for (const field of fields) {
-		if (field.description) {
-			configLines.push(`\t// ${field.description}`)
-		}
+		if (field.description) configLines.push(`\t// ${field.description}`)
 
 		configLines.push(`\t${field.name}: ${jsFieldValue(field, '\t')},`)
 	}
 
 	const configObj = `{\n${configLines.join('\n')}\n}`
 
-	if (opts.esm) {
-		lines.push(`export default ${configObj}`)
-	} else {
-		lines.push(`module.exports = ${configObj}`)
-	}
+	lines.push(opts.esm ? `export default ${configObj}` : `module.exports = ${configObj}`)
 
 	return `${lines.join('\n')}\n`
 }
@@ -173,11 +162,10 @@ function generateFormat(format: Format, fields: FieldMeta[], moduleName: string)
 
 	switch (category) {
 		case 'json':
-			if (format === 'package-json') {
-				content = packageJsonField(fields, moduleName)
-			} else {
-				content = JSON.stringify(buildExampleObject(fields), null, '\t')
-			}
+			content =
+				format === 'package-json'
+					? packageJsonField(fields, moduleName)
+					: JSON.stringify(buildExampleObject(fields), null, '\t')
 
 			break
 		case 'yaml':

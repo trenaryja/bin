@@ -1,5 +1,4 @@
 import { Box, Text } from 'ink'
-import React from 'react'
 
 import type { Favorite, Voice } from '../lib/types.ts'
 

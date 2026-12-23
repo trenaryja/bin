@@ -1,8 +1,8 @@
 import { select } from '@clack/prompts'
 import { $ } from 'bun'
-import { existsSync, mkdirSync } from 'fs'
-import { homedir } from 'os'
-import { basename, join } from 'path'
+import { existsSync, mkdirSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, join } from 'node:path'
 import buildConfig from '../../build.json'
 
 const ROOT = join(import.meta.dir, '../..')
@@ -26,7 +26,7 @@ const isLoaded = async (name: string) =>
 const plistFor = (name: string, program: string) => {
 	const { label, log } = agent(name)
 	return `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
 	<key>Label</key>
@@ -113,21 +113,29 @@ export const runService = async (entryPath: string, serve: () => unknown) => {
 	if (verb === 'serve') return serve()
 	if (verb === 'install') {
 		await installService(name, program)
-		return console.log(`${name} running from ${program} · logs at ${log}`)
+		console.log(`${name} running from ${program} · logs at ${log}`)
+		return
 	}
 	if (!existsSync(plist)) {
 		console.error(`${name} has no LaunchAgent yet — run \`${name} install\``)
 		process.exit(1)
 	}
 
-	if (verb === 'status') {
-		const printed = await $`launchctl print ${target}`.nothrow().quiet().text()
-		const summary = printed.split('\n').filter((line) => /^\t(?:last exit code|pid|state) =/.test(line))
-		console.log(summary.length ? summary.map((line) => line.trim()).join('\n') : 'not loaded')
-		console.log(`log = ${log}`)
+	switch (verb) {
+		case 'status': {
+			const printed = await $`launchctl print ${target}`.nothrow().quiet().text()
+			const summary = printed.split('\n').filter((line) => /^\t(?:last exit code|pid|state) =/.test(line))
+			console.log(summary.length ? summary.map((line) => line.trim()).join('\n') : 'not loaded')
+			console.log(`log = ${log}`)
+			return
+		}
+		case 'logs':
+			return await $`tail -n 50 -f ${log}`.nothrow()
+		case 'start':
+			return await ((await isLoaded(name)) ? $`launchctl kickstart ${target}` : bootstrap(name))
+		case 'stop':
+			return await $`launchctl bootout ${target}`.nothrow()
+		case 'restart':
+			return await ((await isLoaded(name)) ? $`launchctl kickstart -k ${target}` : bootstrap(name))
 	}
-	if (verb === 'logs') await $`tail -n 50 -f ${log}`.nothrow()
-	if (verb === 'start') await ((await isLoaded(name)) ? $`launchctl kickstart ${target}` : bootstrap(name))
-	if (verb === 'stop') await $`launchctl bootout ${target}`.nothrow()
-	if (verb === 'restart') await ((await isLoaded(name)) ? $`launchctl kickstart -k ${target}` : bootstrap(name))
 }

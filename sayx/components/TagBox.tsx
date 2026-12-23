@@ -1,5 +1,4 @@
 import { Box, Text } from 'ink'
-import React from 'react'
 
 import { useTagInput } from '../hooks/use-tag-input.ts'
 

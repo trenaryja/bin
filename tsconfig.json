@@ -1,10 +1,6 @@
 {
 	"extends": "@trenaryja/config/tsconfig/base",
 	"compilerOptions": {
-		"paths": {
-			"@/*": ["./*"]
-		}
-	},
-	"include": ["**/*.ts", "**/*.tsx"],
-	"exclude": ["node_modules", "target"]
+		"paths": { "@/*": ["./*"] }
+	}
 }

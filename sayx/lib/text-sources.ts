@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 const EMBEDDED_QUOTES = [
 	'The only way to do great work is to love what you do. — Steve Jobs',
 	'In the middle of difficulty lies opportunity. — Albert Einstein',
@@ -29,22 +31,24 @@ const EMBEDDED_QUOTES = [
 	'Life is really simple, but we insist on making it complicated. — Confucius',
 	'The mind is everything. What you think you become. — Buddha',
 	'Strive not to be a success, but rather to be of value. — Albert Einstein',
-]
+] as const
+
+const WikipediaSummary = z.looseObject({ extract: z.string().optional() })
 
 export async function fetchWikipediaSummary(): Promise<string> {
 	const res = await fetch('https://en.wikipedia.org/api/rest_v1/page/random/summary')
 	if (!res.ok) throw new Error(`Wikipedia returned ${res.status}`)
-	const data = (await res.json()) as { extract?: string }
-	const extract = data.extract ?? 'No summary available.'
+	const parsed = WikipediaSummary.safeParse(await res.json())
+	if (!parsed.success) throw new Error(`Wikipedia summary: ${z.prettifyError(parsed.error)}`)
+	const extract = parsed.data.extract ?? 'No summary available.'
 	const sentences = extract.match(/[^!.?]+[!.?]+/g)
 	return sentences ? sentences.slice(0, 2).join(' ').trim() : extract.slice(0, 200)
 }
 
 export function getRandomQuote(): string {
-	return EMBEDDED_QUOTES[Math.floor(Math.random() * EMBEDDED_QUOTES.length)]!
+	return EMBEDDED_QUOTES[Math.floor(Math.random() * EMBEDDED_QUOTES.length)] ?? EMBEDDED_QUOTES[0]
 }
 
 export function getDeterministicPhrase(phrases: string[], index: number): string {
-	if (phrases.length === 0) return 'No deterministic phrases configured.'
-	return phrases[index % phrases.length]!
+	return phrases[index % phrases.length] ?? 'No deterministic phrases configured.'
 }

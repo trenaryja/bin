@@ -37,7 +37,10 @@ const runGrid = ([source, out, factor]: readonly string[]) => {
 
 const runGenfill = async ([verb, name, file]: readonly string[], jobs: string, directory: string) => {
 	if (!name) return fail('genfill needs a <job>')
-	if (verb === 'upload') return console.log(upload(await loadJob(jobs, name), directory))
+	if (verb === 'upload') {
+		console.log(upload(await loadJob(jobs, name), directory))
+		return
+	}
 	if (verb !== 'merge' && verb !== 'diff') return fail(`unknown genfill verb: ${verb}`)
 	if (!file) return fail(`${verb} needs the generator's <file>`)
 	console.log((verb === 'merge' ? merge : diff)(await loadJob(jobs, name), file, directory))
@@ -45,20 +48,26 @@ const runGenfill = async ([verb, name, file]: readonly string[], jobs: string, d
 
 async function main() {
 	const args = process.argv.slice(2)
-	if (args.includes('-h') || args.includes('--help')) return console.log(USAGE)
+	if (args.includes('-h') || args.includes('--help')) {
+		console.log(USAGE)
+		return
+	}
 	const unknown = args.filter((arg) => arg.startsWith('-') && !VALUED.has(arg))
 	if (unknown.length) return fail(`unknown flag: ${unknown.join(' ')}`)
 
 	const valueOf = (flag: string) => {
 		const index = args.indexOf(flag)
-		return index < 0 ? undefined : args[index + 1]
+		return index === -1 ? undefined : args[index + 1]
 	}
 
 	const [command, ...positional] = args.filter(
 		(arg, index) => !arg.startsWith('-') && !VALUED.has(args[index - 1] ?? ''),
 	)
 
-	if (command === 'grid') return runGrid(positional)
+	if (command === 'grid') {
+		runGrid(positional)
+		return
+	}
 	if (command === 'genfill') return runGenfill(positional, valueOf('--jobs') ?? 'genfill.json', valueOf('--out') ?? '.')
 	fail(command ? `unknown command: ${command}` : 'no command')
 }

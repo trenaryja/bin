@@ -1,7 +1,8 @@
-import { copyFileSync, existsSync, readdirSync, rmSync } from 'fs'
-import { homedir } from 'os'
-import { join } from 'path'
+import { copyFileSync, existsSync, readdirSync, rmSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import * as R from 'remeda'
+import { z } from 'zod'
 
 const AUTH = 'https://www.googleapis.com/auth/'
 
@@ -59,7 +60,7 @@ export const ACCOUNTS_ROOT = join(homedir(), '.config', 'gws-accounts')
 
 // The address becomes a path segment; anything but a bare address could walk out of the root.
 export const accountDir = (email: string) => {
-	if (!/^[^\s/@]+@[^\s/@]+$/.test(email) || !email.split('@')[1]?.includes('.'))
+	if (!/^[^\s/@]+@[^\s/@]+$/.test(email) || !email.split('@', 2)[1]?.includes('.'))
 		throw new Error(`not an email address: ${email}`)
 	return join(ACCOUNTS_ROOT, email)
 }
@@ -71,7 +72,7 @@ export const knownAccounts = () =>
 	existsSync(ACCOUNTS_ROOT)
 		? readdirSync(ACCOUNTS_ROOT)
 				.filter((name) => hasCredentials(join(ACCOUNTS_ROOT, name)))
-				.sort()
+				.toSorted()
 		: []
 
 // gws looks for the OAuth client only in the dir it is pointed at, so a new account's dir fails
@@ -90,9 +91,12 @@ export const ensureClient = (dir: string) => {
 	return target
 }
 
+const ClientSecret = z.record(z.string(), z.looseObject({ client_id: z.string() }))
+
 const clientId = async (clientFile: string) => {
-	const config: Record<string, { client_id: string }> = await Bun.file(clientFile).json()
-	const client = R.values(config)[0]
+	const parsed = ClientSecret.safeParse(await Bun.file(clientFile).json())
+	if (!parsed.success) throw new Error(`${clientFile}: ${z.prettifyError(parsed.error)}`)
+	const client = R.values(parsed.data)[0]
 	if (!client) throw new Error(`${clientFile} holds no OAuth client`)
 	return client.client_id
 }
@@ -116,7 +120,7 @@ export const invalidScopes = async (clientFile: string, scopes: string[]) => {
 	return invalid[1]?.split(', ') ?? []
 }
 
-export type Status = { user?: string; scopes?: string[] }
+const Status = z.looseObject({ user: z.string().optional(), scopes: z.array(z.string()).optional() })
 
 export const run = (dir: string, argv: string[], stdio: 'inherit' | 'pipe') =>
 	Bun.spawn(['gws', ...argv], {
@@ -126,8 +130,11 @@ export const run = (dir: string, argv: string[], stdio: 'inherit' | 'pipe') =>
 		stderr: stdio,
 	})
 
-export const status = async (dir: string): Promise<Status> =>
-	JSON.parse(await new Response(run(dir, ['auth', 'status'], 'pipe').stdout).text())
+export const status = async (dir: string) => {
+	const parsed = Status.safeParse(JSON.parse(await new Response(run(dir, ['auth', 'status'], 'pipe').stdout).text()))
+	if (!parsed.success) throw new Error(`gws auth status: ${z.prettifyError(parsed.error)}`)
+	return parsed.data
+}
 
 // A fresh login leaves the old access token cached, still carrying the old scopes until it expires.
 export const clearTokenCache = (dir: string) => rmSync(join(dir, 'token_cache.json'), { force: true })

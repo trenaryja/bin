@@ -4,36 +4,32 @@
 	"private": true,
 	"scripts": {
 		"build": "bun build.ts",
-		"fix": "bun run format && eslint --fix .",
-		"check": "tsc --noEmit && bun run format:check && bun run lint",
-		"lint": "eslint . --max-warnings=0 && cargo clippy --workspace --all-targets -- -D warnings",
-		"format": "prettier -w . && cargo fmt --all",
-		"format:check": "prettier -c . && cargo fmt --all --check",
-		"get-latest": "bun update --latest -i",
-		"reinstall": "rm -rf node_modules && rm bun.lock && bun install"
+		"chk": "tren chk && bun run format:check && bun run lint && bun test",
+		"ci": "tren ci",
+		"fix": "tren fix && bun run format",
+		"format": "bun fmt && cargo fmt --all",
+		"format:check": "bun fmt --check && cargo fmt --all --check",
+		"lint": "eslint . --max-warnings=0 && cargo clippy --workspace --all-targets -- -D warnings"
 	},
+	"prettier": "@trenaryja/config/prettier",
 	"dependencies": {
-		"@clack/core": "^1.4.3",
-		"@clack/prompts": "^1.7.0",
+		"@clack/core": "^1.6.0",
+		"@clack/prompts": "^1.9.0",
 		"@trenaryja/ui": "^0.0.1-37",
-		"chalk": "^6.0.0",
-		"chroma-js": "^3.2.0",
+		"chalk": "^6.0.1",
+		"chroma-js": "^3.3.0",
 		"cosmiconfig": "^10.0.1",
-		"ink": "^7.1.1",
-		"ink-select-input": "^6.2.0",
+		"ink": "^8.0.0",
 		"ink-text-input": "^6.0.0",
-		"react": "^19.2.8",
-		"remeda": "^2.45.0",
-		"sharp": "^0.35.4",
-		"type-fest": "^5.9.0",
-		"zod": "^4.5.4"
+		"react": "^19.3.1",
+		"remeda": "^2.62.4",
+		"sharp": "^0.35.6",
+		"zod": "^4.6.7"
 	},
 	"devDependencies": {
-		"@trenaryja/config": "^0.5.0",
-		"@types/chroma-js": "^3.1.2",
-		"@types/react": "^19.2.18",
-		"@types/sharp": "^0.32.0",
-		"react-devtools-core": "^7.0.1"
-	},
-	"prettier": "@trenaryja/config/prettier"
+		"@trenaryja/config": "^0.5.1",
+		"@types/chroma-js": "^3.1.3",
+		"@types/react": "^19.3.4",
+		"react-devtools-core": "^8.0.1"
+	}
 }

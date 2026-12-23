@@ -1,8 +1,7 @@
 import { Box, Text } from 'ink'
-import React from 'react'
 
-import type { SayxConfig } from '../lib/types.ts'
 import { getBindingLabel } from '../lib/keybindings.ts'
+import type { SayxConfig } from '../lib/types.ts'
 
 type SettingsViewProps = {
 	config: SayxConfig

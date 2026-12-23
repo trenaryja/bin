@@ -1,6 +1,6 @@
 // Tag chip/text-entry state machine. Split out of TagBox so the component stays a render layer.
-import { useInput } from 'ink'
 import type { Key } from 'ink'
+import { useInput } from 'ink'
 import { useState } from 'react'
 
 type TagInputOptions = {
@@ -14,10 +14,9 @@ type TagInputOptions = {
 
 const MAX_SUGGESTIONS = 5
 
-const isBackspace = (input: string, key: Key) => key.backspace || key.delete || input === '\x7f' || input === '\b'
+const isBackspace = (input: string, key: Key) => key.backspace || key.delete || input === '\u{7F}' || input === '\b'
 
-const isPrintable = (input: string, key: Key) =>
-	input.length === 1 && input.charCodeAt(0) >= 32 && input.charCodeAt(0) <= 126 && !key.ctrl && !key.meta
+const isPrintable = (input: string, key: Key) => /^[\u{20}-\u{7E}]$/u.test(input) && !key.ctrl && !key.meta
 
 export function useTagInput(options: TagInputOptions) {
 	const { activeTags, allTags, focused, onRequestFocusDown, onRequestFocusUp, onTagsChange } = options
@@ -74,10 +73,10 @@ export function useTagInput(options: TagInputOptions) {
 			onRequestFocusDown()
 			return
 		}
-		if (isPrintable(input, key)) {
-			setChipFocused(false)
-			setInputValue(input)
-		}
+		if (!isPrintable(input, key)) return
+
+		setChipFocused(false)
+		setInputValue(input)
 	}
 
 	// Left arrow on an empty field steps back into the chips; backspace eats the last one.

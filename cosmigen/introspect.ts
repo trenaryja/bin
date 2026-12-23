@@ -1,26 +1,15 @@
 import type { core, ZodType } from 'zod'
+import { z } from 'zod'
 import type { FidelityLoss, FieldMeta, FormatCategory } from './types'
-
-/**
- * Zod 4 reaches a schema's definition through `.def`, but types it as the base
- * `$ZodTypeDef`, where only `type` is available. Widening to the `$ZodTypes`
- * union restores the per-type definitions, so every access below narrows on
- * `def.type` instead of asserting a shape.
- */
-type SchemaDef = core.$ZodTypes['_zod']['def']
-
-type CheckDef = core.$ZodChecks['_zod']['def']
-
-const defOf = (schema: ZodType) => schema.def as SchemaDef
 
 /**
  * Schemas reached through a definition are typed as core schemas, but anything
  * built with `z.*` is a classic one — which is what carries `.description`.
  */
-const classic = (schema: core.$ZodType) => schema as ZodType
-
-/** `.default()` accepts a value or a getter; the definition stores whichever was given. */
-const resolveDefault = (value: unknown) => (typeof value === 'function' ? (value as () => unknown)() : value)
+const classic = (schema: core.$ZodType) => {
+	if (schema instanceof z.ZodType) return schema
+	throw new Error('cosmigen reads schemas built with `zod`, not `zod/mini`')
+}
 
 /** Unwrap Zod wrappers (optional, default, nullable, readonly, catch, pipe, lazy) to get the inner type */
 function unwrap(schema: ZodType): { inner: ZodType; isOptional: boolean; defaultValue?: unknown } {
@@ -28,49 +17,25 @@ function unwrap(schema: ZodType): { inner: ZodType; isOptional: boolean; default
 	let defaultValue: unknown
 	let current = schema
 
-	while (true) {
-		const def = defOf(current)
-
-		// eslint-disable-next-line @typescript-eslint/switch-exhaustiveness-check -- unwrap only peels Zod's wrapper types; the ~30 leaf types are the loop's exit condition, not missing cases
-		switch (def.type) {
-			case 'optional':
-			case 'nullable':
-				isOptional = true
-				current = classic(def.innerType)
-				continue
-			case 'default':
-			case 'prefault':
-				defaultValue = resolveDefault(def.defaultValue)
-				current = classic(def.innerType)
-				continue
-			case 'catch':
-			case 'nonoptional':
-			case 'readonly':
-				current = classic(def.innerType)
-				continue
-			case 'pipe':
-				// `.transform()` wraps the source schema in a pipe; the input side is
-				// what a config file actually has to contain.
-				current = classic(def.in)
-				continue
-			case 'lazy':
-				current = classic(def.getter())
-				continue
-			default:
-				return { inner: current, isOptional, defaultValue }
-		}
-	}
+	for (;;)
+		if (current instanceof z.ZodOptional || current instanceof z.ZodNullable) {
+			isOptional = true
+			current = classic(current.def.innerType)
+		} else if (current instanceof z.ZodDefault || current instanceof z.ZodPrefault) {
+			// Zod resolves a `.default(() => value)` getter when the definition is read.
+			defaultValue = current.def.defaultValue
+			current = classic(current.def.innerType)
+		} else if (current instanceof z.ZodCatch || current instanceof z.ZodNonOptional || current instanceof z.ZodReadonly)
+			current = classic(current.def.innerType)
+		// `.transform()` wraps the source schema in a pipe; the input side is what a config file actually has to contain.
+		else if (current instanceof z.ZodPipe) current = classic(current.def.in)
+		else if (current instanceof z.ZodLazy) current = classic(current.def.getter())
+		else return { inner: current, isOptional, defaultValue }
 }
 
 /** `z.string().regex()` records a `string_format` check tagged `regex`. */
-function hasRegexCheck(def: SchemaDef): boolean {
-	if (def.type !== 'string') return false
-
-	return (def.checks ?? []).some((check) => {
-		const checkDef = check._zod.def as CheckDef
-		return checkDef.check === 'string_format' && checkDef.format === 'regex'
-	})
-}
+const hasRegexCheck = (schema: ZodType) =>
+	schema instanceof z.ZodString && (schema.def.checks ?? []).some((check) => check instanceof z.core.$ZodCheckRegex)
 
 function shapeToFields(shape: Record<string, core.$ZodType>): FieldMeta[] {
 	return Object.entries(shape).map(([key, value]) => introspectField(key, classic(value)))
@@ -81,8 +46,7 @@ const COMPLEX_TYPES = new Set(['date', 'function', 'map', 'set', 'symbol'])
 /** Extract metadata from a single Zod field */
 export function introspectField(name: string, schema: ZodType): FieldMeta {
 	const { inner, isOptional, defaultValue } = unwrap(schema)
-	const def = defOf(inner)
-	const typeName = def.type
+	const typeName = inner.def.type
 
 	const meta: FieldMeta = {
 		name,
@@ -92,29 +56,25 @@ export function introspectField(name: string, schema: ZodType): FieldMeta {
 		isOptional: isOptional || defaultValue !== undefined,
 		isFunction: typeName === 'function',
 		isDate: typeName === 'date',
-		isRegex: hasRegexCheck(def),
+		isRegex: hasRegexCheck(inner),
 		isSymbol: typeName === 'symbol',
 		isMap: typeName === 'map',
 		isSet: typeName === 'set',
 	}
 
-	if (def.type === 'array') meta.elementType = unwrap(classic(def.element)).inner.type
-	if (def.type === 'object') meta.children = shapeToFields(def.shape)
-	if (def.type === 'enum') meta.enumValues = Object.values(def.entries).filter((value) => typeof value === 'string')
-	if (def.type === 'literal') meta.literalValue = def.values[0]
+	if (inner instanceof z.ZodArray) meta.elementType = unwrap(classic(inner.def.element)).inner.type
+	if (inner instanceof z.ZodObject) meta.children = shapeToFields(inner.def.shape)
+	if (inner instanceof z.ZodEnum) meta.enumValues = inner.options.filter((value) => typeof value === 'string')
+	if (inner instanceof z.ZodLiteral) meta.literalValue = inner.def.values[0]
 
 	return meta
 }
 
 /** Introspect a root Zod object schema to extract all field metadata */
 export function introspectSchema(schema: ZodType): FieldMeta[] {
-	const def = defOf(unwrap(schema).inner)
-
-	if (def.type !== 'object') {
-		throw new Error(`Root schema must be a z.object(). Got: ${def.type}`)
-	}
-
-	return shapeToFields(def.shape)
+	const { inner } = unwrap(schema)
+	if (!(inner instanceof z.ZodObject)) throw new TypeError(`Root schema must be a z.object(). Got: ${inner.def.type}`)
+	return shapeToFields(inner.def.shape)
 }
 
 /** Determine fidelity losses for a set of fields in a given format category */
@@ -125,30 +85,26 @@ export function analyzeFidelity(fields: FieldMeta[], category: FormatCategory, p
 		const path = prefix ? `${prefix}.${field.name}` : field.name
 
 		if (category === 'json' || category === 'yaml') {
-			if (field.isFunction) {
+			if (field.isFunction)
 				losses.push({ field: path, reason: `Functions cannot be represented in ${category.toUpperCase()}` })
-			}
-			if (field.isSymbol) {
+
+			if (field.isSymbol)
 				losses.push({ field: path, reason: `Symbols cannot be represented in ${category.toUpperCase()}` })
-			}
-			if (field.isMap) {
+
+			if (field.isMap)
 				losses.push({ field: path, reason: `Map objects cannot be represented in ${category.toUpperCase()}` })
-			}
-			if (field.isSet) {
+
+			if (field.isSet)
 				losses.push({ field: path, reason: `Set objects cannot be represented in ${category.toUpperCase()}` })
-			}
-			if (field.isRegex) {
+
+			if (field.isRegex)
 				losses.push({ field: path, reason: `RegExp patterns are stored as plain strings in ${category.toUpperCase()}` })
-			}
 		}
 
-		if (category === 'json' && field.isDate) {
+		if (category === 'json' && field.isDate)
 			losses.push({ field: path, reason: 'Date objects are serialized as ISO strings in JSON (not revived on parse)' })
-		}
 
-		if (field.children) {
-			losses.push(...analyzeFidelity(field.children, category, path))
-		}
+		if (field.children) losses.push(...analyzeFidelity(field.children, category, path))
 	}
 
 	return losses
@@ -171,8 +127,7 @@ export function exampleValue(field: FieldMeta): unknown {
 		case 'array':
 			return []
 		case 'object':
-			if (!field.children) return {}
-			return Object.fromEntries(field.children.map((c) => [c.name, exampleValue(c)]))
+			return field.children ? Object.fromEntries(field.children.map((c) => [c.name, exampleValue(c)])) : {}
 		case 'null':
 			return null
 		case 'date':

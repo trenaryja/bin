@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
-import { cancel, isCancel, log, multiselect, text } from '@clack/prompts'
 import { runCLI } from '@/lib'
+import { cancel, isCancel, log, multiselect, text } from '@clack/prompts'
+import { messageOf } from '@trenaryja/config'
 import * as R from 'remeda'
 import { accountDir, clearTokenCache, ensureClient, invalidScopes, knownAccounts, run, SCOPES, status } from './core'
 
@@ -69,8 +70,14 @@ const loginAccount = async (email: string) => {
 
 async function main() {
 	const args = process.argv.slice(2)
-	if (args.includes('-h') || args.includes('--help')) return console.log(USAGE)
-	if (args.includes('--print-scopes')) return console.log(SCOPES.join('\n'))
+	if (args.includes('-h') || args.includes('--help')) {
+		console.log(USAGE)
+		return
+	}
+	if (args.includes('--print-scopes')) {
+		console.log(SCOPES.join('\n'))
+		return
+	}
 	const unknown = args.filter((arg) => arg.startsWith('-') && arg !== '--all')
 	if (unknown.length) return usageError(`unknown flag: ${unknown.join(' ')}`)
 
@@ -84,8 +91,8 @@ async function main() {
 
 	const failures: string[] = []
 	for (const email of accounts)
-		await loginAccount(email).catch((error: Error) => {
-			log.error(error.message)
+		await loginAccount(email).catch((error: unknown) => {
+			log.error(messageOf(error))
 			failures.push(email)
 		})
 	if (failures.length) process.exit(1)

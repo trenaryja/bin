@@ -1,8 +1,8 @@
 import { Box, Text } from 'ink'
-import React from 'react'
+import type { ReactNode } from 'react'
 
 type ModalProps = {
-	children: React.ReactNode
+	children: ReactNode
 	title: string
 }
 

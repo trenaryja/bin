@@ -1,7 +1,8 @@
-import { mkdirSync } from 'fs'
-import { join, parse } from 'path'
+import { mkdirSync } from 'node:fs'
+import { join, parse } from 'node:path'
 import * as R from 'remeda'
 import { z } from 'zod'
+import type { Box, Image, Point, Size } from './image'
 import {
 	average,
 	blank,
@@ -48,7 +49,6 @@ import {
 	write,
 	writeMask,
 } from './image'
-import type { Box, Image, Point, Size } from './image'
 
 const POINT = z.tuple([z.number(), z.number()]).readonly()
 const BOX = z.tuple([z.number(), z.number(), z.number(), z.number()]).readonly()
@@ -80,7 +80,7 @@ export const loadJob = async (path: string, name: string) => {
 		const entry = entries[key]
 		if (!entry) throw new Error(`${path} has no job "${key}"`)
 		const { extends: parent, ...fields } = entry
-		return { ...(parent ? resolve(parent) : {}), ...fields }
+		return { ...(parent && resolve(parent)), ...fields }
 	}
 
 	const job = JOB.safeParse(resolve(name))
@@ -88,7 +88,7 @@ export const loadJob = async (path: string, name: string) => {
 	return { ...job.data, name }
 }
 
-const sizeOf = ([, , width, height]: Box) => ({ width, height })
+const sizeOf = ([_left, _top, width, height]: Box) => ({ width, height })
 const inCrop = (polygon: readonly Point[], [left, top]: Box) => R.map(polygon, ([x, y]) => [x - left, y - top] as const)
 const cropOf = (job: Job) => crop(read(job.source), job.crop)
 
@@ -207,6 +207,8 @@ const TURBO = [
 	[0.1066733, 12.64194608, -60.58204836, 110.36276771, -89.90310912, 27.34824973],
 ] as const
 
+const blurredLab = (image: Image) => toLab(blur(image, 1))
+
 /** How much the generator changed the face, at the generator's native size: feature motion left after best alignment, color shift, detail kept; returns the report. */
 export const diff = (job: Job, file: string, directory: string) => {
 	const [x, y, width, height] = job.crop
@@ -227,8 +229,7 @@ export const diff = (job: Job, file: string, directory: string) => {
 	const [xFromX, xFromY, xOffset, yFromX, yFromY, yOffset] = registered.matrix
 	const flow = opticalFlow(luma(reference), luma(aligned))
 	const motion = map([channel(flow, 0), channel(flow, 1)], Math.hypot)
-	const lab = (image: Image) => toLab(blur(image, 1))
-	const labDifference = map([lab(aligned), lab(reference)], (after, before) => after - before)
+	const labDifference = map([blurredLab(aligned), blurredLab(reference)], (after, before) => after - before)
 	const toneShift = R.map(COLOR_CHANNELS, (index) => mean(masked(planeAt(labDifference, index), face)))
 	const [shiftL, shiftA, shiftB] = toneShift
 	const deltaE = map(

@@ -1,10 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 
 import type { Key } from 'ink'
-import type { KeybindingMap } from './types.ts'
 import { getBindingLabel, matchInput } from './keybindings.ts'
-
-// ── Fixtures ───────────────────────────────────────────────────────────────────
+import type { KeybindingMap } from './types.ts'
 
 const emptyKey: Key = {
 	upArrow: false,
@@ -58,8 +56,6 @@ const bindings: KeybindingMap = {
 	tabPrev: 'left',
 }
 
-// ── matchInput ─────────────────────────────────────────────────────────────────
-
 describe('matchInput', () => {
 	test('matches character keys', () => {
 		expect(matchInput('q', key(), bindings)?.action).toBe('quit')
@@ -87,8 +83,6 @@ describe('matchInput', () => {
 		expect(matchInput('z', key(), bindings)).toBeUndefined()
 	})
 })
-
-// ── getBindingLabel ────────────────────────────────────────────────────────────
 
 describe('getBindingLabel', () => {
 	test('maps special keys to symbols', () => {

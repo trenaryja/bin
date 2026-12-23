@@ -1,6 +1,5 @@
 import { Box, Text, useInput } from 'ink'
 import TextInput from 'ink-text-input'
-import React from 'react'
 
 type SearchBarProps = {
 	focused: boolean

@@ -1,8 +1,14 @@
 #!/usr/bin/env bun
 // compare-deps CLI — non-interactive, same output as the old shell script
 import { runCLI } from '@/lib'
-import { detectEcosystem, fetchHealth, formatTable } from './core'
 import type { Ecosystem } from './core'
+import { detectEcosystem, fetchHealth, formatTable } from './core'
+
+const ECOSYSTEM_FLAGS = new Map<string, Ecosystem>([
+	['--npm', 'npm'],
+	['--crate', 'crate'],
+	['--go', 'go'],
+])
 
 async function main() {
 	const args = process.argv.slice(2)
@@ -11,32 +17,17 @@ async function main() {
 	const packages: string[] = []
 
 	for (const arg of args) {
-		switch (arg) {
-			case '--npm':
-				ecosystem = 'npm'
-				break
-			case '--crate':
-				ecosystem = 'crate'
-				break
-			case '--go':
-				ecosystem = 'go'
-				break
-			case '--json':
-				json = true
-				break
-			case '--help':
-			case '-h':
-				console.log('Usage: compare-deps [--npm|--crate|--go] [--json] <pkg1> <pkg2> [pkg3...]')
-				process.exit(0)
-				break
-			default:
-				if (arg.startsWith('-')) {
-					console.error(`error: unknown flag: ${arg}`)
-					process.exit(1)
-				}
-
-				packages.push(arg)
+		if (arg === '--help' || arg === '-h') {
+			console.log('Usage: compare-deps [--npm|--crate|--go] [--json] <pkg1> <pkg2> [pkg3...]')
+			return process.exit(0)
 		}
+		const flagged = ECOSYSTEM_FLAGS.get(arg)
+		if (flagged) ecosystem = flagged
+		else if (arg === '--json') json = true
+		else if (arg.startsWith('-')) {
+			console.error(`error: unknown flag: ${arg}`)
+			process.exit(1)
+		} else packages.push(arg)
 	}
 
 	if (packages.length < 2) {
@@ -46,11 +37,7 @@ async function main() {
 
 	const results = await Promise.all(packages.map((pkg) => fetchHealth(pkg, ecosystem ?? detectEcosystem(pkg))))
 
-	if (json) {
-		console.log(JSON.stringify(results, null, 2))
-	} else {
-		console.log(formatTable(results))
-	}
+	console.log(json ? JSON.stringify(results, null, 2) : formatTable(results))
 }
 
 runCLI(main)

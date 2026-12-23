@@ -3,11 +3,11 @@
 import type { Dispatch } from 'react'
 import { useRef } from 'react'
 
-import type { SayxConfig } from '../lib/types.ts'
-import type { Action, AppState } from '../lib/state.ts'
 import { saveConfig } from '../lib/config.ts'
 import { startSpeech, stopSpeech } from '../lib/speech.ts'
+import type { Action, AppState } from '../lib/state.ts'
 import { fetchWikipediaSummary } from '../lib/text-sources.ts'
+import type { SayxConfig } from '../lib/types.ts'
 
 const STATUS_CLEAR_MS = 3000
 

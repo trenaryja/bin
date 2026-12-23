@@ -1,6 +1,8 @@
 // Shared core for compare-deps — fetchers, types, formatters.
 // Used by both CLI and TUI entry points.
 
+import { z } from 'zod'
+
 export type Ecosystem = 'crate' | 'go' | 'npm'
 
 export type PackageHealth = {
@@ -23,16 +25,10 @@ export type SearchResult = {
 	version: string | null
 }
 
-// ── Ecosystem detection ──────────────────────────────────────────────────────
-
 export function detectEcosystem(pkg: string): Ecosystem {
-	// Go modules: github.com/..., golang.org/..., etc.
-	if (/^[a-z]+\.[a-z]+\//.test(pkg)) return 'go'
-	// Everything else defaults to npm (most common case)
-	return 'npm'
+	// Go modules: github.com/..., golang.org/..., etc. Everything else defaults to npm (most common case)
+	return /^[a-z]+\.[a-z]+\//.test(pkg) ? 'go' : 'npm'
 }
-
-// ── Search ───────────────────────────────────────────────────────────────────
 
 export async function searchPackages(query: string, ecosystem: Ecosystem): Promise<SearchResult[]> {
 	if (!query.trim()) return []
@@ -47,13 +43,25 @@ export async function searchPackages(query: string, ecosystem: Ecosystem): Promi
 	}
 }
 
+const parseReply = <Reply>(reply: z.ZodType<Reply>, source: string, data: unknown) => {
+	const parsed = reply.safeParse(data)
+	if (!parsed.success) throw new Error(`${source}: ${z.prettifyError(parsed.error)}`)
+	return parsed.data
+}
+
+const NpmSearch = z.object({
+	objects: z.array(
+		z.object({
+			package: z.object({ name: z.string(), description: z.string().nullish(), version: z.string().nullish() }),
+		}),
+	),
+})
+
 async function searchNpm(query: string): Promise<SearchResult[]> {
 	const url = `https://registry.npmjs.org/-/v1/search?text=${encodeURIComponent(query)}&size=20`
 	const res = await fetch(url)
 	if (!res.ok) return []
-	const data = (await res.json()) as {
-		objects: { package: { name: string; description?: string; version?: string } }[]
-	}
+	const data = parseReply(NpmSearch, 'npm search', await res.json())
 	return data.objects.map((o) => ({
 		name: o.package.name,
 		description: o.package.description ?? null,
@@ -61,11 +69,17 @@ async function searchNpm(query: string): Promise<SearchResult[]> {
 	}))
 }
 
+const CratesSearch = z.object({
+	crates: z.array(
+		z.object({ name: z.string(), description: z.string().nullish(), newest_version: z.string().nullish() }),
+	),
+})
+
 async function searchCrates(query: string): Promise<SearchResult[]> {
 	const url = `https://crates.io/api/v1/crates?q=${encodeURIComponent(query)}&per_page=20`
 	const res = await fetch(url)
 	if (!res.ok) return []
-	const data = (await res.json()) as { crates: { name: string; description?: string; newest_version?: string }[] }
+	const data = parseReply(CratesSearch, 'crates.io search', await res.json())
 	return data.crates.map((c) => ({
 		name: c.name,
 		description: c.description ?? null,
@@ -83,11 +97,9 @@ async function searchGo(query: string): Promise<SearchResult[]> {
 	const results: SearchResult[] = []
 	const pattern =
 		/data-href="\/([^"]+)"[\s\S]*?class="SearchSnippet-header-title"[^>]*>[^<]*<[\s\S]*?class="SearchSnippet-synopsis"[^>]*>([^<]*)</g
-	let match
 
-	while ((match = pattern.exec(html)) !== null) {
-		results.push({ name: match[1]!, description: match[2]!.trim() || null, version: null })
-	}
+	for (const [, name, synopsis = ''] of html.matchAll(pattern))
+		if (name !== undefined) results.push({ name, description: synopsis.trim() || null, version: null })
 
 	// Fallback: simpler pattern
 	if (results.length === 0) {
@@ -95,31 +107,38 @@ async function searchGo(query: string): Promise<SearchResult[]> {
 		// suffix — otherwise the two `[^"]` runs overlap and backtrack quadratically.
 		const simplePattern = /href="\/([^"@]+)(?:@[^"]*)?"\s+data-gtmc="search result"/g
 
-		while ((match = simplePattern.exec(html)) !== null) {
-			results.push({ name: match[1]!, description: null, version: null })
-		}
+		for (const [, name] of html.matchAll(simplePattern))
+			if (name !== undefined) results.push({ name, description: null, version: null })
 	}
 
 	return results.slice(0, 20)
 }
 
-// ── GitHub helpers ───────────────────────────────────────────────────────────
-
-async function ghApi(path: string): Promise<Record<string, unknown> | null> {
-	// Try gh CLI first (handles auth), fall back to unauthenticated API
+const ghCli = async (path: string) => {
 	try {
 		const proc = Bun.spawn(['gh', 'api', path], { stdout: 'pipe', stderr: 'ignore' })
 		const text = await new Response(proc.stdout).text()
-		const code = await proc.exited
-		if (code === 0) return JSON.parse(text) as Record<string, unknown>
+		if ((await proc.exited) === 0) return text
 	} catch {
 		// fall through
 	}
-
-	const res = await fetch(`https://api.github.com/${path}`)
-	if (!res.ok) return null
-	return (await res.json()) as Record<string, unknown>
+	return null
 }
+
+// Try gh CLI first (handles auth), fall back to unauthenticated API
+async function ghApi<Reply>(path: string, reply: z.ZodType<Reply>) {
+	const text = await ghCli(path)
+	if (text !== null) return parseReply(reply, `gh api ${path}`, JSON.parse(text))
+	const res = await fetch(`https://api.github.com/${path}`)
+	return res.ok ? parseReply(reply, `api.github.com/${path}`, await res.json()) : null
+}
+
+const GitHubRepo = z.object({
+	stargazers_count: z.number().nullish(),
+	open_issues_count: z.number().nullish(),
+	pushed_at: z.string().nullish(),
+	license: z.object({ spdx_id: z.string().nullish() }).nullish(),
+})
 
 function extractGitHubRepo(repoUrl: string): string | null {
 	const match = /github\.com[/:]([^/]+\/[^./]+)/.exec(repoUrl)
@@ -129,45 +148,60 @@ function extractGitHubRepo(repoUrl: string): string | null {
 async function fetchGitHubStats(
 	repo: string,
 ): Promise<{ stars: number | null; openIssues: number | null; lastCommit: string | null }> {
-	const data = await ghApi(`repos/${repo}`)
+	const data = await ghApi(`repos/${repo}`, GitHubRepo)
 	if (!data) return { stars: null, openIssues: null, lastCommit: null }
 	return {
-		stars: (data.stargazers_count as number) ?? null,
-		openIssues: (data.open_issues_count as number) ?? null,
-		lastCommit: (data.pushed_at as string) ?? null,
+		stars: data.stargazers_count ?? null,
+		openIssues: data.open_issues_count ?? null,
+		lastCommit: data.pushed_at ?? null,
 	}
 }
 
-// ── Fetchers ─────────────────────────────────────────────────────────────────
+// Only the latest version is validated: an ancient one with an odd shape must not sink the whole document.
+const NpmPackument = z.object({
+	'dist-tags': z.record(z.string(), z.string()).optional(),
+	time: z.record(z.string(), z.unknown()).optional(),
+	versions: z.record(z.string(), z.unknown()).optional(),
+	// Old packuments carry `{ type, url }` here; it reads as unknown rather than failing the lookup.
+	license: z.string().nullish().catch(null),
+})
 
-/** Unpacks the untyped registry document. Split from fetchNpm so neither half is mostly `??` chains. */
-function readNpmRegistry(reg: Record<string, unknown>) {
-	const distTags = reg['dist-tags'] as Record<string, string>
-	const latest = distTags?.latest
-	const time = reg.time as Record<string, string>
-	const versions = reg.versions as Record<string, Record<string, unknown>>
-	const latestMeta = latest ? (versions?.[latest] ?? {}) : {}
-	const repoField = latestMeta.repository as string | { url?: string } | undefined
+const NpmVersion = z.object({
+	dependencies: z.record(z.string(), z.unknown()).optional(),
+	dist: z.object({ unpackedSize: z.number().optional() }).optional(),
+	repository: z.union([z.string(), z.object({ url: z.string().optional() })]).optional(),
+})
+
+const NpmDownloads = z.object({ downloads: z.number().optional() })
+
+/** Unpacks the registry document. Split from fetchNpm so neither half is mostly `??` chains. */
+function readNpmRegistry(packument: z.infer<typeof NpmPackument>, pkg: string) {
+	const latest = packument['dist-tags']?.latest
+	const published = latest ? packument.time?.[latest] : undefined
+	const latestMeta = latest ? parseReply(NpmVersion, `npm ${pkg}@${latest}`, packument.versions?.[latest] ?? {}) : {}
+	const repoField = latestMeta.repository
 
 	return {
-		dependencies: latestMeta.dependencies as Record<string, unknown> | undefined,
-		dist: latestMeta.dist as Record<string, unknown> | undefined,
-		lastPublish: latest ? (time?.[latest] ?? null) : null,
+		dependencies: latestMeta.dependencies,
+		dist: latestMeta.dist,
+		lastPublish: typeof published === 'string' ? published : null,
 		latest,
-		license: (reg.license as string) ?? null,
+		license: packument.license ?? null,
 		repoUrl: typeof repoField === 'string' ? repoField : (repoField?.url ?? ''),
 	}
 }
 
 async function fetchNpm(pkg: string): Promise<PackageHealth> {
-	const [reg, dlRes] = await Promise.all([
-		fetch(`https://registry.npmjs.org/${pkg}`).then((r) => r.json() as Promise<Record<string, unknown>>),
+	const [reg, downloads = null] = await Promise.all([
+		fetch(`https://registry.npmjs.org/${pkg}`).then(async (r) =>
+			parseReply(NpmPackument, `npm ${pkg}`, await r.json()),
+		),
 		fetch(`https://api.npmjs.org/downloads/point/last-week/${pkg}`)
-			.then((r) => r.json() as Promise<Record<string, unknown>>)
+			.then(async (r) => NpmDownloads.safeParse(await r.json()).data?.downloads)
 			.catch(() => null),
 	])
 
-	const meta = readNpmRegistry(reg)
+	const meta = readNpmRegistry(reg, pkg)
 	const repo = extractGitHubRepo(meta.repoUrl)
 	const gh = repo ? await fetchGitHubStats(repo) : { stars: null, openIssues: null, lastCommit: null }
 
@@ -176,38 +210,48 @@ async function fetchNpm(pkg: string): Promise<PackageHealth> {
 		ecosystem: 'npm',
 		version: meta.latest ?? null,
 		license: meta.license,
-		weeklyDownloads: (dlRes?.downloads as number) ?? null,
+		weeklyDownloads: downloads,
 		stars: gh.stars,
 		openIssues: gh.openIssues,
 		deps: meta.dependencies ? Object.keys(meta.dependencies).length : null,
-		sizeBytes: (meta.dist?.unpackedSize as number) ?? null,
+		sizeBytes: meta.dist?.unpackedSize ?? null,
 		lastPublish: meta.lastPublish,
 		lastCommit: gh.lastCommit,
 	}
 }
 
+const CrateReply = z.object({
+	crate: z.object({
+		repository: z.string().nullish(),
+		newest_version: z.string().nullish(),
+		recent_downloads: z.number().nullish(),
+	}),
+	versions: z.array(
+		z.object({ license: z.string().nullish(), crate_size: z.number().nullish(), updated_at: z.string().nullish() }),
+	),
+})
+
 async function fetchCrate(pkg: string): Promise<PackageHealth> {
 	const res = await fetch(`https://crates.io/api/v1/crates/${pkg}`)
 	if (!res.ok) throw new Error(`crates.io: package '${pkg}' not found`)
-	const data = (await res.json()) as { crate: Record<string, unknown>; versions: Record<string, unknown>[] }
-	const { crate } = data
-	const latest = data.versions[0]
+	const { crate, versions } = parseReply(CrateReply, `crates.io ${pkg}`, await res.json())
+	const [latest] = versions
 
-	const repoUrl = (crate.repository as string) ?? ''
+	const repoUrl = crate.repository ?? ''
 	const repo = extractGitHubRepo(repoUrl)
 	const gh = repo ? await fetchGitHubStats(repo) : { stars: null, openIssues: null, lastCommit: null }
 
 	return {
 		name: pkg,
 		ecosystem: 'crate',
-		version: (crate.newest_version as string) ?? null,
-		license: (latest?.license as string) ?? null,
-		weeklyDownloads: (crate.recent_downloads as number) ?? null,
+		version: crate.newest_version ?? null,
+		license: latest?.license ?? null,
+		weeklyDownloads: crate.recent_downloads ?? null,
 		stars: gh.stars,
 		openIssues: gh.openIssues,
 		deps: null,
-		sizeBytes: (latest?.crate_size as number) ?? null,
-		lastPublish: (latest?.updated_at as string) ?? null,
+		sizeBytes: latest?.crate_size ?? null,
+		lastPublish: latest?.updated_at ?? null,
 		lastCommit: gh.lastCommit,
 	}
 }
@@ -216,24 +260,26 @@ async function fetchGo(pkg: string): Promise<PackageHealth> {
 	const repoPath = /^github\.com\/([^/]+\/[^/]+)/.exec(pkg)?.[1]
 	if (!repoPath) throw new Error(`go: only github.com modules are supported (got '${pkg}')`)
 
-	const [ghData, tagsData] = await Promise.all([ghApi(`repos/${repoPath}`), ghApi(`repos/${repoPath}/tags`)])
+	const [ghData, tags] = await Promise.all([
+		ghApi(`repos/${repoPath}`, GitHubRepo),
+		ghApi(`repos/${repoPath}/tags`, z.array(z.object({ name: z.string() }))),
+	])
 
 	if (!ghData) throw new Error(`go: GitHub repo '${repoPath}' not found`)
-	const tags = tagsData as unknown as { name: string }[] | null
 	const version = tags?.[0]?.name ?? null
 
 	return {
 		name: pkg,
 		ecosystem: 'go',
 		version,
-		license: ((ghData.license as Record<string, unknown>)?.spdx_id as string) ?? null,
+		license: ghData.license?.spdx_id ?? null,
 		weeklyDownloads: null,
-		stars: (ghData.stargazers_count as number) ?? null,
-		openIssues: (ghData.open_issues_count as number) ?? null,
+		stars: ghData.stargazers_count ?? null,
+		openIssues: ghData.open_issues_count ?? null,
 		deps: null,
 		sizeBytes: null,
-		lastPublish: (ghData.pushed_at as string) ?? null,
-		lastCommit: (ghData.pushed_at as string) ?? null,
+		lastPublish: ghData.pushed_at ?? null,
+		lastCommit: ghData.pushed_at ?? null,
 	}
 }
 
@@ -248,25 +294,20 @@ export async function fetchHealth(pkg: string, ecosystem: Ecosystem): Promise<Pa
 	}
 }
 
-// ── Formatters ───────────────────────────────────────────────────────────────
-
 export function fmtNum(n: number | null): string {
 	if (n == null) return 'n/a'
 	if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-	if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
-	return String(n)
+	return n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(n)
 }
 
 export function fmtSize(n: number | null): string {
 	if (n == null) return 'n/a'
 	if (n >= 1_048_576) return `${(n / 1_048_576).toFixed(1)} MB`
-	if (n >= 1_024) return `${(n / 1_024).toFixed(1)} KB`
-	return `${n} B`
+	return n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`
 }
 
 export function fmtDate(d: string | null): string {
-	if (!d) return 'n/a'
-	return d.split('T')[0]!
+	return d ? d.replace(/T.*/, '') : 'n/a'
 }
 
 export function fmtVal(v: string | null): string {
@@ -294,18 +335,18 @@ export function buildTableRows(results: PackageHealth[]): TableRow[] {
 	]
 }
 
-export function formatTable(results: PackageHealth[]): string {
+export function formatTable(results: PackageHealth[], bold = (text: string) => `\u{1B}[1m${text}\u{1B}[0m`): string {
 	const rows = buildTableRows(results)
 	const labelWidth = 14
-	const colWidths = results.map((_, colIdx) => Math.max(...rows.map((row) => row.values[colIdx]!.length)) + 2)
+	const colWidths = results.map((_, colIdx) => Math.max(...rows.map((row) => row.values[colIdx]?.length ?? 0)) + 2)
 
 	return rows
 		.map((row, rowIdx) => {
 			const label = row.label.padEnd(labelWidth)
 			const cols = row.values
 				.map((val, colIdx) => {
-					const padded = val.padEnd(colWidths[colIdx]!)
-					return rowIdx === 0 ? `\x1b[1m${padded}\x1b[0m` : padded
+					const padded = val.padEnd(colWidths[colIdx] ?? 0)
+					return rowIdx === 0 ? bold(padded) : padded
 				})
 				.join('  ')
 			return `${label}${cols}`

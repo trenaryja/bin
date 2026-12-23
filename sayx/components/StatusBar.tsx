@@ -1,8 +1,7 @@
 import { Box, Text } from 'ink'
-import React from 'react'
 
-import type { KeybindingMap } from '../lib/types.ts'
 import { getBindingLabel } from '../lib/keybindings.ts'
+import type { KeybindingMap } from '../lib/types.ts'
 
 type StatusBarProps = {
 	bindings: KeybindingMap
@@ -21,9 +20,7 @@ export function StatusBar({ bindings, dirty }: StatusBarProps) {
 		[getBindingLabel(bindings.help), 'help'],
 	]
 
-	if (dirty) {
-		hints.push([getBindingLabel(bindings.save), 'save'])
-	}
+	if (dirty) hints.push([getBindingLabel(bindings.save), 'save'])
 
 	return (
 		<Box marginBottom={1} gap={1}>

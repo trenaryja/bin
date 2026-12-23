@@ -1,5 +1,4 @@
 import { Box, Text } from 'ink'
-import React from 'react'
 
 import type { KeybindingMap, TextSource } from '../lib/types.ts'
 

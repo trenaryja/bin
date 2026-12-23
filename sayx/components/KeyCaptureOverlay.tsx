@@ -1,5 +1,5 @@
 import { Box, Text, useInput } from 'ink'
-import React, { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import type { KeyCaptureState } from '../lib/key-capture.ts'
 import { createKeyCapture } from '../lib/key-capture.ts'

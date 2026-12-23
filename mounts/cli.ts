@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { runCLI } from '@/lib'
+import { messageOf } from '@trenaryja/config'
 import { CONFIG_FILE, down, loadDevices, MOUNTS_ROOT, status, up } from './core'
 
 const USAGE = `Usage: mounts [status | up [<device>...] | down [<device>...] [--force]]
@@ -28,18 +29,19 @@ const exitWith = (message: string) => {
 
 async function main() {
 	const args = process.argv.slice(2)
-	if (args.includes('-h') || args.includes('--help')) return console.log(USAGE)
+	if (args.includes('-h') || args.includes('--help')) {
+		console.log(USAGE)
+		return
+	}
 	const [command = 'status', ...rest] = args
 	const names = rest.filter((arg) => arg !== '--force')
 	const unknown = rest.filter((arg) => arg.startsWith('-') && arg !== '--force')
 
-	if (!COMMANDS.some((known) => known === command) || unknown.length)
+	if (COMMANDS.every((known) => known !== command) || unknown.length)
 		return exitWith(`unknown ${unknown.length ? `flag: ${unknown.join(' ')}` : `command: ${command}`}\n\n${USAGE}`)
 
-	const devices = await Promise.resolve()
-		.then(loadDevices)
-		.catch((error: Error) => exitWith(error.message))
-	const missing = names.filter((name) => !devices.some((device) => device.name === name))
+	const devices = await Promise.try(loadDevices).catch((error: unknown) => exitWith(messageOf(error)))
+	const missing = names.filter((name) => devices.every((device) => device.name !== name))
 	if (missing.length) return exitWith(`not in ${CONFIG_FILE}: ${missing.join(', ')}`)
 	const picked = names.length ? devices.filter((device) => names.includes(device.name)) : devices
 
@@ -53,8 +55,8 @@ async function main() {
 					: down(device, rest.includes('--force'))
 		)
 			.then(console.log)
-			.catch((error: Error) => {
-				console.error(error.message)
+			.catch((error: unknown) => {
+				console.error(messageOf(error))
 				failures.push(device.name)
 			})
 	if (failures.length) process.exit(1)

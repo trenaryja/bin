@@ -1,21 +1,20 @@
 #!/usr/bin/env bun
 // compare-deps TUI — interactive Clack interface with async package search
 import { runCLI } from '@/lib'
-import { cancel, intro, isCancel, note, outro, select, spinner } from '@clack/prompts'
 import { AutocompletePrompt } from '@clack/core'
+import { cancel, intro, isCancel, note, outro, select, spinner } from '@clack/prompts'
 import chalk from 'chalk'
-import { buildTableRows, fetchHealth, searchPackages } from './core'
 import type { Ecosystem, SearchResult } from './core'
+import { fetchHealth, formatTable, searchPackages } from './core'
 
-// ── Async search prompt ──────────────────────────────────────────────────────
+const asList = (value: string | string[] | undefined) => (value === undefined ? [] : [value].flat())
 
-type SearchOption = {
-	value: string
-	label: string
-	hint?: string
-}
-
-async function searchPrompt(ecosystem: Ecosystem): Promise<symbol | string[]> {
+async function searchPrompt(ecosystem: Ecosystem) {
+	type SearchOption = {
+		value: string
+		label: string
+		hint?: string
+	}
 	let searchResults: SearchOption[] = []
 	let fetchId = 0
 	let debounceTimer: ReturnType<typeof setTimeout> | null = null
@@ -28,29 +27,22 @@ async function searchPrompt(ecosystem: Ecosystem): Promise<symbol | string[]> {
 		render() {
 			const title = `Search ${ecosystem} packages (type to search, space to select, enter to confirm)`
 
-			// eslint-disable-next-line @typescript-eslint/switch-exhaustiveness-check -- only the two terminal states get their own frame; every other @clack state renders the live prompt below
-			switch (this.state) {
-				case 'submit':
-					return `${chalk.gray('◇')}  ${title}\n${chalk.gray(`│  ${(this.value as string[]).join(', ')}`)}`
-				case 'cancel':
-					return `${chalk.gray('◇')}  ${title}\n${chalk.gray('│  cancelled')}`
-				default:
-					break
-			}
+			if (this.state === 'submit')
+				return `${chalk.gray('◇')}  ${title}\n${chalk.gray(`│  ${asList(this.value).join(', ')}`)}`
+			if (this.state === 'cancel') return `${chalk.gray('◇')}  ${title}\n${chalk.gray('│  cancelled')}`
 
 			const input = this.userInputWithCursor || chalk.dim('type to search...')
 			const selected = this.selectedValues
 
 			const lines = [`${chalk.cyan('◆')}  ${title}`, `${chalk.gray('│')}  ${input}`]
 
-			if (selected.length > 0) {
+			if (selected.length > 0)
 				lines.push(`${chalk.gray('│')}  ${chalk.dim(`selected: ${chalk.green(selected.join(', '))}`)}`)
-			}
 
 			const filtered = this.filteredOptions
 
 			if (filtered.length > 0) {
-				lines.push(`${chalk.gray('│')}`)
+				lines.push(chalk.gray('│'))
 				const maxVisible = 10
 				const start = Math.max(0, this.cursor - Math.floor(maxVisible / 2))
 				const visible = filtered.slice(start, start + maxVisible)
@@ -66,20 +58,15 @@ async function searchPrompt(ecosystem: Ecosystem): Promise<symbol | string[]> {
 					lines.push(`${chalk.gray('│')}  ${prefix} ${check} ${label}${hint}`)
 				}
 
-				if (filtered.length > maxVisible) {
+				if (filtered.length > maxVisible)
 					lines.push(`${chalk.gray('│')}  ${chalk.dim(`  ... ${filtered.length - maxVisible} more`)}`)
-				}
-			} else if (this.userInput.length > 0) {
-				lines.push(`${chalk.gray('│')}  ${chalk.dim('searching...')}`)
-			}
+			} else if (this.userInput.length > 0) lines.push(`${chalk.gray('│')}  ${chalk.dim('searching...')}`)
 
-			lines.push(`${chalk.gray('│')}`)
-			lines.push(`${chalk.gray('└')}`)
+			lines.push(chalk.gray('│'), chalk.gray('└'))
 			return lines.join('\n')
 		},
 		validate(value) {
-			const selected = value as string[] | undefined
-			if (!selected || selected.length < 2) return 'Select at least 2 packages to compare'
+			if (asList(value).length < 2) return 'Select at least 2 packages to compare'
 		},
 	})
 
@@ -109,10 +96,9 @@ async function searchPrompt(ecosystem: Ecosystem): Promise<symbol | string[]> {
 		}, 200)
 	})
 
-	return prompt.prompt() as Promise<symbol | string[]>
+	const answer = await prompt.prompt()
+	return isCancel(answer) ? answer : asList(answer)
 }
-
-// ── Main ─────────────────────────────────────────────────────────────────────
 
 async function main() {
 	intro('compare-deps')
@@ -145,25 +131,7 @@ async function main() {
 
 	s.stop('Done')
 
-	// Build table for note display
-	const rows = buildTableRows(results)
-	const labelWidth = 14
-	const colWidths = results.map((_, colIdx) => Math.max(...rows.map((row) => row.values[colIdx]!.length)) + 2)
-
-	const table = rows
-		.map((row, rowIdx) => {
-			const label = row.label.padEnd(labelWidth)
-			const cols = row.values
-				.map((val, colIdx) => {
-					const padded = val.padEnd(colWidths[colIdx]!)
-					return rowIdx === 0 ? chalk.bold(padded) : padded
-				})
-				.join('  ')
-			return `${label}${cols}`
-		})
-		.join('\n')
-
-	note(table, 'Comparison')
+	note(formatTable(results, chalk.bold), 'Comparison')
 
 	const action = await select({
 		message: 'What next?',
@@ -185,10 +153,8 @@ async function main() {
 		return
 	}
 
-	// Restart for new search — just call main again
-	if (action === 'search') {
-		await main()
-	}
+	// Only 'search' remains: start over.
+	await main()
 }
 
 runCLI(main)

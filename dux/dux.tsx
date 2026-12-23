@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
-import { accessSync, constants, existsSync } from 'fs'
 import { render } from 'ink'
-import { parseArgs } from 'util'
+import { accessSync, constants, existsSync } from 'node:fs'
+import { parseArgs } from 'node:util'
 import { App } from './app.tsx'
 import { formatTopTable, toJson, topEntries } from './report.ts'
 import { scanToTree } from './tree.ts'
@@ -58,31 +58,30 @@ try {
 	process.exit(1)
 }
 
-const parsedDepth = values.depth ? parseInt(values.depth, 10) : undefined
+const parsedDepth = values.depth ? Math.trunc(Number(values.depth)) : undefined
 
 if (parsedDepth !== undefined && Number.isNaN(parsedDepth)) {
 	console.error(`dux: invalid depth value: ${values.depth}`)
 	process.exit(1)
 }
 
-const maxDepth = parsedDepth !== undefined ? Math.max(1, Math.min(parsedDepth, 100)) : undefined
+const maxDepth = parsedDepth === undefined ? undefined : Math.max(1, Math.min(parsedDepth, 100))
 const showHidden = !values['no-hidden']
 
-const parsedTop = values.top !== undefined ? parseInt(values.top, 10) : undefined
+const parsedTop = values.top === undefined ? undefined : Math.trunc(Number(values.top))
 
 if (parsedTop !== undefined && (Number.isNaN(parsedTop) || parsedTop < 1)) {
 	console.error(`dux: invalid top value: ${values.top}`)
 	process.exit(1)
 }
 
-// ── Non-interactive modes ────────────────────────────────────────────────────
-
 if (values.json || parsedTop !== undefined) {
 	// Scan the full tree regardless of --depth: truncating the walk would omit
 	// deep files and silently understate every parent's total.
 	const { root } = await scanToTree(targetPath, showHidden)
 
-	if (parsedTop !== undefined) {
+	if (parsedTop === undefined) console.log(JSON.stringify(toJson(root, maxDepth ?? 2), null, 2))
+	else {
 		const entries = topEntries(root, parsedTop)
 		const output = values.json
 			? JSON.stringify(
@@ -92,8 +91,6 @@ if (values.json || parsedTop !== undefined) {
 				)
 			: formatTopTable(entries, root.totalSize)
 		console.log(output)
-	} else {
-		console.log(JSON.stringify(toJson(root, maxDepth ?? 2), null, 2))
 	}
 
 	process.exit(0)

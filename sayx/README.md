@@ -23,12 +23,6 @@ bun sayx.tsx
 - **Configurable keybindings** — every key remappable via config
 - **Cosmiconfig** — config auto-seeds to `~/.config/sayx/config.json` on first launch
 
-## Tests
-
-```sh
-bun test lib/
-```
-
 ## Config
 
 Config is resolved via [cosmiconfig](https://github.com/cosmiconfig/cosmiconfig) and auto-seeded to `~/.config/sayx/config.json` on first launch.

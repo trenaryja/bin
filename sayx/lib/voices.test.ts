@@ -1,9 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 
+import { DEFAULT_CONFIG } from './config.ts'
 import type { SayxConfig, Voice } from './types.ts'
 import { filterVoices, getAllTags, getVoiceMeta, parseVoices } from './voices.ts'
-
-// ── Fixtures ───────────────────────────────────────────────────────────────────
 
 const sayOutput = `Albert              en_US    # Hello! My name is Albert.
 Alice               it_IT    # Ciao! Mi chiamo Alice.
@@ -20,7 +19,8 @@ const voices: Voice[] = [
 	{ name: 'Eddy (English (US))', locale: 'en_US', language: 'en', sample: 'Hello!' },
 ]
 
-const config = {
+const config: SayxConfig = {
+	...DEFAULT_CONFIG,
 	voices: {
 		Albert: { bio: 'Classic robotic voice', tags: ['classic', 'robotic', '1990s'] },
 		Alice: { bio: 'Italian female', tags: ['natural', 'female', 'italian'] },
@@ -28,9 +28,7 @@ const config = {
 		Daniel: { bio: 'British English male', tags: ['natural', 'male', 'british'] },
 		Eddy: { bio: 'Friendly nerdy male', tags: ['natural', 'male', 'multilingual'] },
 	},
-} as unknown as SayxConfig
-
-// ── parseVoices ────────────────────────────────────────────────────────────────
+}
 
 describe('parseVoices', () => {
 	test('parses standard say output', () => {
@@ -51,15 +49,13 @@ describe('parseVoices', () => {
 	test('handles names with spaces', () => {
 		const result = parseVoices(sayOutput)
 		const badNews = result.find((v) => v.name === 'Bad News')
-		expect(badNews).toBeDefined()
-		expect(badNews!.locale).toBe('en_US')
+		expect(badNews?.locale).toBe('en_US')
 	})
 
 	test('handles names with parentheses', () => {
 		const result = parseVoices(sayOutput)
 		const eddy = result.find((v) => v.name === 'Eddy (English (US))')
-		expect(eddy).toBeDefined()
-		expect(eddy!.locale).toBe('en_US')
+		expect(eddy?.locale).toBe('en_US')
 	})
 
 	test('skips empty lines', () => {
@@ -67,8 +63,6 @@ describe('parseVoices', () => {
 		expect(result).toHaveLength(1)
 	})
 })
-
-// ── getVoiceMeta ───────────────────────────────────────────────────────────────
 
 describe('getVoiceMeta', () => {
 	test('returns metadata for exact name match', () => {
@@ -96,12 +90,10 @@ describe('getVoiceMeta', () => {
 	})
 })
 
-// ── getAllTags ──────────────────────────────────────────────────────────────────
-
 describe('getAllTags', () => {
 	test('returns sorted unique tags', () => {
 		const tags = getAllTags(config, voices)
-		expect(tags).toEqual([...tags].sort())
+		expect(tags).toEqual(tags.toSorted())
 		expect(new Set(tags).size).toBe(tags.length)
 	})
 
@@ -123,8 +115,6 @@ describe('getAllTags', () => {
 	})
 })
 
-// ── filterVoices ───────────────────────────────────────────────────────────────
-
 describe('filterVoices', () => {
 	test('filters by lang/ tag', () => {
 		const result = filterVoices(voices, { tags: ['lang/en'], config })
@@ -140,31 +130,31 @@ describe('filterVoices', () => {
 	test('filters by locale/ tag', () => {
 		const result = filterVoices(voices, { tags: ['locale/en_gb'], config })
 		expect(result).toHaveLength(1)
-		expect(result[0]!.name).toBe('Daniel')
+		expect(result[0]?.name).toBe('Daniel')
 	})
 
 	test('filters by single search term', () => {
 		const result = filterVoices(voices, { searchQuery: 'albert', config })
 		expect(result).toHaveLength(1)
-		expect(result[0]!.name).toBe('Albert')
+		expect(result[0]?.name).toBe('Albert')
 	})
 
 	test('filters by space-separated terms (AND logic)', () => {
 		const result = filterVoices(voices, { searchQuery: 'natural british', config })
 		expect(result).toHaveLength(1)
-		expect(result[0]!.name).toBe('Daniel')
+		expect(result[0]?.name).toBe('Daniel')
 	})
 
 	test('search matches bio text', () => {
 		const result = filterVoices(voices, { searchQuery: 'dramatic', config })
 		expect(result).toHaveLength(1)
-		expect(result[0]!.name).toBe('Bad News')
+		expect(result[0]?.name).toBe('Bad News')
 	})
 
 	test('search matches tags', () => {
 		const result = filterVoices(voices, { searchQuery: '1990s', config })
 		expect(result).toHaveLength(1)
-		expect(result[0]!.name).toBe('Albert')
+		expect(result[0]?.name).toBe('Albert')
 	})
 
 	test('filters by tags', () => {
@@ -181,7 +171,7 @@ describe('filterVoices', () => {
 	test('combines lang/ tag + search', () => {
 		const result = filterVoices(voices, { tags: ['lang/en'], searchQuery: 'classic', config })
 		expect(result).toHaveLength(1)
-		expect(result[0]!.name).toBe('Albert')
+		expect(result[0]?.name).toBe('Albert')
 	})
 
 	test('returns all voices with no filters', () => {

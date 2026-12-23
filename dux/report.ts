@@ -1,5 +1,5 @@
-import { formatPercent, formatSize, getSortedChildren } from './tree.ts'
 import type { TreeNode } from './tree.ts'
+import { formatPercent, formatSize, getSortedChildren } from './tree.ts'
 
 export type JsonNode = {
 	name: string
@@ -16,9 +16,9 @@ export type JsonNode = {
 export function toJson(node: TreeNode, depth: number): JsonNode {
 	const isDir = node.children.size > 0 || node.isDir
 	const base = { name: node.name, size: node.totalSize, isDir }
-	if (depth <= 0 || node.children.size === 0) return base
-
-	return { ...base, children: getSortedChildren(node).map((child) => toJson(child, depth - 1)) }
+	return depth <= 0 || node.children.size === 0
+		? base
+		: { ...base, children: getSortedChildren(node).map((child) => toJson(child, depth - 1)) }
 }
 
 export function topEntries(root: TreeNode, limit: number): TreeNode[] {

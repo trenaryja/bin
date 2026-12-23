@@ -6,41 +6,39 @@
 //   --symlink   Symlink TS scripts (requires bun on PATH at runtime)
 //   --compile   Compile TS scripts to self-contained binaries
 import { cancel, intro, isCancel, log, outro, select } from '@clack/prompts'
-import { spawnSync } from 'child_process'
-import { chmodSync, copyFileSync, mkdirSync, readdirSync, rmSync, symlinkSync, unlinkSync } from 'fs'
-import { join, relative } from 'path'
+import { spawnSync } from 'node:child_process'
+import { chmodSync, copyFileSync, mkdirSync, readdirSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
+import { join, relative } from 'node:path'
+import { z } from 'zod'
 import buildConfig from './build.json'
 import pkg from './package.json'
 
-type TsTarget = { lang: 'typescript'; entry: string; output: string }
-
-type RustTarget = { lang: 'rust'; crate?: string }
-
-type ShellTarget = { lang: 'shell'; entry: string; output: string }
-
-type BuildTarget = RustTarget | ShellTarget | TsTarget
+const TsTarget = z.object({ lang: z.literal('typescript'), entry: z.string(), output: z.string() })
+const RustTarget = z.object({ lang: z.literal('rust'), crate: z.string().optional() })
+const ShellTarget = z.object({ lang: z.literal('shell'), entry: z.string(), output: z.string() })
+const BuildConfig = z.object({
+	targets: z.array(z.discriminatedUnion('lang', [TsTarget, RustTarget, ShellTarget])),
+})
 
 const ROOT = import.meta.dir
 const BIN_DIR = join(ROOT, '.bin')
-const targets = buildConfig.targets as BuildTarget[]
+const parsed = BuildConfig.safeParse(buildConfig)
+if (!parsed.success) throw new Error(`build.json: ${z.prettifyError(parsed.error)}`)
+const { targets } = parsed.data
 
 mkdirSync(BIN_DIR, { recursive: true })
 
 const cleanBunTemp = () => {
-	for (const f of readdirSync(ROOT).filter((file) => file.endsWith('.bun-build'))) rmSync(join(ROOT, f))
+	for (const file of readdirSync(ROOT)) if (file.endsWith('.bun-build')) rmSync(join(ROOT, file))
 }
-
-// ── TypeScript build mode ─────────────────────────────────────────────────────
 
 type TsMode = 'compile' | 'symlink'
 
 async function resolveMode(): Promise<TsMode> {
 	if (process.argv.includes('--symlink')) return 'symlink'
-	if (process.argv.includes('--compile')) return 'compile'
-
 	// Without a TTY (CI, agents, `bun run build < /dev/null`) nobody can answer the
 	// prompt and the build hangs forever. Compile is the safe default: self-contained.
-	if (!process.stdin.isTTY) return 'compile'
+	if (process.argv.includes('--compile') || !process.stdin.isTTY) return 'compile'
 
 	const answer = await select({
 		message: 'TypeScript build mode?',
@@ -64,9 +62,7 @@ const tsMode = await resolveMode()
 // Before TypeScript: `--compile` embeds the engine libraries cargo builds.
 await buildRust()
 
-// ── TypeScript ────────────────────────────────────────────────────────────────
-
-const tsTargets = targets.filter((t): t is TsTarget => t.lang === 'typescript')
+const tsTargets = targets.filter((target) => target.lang === 'typescript')
 
 if (tsMode === 'symlink') {
 	log.step('Symlinking TypeScript scripts...')
@@ -98,14 +94,12 @@ if (tsMode === 'symlink') {
 		if (result.status === 0) log.success(output)
 		else {
 			log.error(output)
-			console.error(result.stderr?.toString())
+			console.error(result.stderr.toString())
 		}
 	}
 }
 
-// ── Shell scripts (always symlinked) ─────────────────────────────────────────
-
-const shellTargets = targets.filter((t): t is ShellTarget => t.lang === 'shell')
+const shellTargets = targets.filter((target) => target.lang === 'shell')
 
 if (shellTargets.length > 0) {
 	log.step('Symlinking shell scripts...')
@@ -126,8 +120,6 @@ if (shellTargets.length > 0) {
 	}
 }
 
-// ── Rust + Go (parallel) ──────────────────────────────────────────────────────
-
 async function buildRust(): Promise<void> {
 	if (!Bun.which('cargo')) {
 		log.warn('Skipping Rust (cargo not found).')
@@ -135,7 +127,7 @@ async function buildRust(): Promise<void> {
 	}
 
 	log.step('Building Rust binaries...')
-	const rustTarget = targets.find((t): t is RustTarget => t.lang === 'rust')
+	const rustTarget = targets.find((target) => target.lang === 'rust')
 	const crate = rustTarget?.crate ?? '.'
 
 	const proc = Bun.spawn(['cargo', 'build', '--release', '--workspace'], {
@@ -151,7 +143,8 @@ async function buildRust(): Promise<void> {
 		const releaseDir = join(ROOT, crate, 'target', 'release')
 		const skip = new Set(['build', 'deps', 'examples', 'incremental'])
 
-		for (const bin of readdirSync(releaseDir).filter((f) => !f.includes('.') && !skip.has(f))) {
+		for (const bin of readdirSync(releaseDir)) {
+			if (bin.includes('.') || skip.has(bin)) continue
 			copyFileSync(join(releaseDir, bin), join(BIN_DIR, bin))
 			log.success(bin)
 		}

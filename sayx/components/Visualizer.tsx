@@ -1,13 +1,15 @@
 import { Text } from 'ink'
-import React, { useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import type { VisualizationMode } from '../lib/types.ts'
 
-const BARS = ['\u2581', '\u2582', '\u2583', '\u2584', '\u2585', '\u2586', '\u2587', '\u2588']
+const BARS = '\u{2581}\u{2582}\u{2583}\u{2584}\u{2585}\u{2586}\u{2587}\u{2588}'
 const WIDTH = 24
 const COLORS = ['green', 'green', 'green', 'yellow', 'yellow', 'red', 'red', 'red'] as const
 
-// ── Perlin noise (1D, simplified) ─────────────────────────────────────────────
+/** Out-of-range indexes clamp to the nearest end */
+const clampedAt = <T,>(items: readonly [T, ...T[]], index: number) =>
+	items[Math.min(Math.max(index, 0), items.length - 1)] ?? items[0]
 
 function fade(t: number) {
 	return t * t * t * (t * (t * 6 - 15) + 10)
@@ -37,19 +39,14 @@ const PERM_TABLE = [
 	222, 114, 67, 29, 24, 72, 243, 141, 128, 195, 78, 66, 215, 61, 156, 180,
 ]
 
-const PERM = Array.from({ length: 512 }, (_, i) => PERM_TABLE[i % 256]!)
+const gradient = (cell: number, offset: number) => ((PERM_TABLE[cell & 255] ?? 0) % 2 === 0 ? offset : -offset)
 
 function perlin1d(x: number): number {
 	const xi = Math.floor(x) & 255
 	const xf = x - Math.floor(x)
 	const u = fade(xf)
-	const g1 = PERM[xi]! % 2 === 0 ? xf : -xf
-	const g2 = PERM[xi + 1]! % 2 === 0 ? xf - 1 : -(xf - 1)
-
-	return lerp(g1, g2, u)
+	return lerp(gradient(xi, xf), gradient(xi + 1, xf - 1), u)
 }
-
-// ── Visualization renderers ───────────────────────────────────────────────────
 
 type Cell = { char: string; color: string }
 
@@ -58,12 +55,12 @@ function toBarLevel(combined: number): number {
 }
 
 function barCell(level: number, color?: string): Cell {
-	return { char: BARS[level]!, color: color ?? COLORS[level]! }
+	return { char: BARS.charAt(level), color: color ?? clampedAt(COLORS, level) }
 }
 
 function renderWaves(frame: number): Cell[] {
 	return Array.from({ length: WIDTH }, (_, i) => {
-		const wave1 = Math.sin((frame * 0.3 + i * 0.5) * 1.0) * 0.5
+		const wave1 = Math.sin((frame * 0.3 + i * 0.5) * 1) * 0.5
 		const wave2 = Math.sin((frame * 0.2 + i * 0.8) * 0.7) * 0.3
 		const wave3 = Math.sin((frame * 0.5 + i * 0.3) * 1.3) * 0.2
 
@@ -83,8 +80,6 @@ function renderPerlin(frame: number): Cell[] {
 	})
 }
 
-// ── Spectrum colors (rainbow gradient) ────────────────────────────────────────
-
 const SPECTRUM_COLORS = [
 	'red',
 	'redBright',
@@ -101,9 +96,7 @@ const SPECTRUM_COLORS = [
 ] as const
 
 function spectrumColor(i: number, width: number): string {
-	const idx = Math.floor((i / width) * SPECTRUM_COLORS.length)
-
-	return SPECTRUM_COLORS[Math.min(idx, SPECTRUM_COLORS.length - 1)]!
+	return clampedAt(SPECTRUM_COLORS, Math.floor((i / width) * SPECTRUM_COLORS.length))
 }
 
 function renderSpectrum(frame: number): Cell[] {
@@ -111,7 +104,7 @@ function renderSpectrum(frame: number): Cell[] {
 		const centerDist = Math.abs(i - WIDTH / 2) / (WIDTH / 2)
 		const bass = Math.sin(frame * 0.15) * (1 - centerDist) * 0.6
 		const mid = Math.sin(frame * 0.4 + i * 0.9) * Math.exp(-centerDist * 1.5) * 0.5
-		const treble = Math.sin(frame * 0.8 + i * 2.0) * centerDist * 0.3
+		const treble = Math.sin(frame * 0.8 + i * 2) * centerDist * 0.3
 
 		return barCell(toBarLevel((bass + mid + treble + 1) / 2), spectrumColor(i, WIDTH))
 	})
@@ -131,7 +124,7 @@ function renderPulse(frame: number): Cell[] {
 	})
 }
 
-const RAIN_CHARS = [' ', '\u00B7', ':', '\u2502', '\u2503', '\u254F', '\u2507', '\u2588']
+const RAIN_CHARS = ' \u{B7}:\u{2502}\u{2503}\u{254F}\u{2507}\u{2588}'
 
 function renderRain(frame: number): Cell[] {
 	return Array.from({ length: WIDTH }, (_, i) => {
@@ -141,7 +134,7 @@ function renderRain(frame: number): Cell[] {
 		const level = Math.min(RAIN_CHARS.length - 1, Math.max(0, Math.floor(intensity * RAIN_CHARS.length)))
 		const color = level < 2 ? 'cyan' : level < 5 ? 'blue' : 'magenta'
 
-		return { char: RAIN_CHARS[level]!, color }
+		return { char: RAIN_CHARS.charAt(level), color }
 	})
 }
 
@@ -162,8 +155,6 @@ function renderFrame(mode: VisualizationMode, frame: number): Cell[] {
 	}
 }
 
-// ── Component ─────────────────────────────────────────────────────────────────
-
 type VisualizerProps = {
 	active: boolean
 	mode: VisualizationMode
@@ -182,14 +173,14 @@ export function Visualizer({ active, mode }: VisualizerProps) {
 		return () => clearInterval(interval)
 	}, [active, mode])
 
-	if (!active || mode === 'none') return <Text dimColor>{BARS[0]!.repeat(WIDTH)}</Text>
+	if (!active || mode === 'none') return <Text dimColor>{BARS.charAt(0).repeat(WIDTH)}</Text>
 
 	const cells = renderFrame(mode, frame)
 
 	return (
 		<Text>
 			{cells.map((cell, i) => (
-				// eslint-disable-next-line @eslint-react/no-array-index-key -- fixed-width Ink waveform: column position is the cell's identity, and every frame regenerates the whole row
+				// Index key: fixed-width Ink waveform: column position is the cell's identity, and every frame regenerates the whole row
 				<Text key={i} color={cell.color}>
 					{cell.char}
 				</Text>

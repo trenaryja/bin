@@ -1,5 +1,4 @@
 import { Box, Text, useInput } from 'ink'
-import React from 'react'
 
 import type { Favorite, SayxConfig } from '../lib/types.ts'
 import { getVoiceMeta } from '../lib/voices.ts'
@@ -13,19 +12,16 @@ type FavoritesListProps = {
 
 export function FavoritesList({ favorites, config, cursor, onRemove }: FavoritesListProps) {
 	useInput((input, key) => {
-		if ((input === 'x' || key.delete) && favorites.length > 0) {
-			onRemove(cursor)
-		}
+		if ((input === 'x' || key.delete) && favorites.length > 0) onRemove(cursor)
 	})
 
-	if (favorites.length === 0) {
+	if (favorites.length === 0)
 		return (
 			<Box flexDirection='column' paddingX={2} paddingY={1}>
 				<Text dimColor>No favorites yet.</Text>
 				<Text dimColor>Navigate to the Voices tab and press f on a voice to save it.</Text>
 			</Box>
 		)
-	}
 
 	const selectedFav = favorites[cursor]
 	const selectedMeta = selectedFav ? getVoiceMeta(selectedFav.voice, config) : undefined

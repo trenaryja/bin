@@ -1,13 +1,13 @@
 import { Box, useApp } from 'ink'
-import React, { useEffect, useReducer } from 'react'
+import { useEffect, useReducer } from 'react'
 
-import type { SayxConfig, Voice } from '../lib/types.ts'
+import { useSayxActions } from '../hooks/use-actions.ts'
+import { useSayxKeybindings } from '../hooks/use-keybindings.ts'
 import { isPlaying as isSpeechPlaying, onPlaybackEnd, stopSpeech } from '../lib/speech.ts'
 import type { AppState } from '../lib/state.ts'
 import { createInitialState, reduce } from '../lib/state.ts'
+import type { SayxConfig, Voice } from '../lib/types.ts'
 import { filterVoices, getAllTags, getVoiceMeta } from '../lib/voices.ts'
-import { useSayxActions } from '../hooks/use-actions.ts'
-import { useSayxKeybindings } from '../hooks/use-keybindings.ts'
 
 import { CustomTextInput } from './CustomTextInput.tsx'
 import { FavoritesList } from './FavoritesList.tsx'
@@ -44,7 +44,7 @@ function deriveView(allVoices: Voice[], config: SayxConfig, state: AppState) {
 		activeVoiceName,
 		allTags: getAllTags(config, allVoices),
 		filteredVoices,
-		isFav: activeVoice ? state.favorites.some((f) => f.voice === activeVoice.name) : false,
+		isFav: activeVoice !== undefined && state.favorites.some((f) => f.voice === activeVoice.name),
 	}
 }
 
@@ -53,8 +53,6 @@ export function App({ allVoices, config, configPath }: AppProps) {
 	const [s, dispatch] = useReducer(reduce, config, createInitialState)
 
 	const { activeMeta, activeVoice, activeVoiceName, allTags, filteredVoices, isFav } = deriveView(allVoices, config, s)
-
-	// ── Behavior ──
 
 	const actions = useSayxActions({ activeVoiceName, config, configPath, dispatch, state: s })
 
@@ -68,11 +66,7 @@ export function App({ allVoices, config, configPath }: AppProps) {
 		state: s,
 	})
 
-	// ── Effects ──
-
-	useEffect(() => {
-		return onPlaybackEnd(() => dispatch({ type: 'PLAYBACK_ENDED' }))
-	}, [])
+	useEffect(() => onPlaybackEnd(() => dispatch({ type: 'PLAYBACK_ENDED' })), [])
 
 	useEffect(() => {
 		if (!s.playing) return
@@ -88,9 +82,7 @@ export function App({ allVoices, config, configPath }: AppProps) {
 		dispatch({ type: 'CLAMP_CURSORS', voiceCount: filteredVoices.length, favCount: s.favorites.length })
 	}, [filteredVoices.length, s.favorites.length])
 
-	// ── Render ──
-
-	if (s.overlay === 'custom-text') {
+	if (s.overlay === 'custom-text')
 		return (
 			<CustomTextInput
 				value={s.customInput}
@@ -101,7 +93,6 @@ export function App({ allVoices, config, configPath }: AppProps) {
 				}}
 			/>
 		)
-	}
 
 	const playbackProps = {
 		rate: s.rate,

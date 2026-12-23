@@ -1,9 +1,7 @@
 // Shared core for map-tile-stats — tile math, fetching, compositing, estimation.
 
-import sharp from 'sharp'
 import type { OverlayOptions } from 'sharp'
-
-// ── Constants ────────────────────────────────────────────────────────────────
+import sharp from 'sharp'
 
 export const TILE_SIZE = 1024
 const ACCESS_TOKEN = process.env.MAPBOX_TOKEN
@@ -11,8 +9,6 @@ if (!ACCESS_TOKEN) throw new Error('MAPBOX_TOKEN environment variable is require
 const PIXELS_PER_TILE = TILE_SIZE * TILE_SIZE
 
 export const BYTES_PER_PIXEL = { png: 0.45, jpg: 0.23 } as const
-
-// ── Types ────────────────────────────────────────────────────────────────────
 
 export type Format = 'jpg' | 'png'
 export type TileBounds = { north: number; south: number; east: number; west: number }
@@ -36,8 +32,6 @@ export type Location = {
 	lat: [number, number]
 	lng: [number, number]
 }
-
-// ── Tile math ────────────────────────────────────────────────────────────────
 
 export const lng2tile = (lng: number, zoom: number) => Math.floor(((lng + 180) / 360) * 2 ** zoom)
 
@@ -64,20 +58,16 @@ export function boundsToGrid(bounds: TileBounds) {
 export function enumerateTiles(bounds: TileBounds, zoom: number): TilePiece[] {
 	const pieces: TilePiece[] = []
 
-	for (let x = bounds.west; x <= bounds.east; x++) {
-		for (let y = bounds.north; y <= bounds.south; y++) {
+	for (let x = bounds.west; x <= bounds.east; x++)
+		for (let y = bounds.north; y <= bounds.south; y++)
 			pieces.push({
 				url: `https://api.mapbox.com/styles/v1/mapbox/streets-v12/tiles/${zoom}/${x}/${y}@2x?access_token=${ACCESS_TOKEN}`,
 				x: x - bounds.west,
 				y: y - bounds.north,
 			})
-		}
-	}
 
 	return pieces
 }
-
-// ── Estimation ───────────────────────────────────────────────────────────────
 
 export function estimateFileSize(tiles: number, format: Format) {
 	return tiles * PIXELS_PER_TILE * BYTES_PER_PIXEL[format]
@@ -86,11 +76,8 @@ export function estimateFileSize(tiles: number, format: Format) {
 export function formatBytes(bytes: number) {
 	if (bytes < 1024) return `${bytes} B`
 	if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`
-	if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`
-	return `${(bytes / 1024 ** 3).toFixed(1)} GB`
+	return bytes < 1024 ** 3 ? `${(bytes / 1024 ** 2).toFixed(1)} MB` : `${(bytes / 1024 ** 3).toFixed(1)} GB`
 }
-
-// ── Compositing ──────────────────────────────────────────────────────────────
 
 async function fetchTileBuffer(url: string): Promise<ArrayBuffer> {
 	const res = await fetch(url)
@@ -136,11 +123,8 @@ export async function composeTiles({ bounds, zoom, format, onProgress }: Compose
 		},
 	}).composite(composites)
 
-	if (format === 'jpg') return canvas.jpeg({ quality: 92 }).toBuffer()
-	return canvas.png().toBuffer()
+	return format === 'jpg' ? canvas.jpeg({ quality: 92 }).toBuffer() : canvas.png().toBuffer()
 }
-
-// ── Test runner ──────────────────────────────────────────────────────────────
 
 export type RunTestOptions = {
 	bounds: TileBounds
@@ -168,14 +152,12 @@ export async function runTest({ bounds, zoom, label, onProgress }: RunTestOption
 	return results
 }
 
-// ── Built-in locations ───────────────────────────────────────────────────────
-
 export const LOCATIONS: Location[] = [
 	{ name: 'Manhattan', lat: [40.8, 40.72], lng: [-74.02, -73.95] },
 	{ name: 'Paris', lat: [48.88, 48.83], lng: [2.28, 2.38] },
 	{ name: 'Tokyo', lat: [35.68, 35.64], lng: [139.68, 139.72] },
 	{ name: 'Hong Kong', lat: [22.32, 22.27], lng: [114.14, 114.2] },
-	{ name: 'Grand Canyon', lat: [36.22, 36.03], lng: [-112.25, -112.0] },
+	{ name: 'Grand Canyon', lat: [36.22, 36.03], lng: [-112.25, -112] },
 	{ name: 'Yosemite', lat: [37.76, 37.71], lng: [-119.64, -119.55] },
 	{ name: 'Niagara Falls', lat: [43.1, 43.07], lng: [-79.08, -79.05] },
 	{ name: 'Mt Fuji', lat: [35.4, 35.33], lng: [138.7, 138.8] },

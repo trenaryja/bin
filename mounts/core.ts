@@ -1,7 +1,7 @@
 import { $ } from 'bun'
-import { existsSync, mkdirSync, readFileSync } from 'fs'
-import { homedir } from 'os'
-import { join } from 'path'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import * as R from 'remeda'
 import { z } from 'zod'
 
@@ -35,10 +35,11 @@ const rclonePids = async (name: string) =>
 	(await $`pgrep -lf ${'rclone nfsmount'}`.nothrow().text())
 		.split('\n')
 		.filter((line) => line.includes(` ${mountPoint(name)} `))
-		.map((line) => Number(line.split(' ')[0]))
+		.map((line) => Number(line.split(' ', 1)[0]))
 
 const stopRclone = async (name: string) => {
-	for (const pid of await rclonePids(name)) process.kill(pid)
+	const pids = await rclonePids(name)
+	for (const pid of pids) process.kill(pid)
 	for (let attempt = 0; attempt < 20 && (await rclonePids(name)).length; attempt++) await Bun.sleep(250)
 }
 

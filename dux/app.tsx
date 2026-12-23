@@ -1,11 +1,12 @@
-import { spawn } from 'child_process'
-import { realpathSync } from 'fs'
-import { Box, Text, useApp, useInput, useStdout } from 'ink'
-import { resolve } from 'path'
+import { Box, Text, useApp, useInput, useWindowSize } from 'ink'
+import { spawn } from 'node:child_process'
+import { realpathSync } from 'node:fs'
+import { resolve } from 'node:path'
 import type { ReactNode } from 'react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { getFileColor, ui } from './colors.ts'
+import type { TreeNode } from './tree.ts'
 import {
 	buildScanArgs,
 	createNode,
@@ -17,9 +18,6 @@ import {
 	insertEntry,
 	SCANNER_TIMEOUT_MS,
 } from './tree.ts'
-import type { TreeNode } from './tree.ts'
-
-// ── Types ────────────────────────────────────────────────────────────────────
 
 type Props = {
 	targetPath: string
@@ -31,16 +29,12 @@ const MAX_NAME_DISPLAY = 40
 const MIN_COLUMNS = 50
 const MAX_ERROR_LENGTH = 1000
 
-// ── Formatting ───────────────────────────────────────────────────────────────
-
 export function renderBar(size: number, total: number, width: number): string {
 	const ratio = total > 0 ? size / total : 0
 	const full = Math.round(ratio * width)
 
 	return '█'.repeat(full) + '░'.repeat(width - full)
 }
-
-// ── Hook: useScanner ─────────────────────────────────────────────────────────
 
 /** `??=` in a hook makes React Compiler skip it, and `x = x ?? y` still does. */
 const timerOrStart = (timer: ReturnType<typeof setTimeout> | null, start: () => ReturnType<typeof setTimeout>) =>
@@ -51,15 +45,15 @@ function useScanner(targetPath: string, showHidden: boolean, maxDepth?: number) 
 	const [skippedCount, setSkippedCount] = useState(0)
 	const [scanning, setScanning] = useState(true)
 	const [error, setError] = useState<string | null>(null)
-	const rootNodeRef = useRef<TreeNode>(createNode('/'))
-	// eslint-disable-next-line @eslint-react/use-state -- force-render pattern, value intentionally discarded
-	const [, setRenderTick] = useState(0)
+	// A fresh wrapper per flush re-renders; the tree inside it is filled in place as the scan streams.
+	const [tree, setTree] = useState(() => ({ root: createNode('/') }))
 	// Canonicalize to match scanner.rs canonicalize() — resolves symlinks
 	const basePath = realpathSync(resolve(targetPath))
 
 	useEffect(() => {
 		const absPath = basePath
 		const bin = findScanBinary()
+		const root = createNode('/')
 
 		const child = spawn(bin, buildScanArgs(absPath, showHidden, maxDepth), {
 			stdio: ['ignore', 'pipe', 'pipe'],
@@ -76,7 +70,7 @@ function useScanner(targetPath: string, showHidden: boolean, maxDepth?: number) 
 			flushTimer = null
 			setEntryCount(batchCount)
 			if (batchSkipped > 0) setSkippedCount(batchSkipped)
-			setRenderTick((n) => n + 1)
+			setTree({ root })
 		}
 
 		child.stdout.setEncoding('utf8')
@@ -90,7 +84,7 @@ function useScanner(targetPath: string, showHidden: boolean, maxDepth?: number) 
 
 				try {
 					const entry = FileEntrySchema.parse(JSON.parse(line))
-					insertEntry(rootNodeRef.current, entry, absPath)
+					insertEntry(root, entry, absPath)
 					batchCount += 1
 				} catch {
 					batchSkipped += 1
@@ -106,9 +100,7 @@ function useScanner(targetPath: string, showHidden: boolean, maxDepth?: number) 
 		child.stderr.setEncoding('utf8')
 		child.stderr.on('data', (chunk: string) => {
 			// Cap local buffer to prevent unbounded growth between flushes
-			if (errorBuffer.length < MAX_ERROR_LENGTH) {
-				errorBuffer += chunk
-			}
+			if (errorBuffer.length < MAX_ERROR_LENGTH) errorBuffer += chunk
 
 			// Debounce stderr renders to batch rapid permission errors
 			errorFlushTimer = timerOrStart(errorFlushTimer, () =>
@@ -121,7 +113,6 @@ function useScanner(targetPath: string, showHidden: boolean, maxDepth?: number) 
 						const current = (prev ?? '') + pending
 						return current.length > MAX_ERROR_LENGTH ? `${current.slice(0, MAX_ERROR_LENGTH)}…` : current
 					})
-					setRenderTick((n) => n + 1)
 				}, 100),
 			)
 		})
@@ -133,23 +124,22 @@ function useScanner(targetPath: string, showHidden: boolean, maxDepth?: number) 
 			// Final flush: counts and any remaining stderr
 			setEntryCount(batchCount)
 			if (batchSkipped > 0) setSkippedCount(batchSkipped)
-			if (errorBuffer) {
+			if (errorBuffer)
 				setError((prev) => {
 					if (prev && prev.length >= MAX_ERROR_LENGTH) return prev
 					const current = (prev ?? '') + errorBuffer
 					return current.length > MAX_ERROR_LENGTH ? `${current.slice(0, MAX_ERROR_LENGTH)}…` : current
 				})
-			}
 
 			setScanning(false)
-			setRenderTick((n) => n + 1)
+			setTree({ root })
 		})
 
 		killTimer = setTimeout(() => {
 			child.kill()
 			setError((prev) => `${prev ? `${prev}\n` : ''}dux-scan: timed out`)
 			setScanning(false)
-			setRenderTick((n) => n + 1)
+			setTree({ root })
 		}, SCANNER_TIMEOUT_MS)
 
 		return () => {
@@ -160,13 +150,10 @@ function useScanner(targetPath: string, showHidden: boolean, maxDepth?: number) 
 		}
 	}, [basePath, showHidden, maxDepth])
 
-	// eslint-disable-next-line react-hooks/refs -- intentional: mutable tree ref + force-render tick pattern for streaming data
-	return { root: rootNodeRef.current, entryCount, skippedCount, scanning, error, basePath }
+	return { root: tree.root, entryCount, skippedCount, scanning, error, basePath }
 }
 
-// ── Spinner ──────────────────────────────────────────────────────────────────
-
-const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
+const SPINNER_FRAMES = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
 
 function useSpinner(active: boolean): string {
 	const [frame, setFrame] = useState(0)
@@ -175,28 +162,8 @@ function useSpinner(active: boolean): string {
 		const id = setInterval(() => setFrame((f) => (f + 1) % SPINNER_FRAMES.length), 80)
 		return () => clearInterval(id)
 	}, [active])
-	return active ? SPINNER_FRAMES[frame]! : '✓'
+	return active ? SPINNER_FRAMES.charAt(frame) : '✓'
 }
-
-// ── Hook: useTerminalSize ────────────────────────────────────────────────────
-
-function useTerminalSize(): { columns: number; rows: number } {
-	const { stdout } = useStdout()
-	const [size, setSize] = useState({ columns: stdout.columns ?? 80, rows: stdout.rows ?? 24 })
-
-	useEffect(() => {
-		const onResize = () => setSize({ columns: stdout.columns ?? 80, rows: stdout.rows ?? 24 })
-		stdout.on('resize', onResize)
-
-		return () => {
-			stdout.off('resize', onResize)
-		}
-	}, [stdout])
-
-	return size
-}
-
-// ── Hook: useNavigation ──────────────────────────────────────────────────────
 
 type Navigation = {
 	current: TreeNode
@@ -209,6 +176,7 @@ type Navigation = {
 }
 
 function useNavigation(root: TreeNode): Navigation {
+	const { rows } = useWindowSize()
 	const [path, setPath] = useState<string[]>([])
 	const [cursor, setCursor] = useState(0)
 	const [scrollOffset, setScrollOffset] = useState(0)
@@ -233,23 +201,23 @@ function useNavigation(root: TreeNode): Navigation {
 
 	useInput((input, key) => {
 		if (input === 'q') exit()
-		if (key.upArrow) {
+		if (key.upArrow)
 			setCursor((c) => {
 				const next = Math.max(0, c - 1)
-				setScrollOffset((s) => (next < s ? next : s))
+				setScrollOffset((s) => Math.min(next, s))
 				return next
 			})
-		}
-		if (key.downArrow) {
+
+		if (key.downArrow)
 			setCursor((c) => {
 				const next = Math.min(Math.max(0, children.length - 1), c + 1)
 				setScrollOffset((s) => {
-					const maxVis = Math.max(1, (process.stdout.rows ?? 24) - 10)
+					const maxVis = Math.max(1, rows - 10)
 					return next >= s + maxVis ? next - maxVis + 1 : s
 				})
 				return next
 			})
-		}
+
 		if (key.return || key.rightArrow) {
 			const selected = children[clampedCursor]
 
@@ -259,17 +227,15 @@ function useNavigation(root: TreeNode): Navigation {
 				setScrollOffset(0)
 			}
 		}
-		if (key.leftArrow || key.backspace || key.delete) {
-			setPath((p) => p.slice(0, -1))
-			setCursor(0)
-			setScrollOffset(0)
-		}
+		if (!key.leftArrow && !key.backspace && !key.delete) return
+
+		setPath((p) => p.slice(0, -1))
+		setCursor(0)
+		setScrollOffset(0)
 	})
 
 	return { current, pathValid, path, cursor, scrollOffset, children, clampedCursor }
 }
-
-// ── Component: FileList ─────────────────────────────────────────────────────
 
 type FileListProps = {
 	visible: TreeNode[]
@@ -305,8 +271,6 @@ function FileList({ visible, viewStart, clampedCursor, totalSize, barWidth }: Fi
 		)
 	})
 }
-
-// ── Viewport ────────────────────────────────────────────────────────────────
 
 type ViewportInput = {
 	children: TreeNode[]
@@ -353,8 +317,6 @@ function computeViewport({
 	}
 }
 
-// ── Component: StatusHint ────────────────────────────────────────────────────
-
 function StatusHint({
 	atMaxDepth,
 	pathValid,
@@ -368,16 +330,13 @@ function StatusHint({
 }): ReactNode {
 	if (atMaxDepth) return <Text dimColor> (max depth reached)</Text>
 	if (!pathValid && scanning) return <Text dimColor> (loading...)</Text>
-	if (isEmpty && pathValid && !scanning) return <Text dimColor> (empty)</Text>
-	return null
+	return isEmpty && pathValid && !scanning ? <Text dimColor> (empty)</Text> : null
 }
-
-// ── App ──────────────────────────────────────────────────────────────────────
 
 export function App({ targetPath, maxDepth, showHidden }: Props): ReactNode {
 	const { root, entryCount, skippedCount, scanning, error } = useScanner(targetPath, showHidden, maxDepth)
 	const { current, pathValid, path, scrollOffset, children, clampedCursor } = useNavigation(root)
-	const { columns, rows } = useTerminalSize()
+	const { columns, rows } = useWindowSize()
 	const spinner = useSpinner(scanning)
 
 	const atMaxDepth = maxDepth !== undefined && path.length >= maxDepth
@@ -390,10 +349,8 @@ export function App({ targetPath, maxDepth, showHidden }: Props): ReactNode {
 		atMaxDepth,
 		hasError: !!error,
 	})
-	const { totalSize } = current
-	const displayPath = `/${path.join('/')}`
 
-	if (columns < MIN_COLUMNS) {
+	if (columns < MIN_COLUMNS)
 		return (
 			<Box padding={1}>
 				<Text color={ui.warning}>
@@ -401,7 +358,9 @@ export function App({ targetPath, maxDepth, showHidden }: Props): ReactNode {
 				</Text>
 			</Box>
 		)
-	}
+
+	const { totalSize } = current
+	const displayPath = `/${path.join('/')}`
 
 	return (
 		<Box flexDirection='column' padding={1}>

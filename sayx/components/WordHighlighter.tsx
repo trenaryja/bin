@@ -1,5 +1,5 @@
 import { Text } from 'ink'
-import React, { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 type WordHighlighterProps = {
 	active: boolean
@@ -18,7 +18,7 @@ export function WordHighlighter({ text, rate, active, delay }: WordHighlighterPr
 	useEffect(() => {
 		if (!active || !text.trim()) return
 
-		const msPerWord = 60000 / rate
+		const msPerWord = 60_000 / rate
 
 		// Delay before starting highlight to account for speech synthesis + audio latency
 		timerRef.current = setTimeout(() => {
@@ -55,7 +55,7 @@ export function WordHighlighter({ text, rate, active, delay }: WordHighlighterPr
 	return (
 		<Text wrap='wrap'>
 			{words.map((word, i) => (
-				// eslint-disable-next-line @eslint-react/no-array-index-key -- word position is the identity: the same index drives the highlight cursor, and the component remounts per playback
+				// Index key: word position is the identity: the same index drives the highlight cursor, and the component remounts per playback
 				<Text key={i}>
 					{i > 0 ? ' ' : ''}
 					<Text color={i === wordIndex ? 'green' : undefined} bold={i === wordIndex} dimColor={i > wordIndex}>

@@ -3,8 +3,8 @@
 import { runCLI } from '@/lib'
 import { log, spinner } from '@clack/prompts'
 import chalk from 'chalk'
-import { boundsToGrid, BYTES_PER_PIXEL, formatBytes, LOCATIONS, locationToBounds, runTest } from './core'
 import type { TestResult } from './core'
+import { boundsToGrid, BYTES_PER_PIXEL, formatBytes, LOCATIONS, locationToBounds, runTest } from './core'
 
 function printHelp() {
 	console.log(`Usage: map-tile-stats [options]
@@ -22,8 +22,6 @@ Options:
 Current estimates: PNG ${BYTES_PER_PIXEL.png} bpp, JPG ${BYTES_PER_PIXEL.jpg} bpp`)
 }
 
-// ── Argument parsing ─────────────────────────────────────────────────────────
-
 type CliOptions = {
 	json: boolean
 	locationIdx: number | null
@@ -31,14 +29,30 @@ type CliOptions = {
 }
 
 function printLocations() {
-	for (const [locationIndex, loc] of LOCATIONS.entries()) {
+	for (const [locationIndex, loc] of LOCATIONS.entries())
 		console.log(`  ${chalk.dim(String(locationIndex).padStart(2))}  ${loc.name}`)
+}
+
+function applyArg(arg: string, remaining: ArrayIterator<string>, options: CliOptions) {
+	switch (arg) {
+		case '--zoom':
+		case '-z':
+			options.zooms = (remaining.next().value ?? '').split(',').map(Number)
+			return
+		case '--location':
+		case '-l':
+			options.locationIdx = Number(remaining.next().value)
+			return
+		case '--json':
+			options.json = true
+			return
 	}
+	if (!arg.startsWith('-')) return
+	console.error(`error: unknown flag: ${arg}`)
+	process.exit(1)
 }
 
 function parseArgs(args: string[]): CliOptions {
-	const options: CliOptions = { json: false, locationIdx: null, zooms: [12, 14] }
-
 	// Handled before the switch: `process.exit` is `never`, but `no-fallthrough` can't see
 	// that, and the `break` it would demand is unreachable code to TypeScript.
 	if (args.includes('--help') || args.includes('-h')) {
@@ -51,47 +65,20 @@ function parseArgs(args: string[]): CliOptions {
 		process.exit(0)
 	}
 
-	let index = 0
-
-	while (index < args.length) {
-		const arg = args[index]! // while-guard: index < args.length
-		index += 1
-
-		switch (arg) {
-			case '--zoom':
-			case '-z':
-				options.zooms = (args[index] ?? '').split(',').map(Number)
-				index += 1
-				break
-			case '--location':
-			case '-l':
-				options.locationIdx = Number(args[index])
-				index += 1
-				break
-			case '--json':
-				options.json = true
-				break
-			default:
-				if (arg.startsWith('-')) {
-					console.error(`error: unknown flag: ${arg}`)
-					process.exit(1)
-				}
-		}
-	}
-
+	const options: CliOptions = { json: false, locationIdx: null, zooms: [12, 14] }
+	const remaining = args.values()
+	for (const arg of remaining) applyArg(arg, remaining, options)
 	return options
 }
-
-// ── Measurement ──────────────────────────────────────────────────────────────
 
 /** Grids larger than this are skipped unless the location was explicitly targeted */
 const MAX_UNTARGETED_TILES = 200
 
 async function collectResults({ locationIdx, zooms }: CliOptions): Promise<TestResult[]> {
-	const locations = locationIdx !== null ? LOCATIONS.slice(locationIdx, locationIdx + 1) : LOCATIONS
+	const locations = locationIdx === null ? LOCATIONS : LOCATIONS.slice(locationIdx, locationIdx + 1)
 	const allResults: TestResult[] = []
 
-	for (const loc of locations) {
+	for (const loc of locations)
 		// Serial on purpose: each run drives one spinner line and shares the tile server's
 		// connection budget with every other run.
 		for (const zoom of zooms) {
@@ -112,18 +99,16 @@ async function collectResults({ locationIdx, zooms }: CliOptions): Promise<TestR
 			})
 
 			allResults.push(...results)
-			const png = results.find((r) => r.format === 'png')!
-			const jpg = results.find((r) => r.format === 'jpg')!
+			const png = results.find((r) => r.format === 'png')
+			const jpg = results.find((r) => r.format === 'jpg')
+			if (!png || !jpg) throw new Error(`${loc.name} z${zoom}: runTest returned no png or jpg result`)
 			s.stop(
 				`${loc.name} z${zoom}  ${chalk.dim(`PNG ${png.bpp.toFixed(3)} bpp (${formatBytes(png.actual)})`)}  ${chalk.dim(`JPG ${jpg.bpp.toFixed(3)} bpp (${formatBytes(jpg.actual)})`)}`,
 			)
 		}
-	}
 
 	return allResults
 }
-
-// ── Reporting ────────────────────────────────────────────────────────────────
 
 function printSummary(allResults: TestResult[]) {
 	log.step(chalk.bold('Summary'))
@@ -132,14 +117,11 @@ function printSummary(allResults: TestResult[]) {
 		const subset = allResults.filter((r) => r.format === format)
 		if (subset.length === 0) continue
 
-		const bpps = subset.map((x) => x.bpp)
-		const sorted = [...bpps].sort((a, b) => a - b)
-		const min = sorted[0]!
-		const max = sorted.at(-1)!
-		const mean = bpps.reduce((a, b) => a + b, 0) / bpps.length
-		const median = sorted[Math.floor(sorted.length / 2)]!
-		const p75 = sorted[Math.floor(sorted.length * 0.75)]!
-		const p90 = sorted[Math.floor(sorted.length * 0.9)]!
+		const sorted = subset.map((x) => x.bpp).toSorted((a, b) => a - b)
+		const percentile = (fraction: number) => sorted[Math.floor(sorted.length * fraction)] ?? NaN
+		const [min, median, p75, p90] = [percentile(0), percentile(0.5), percentile(0.75), percentile(0.9)]
+		const max = sorted.at(-1) ?? NaN
+		const mean = sorted.reduce((a, b) => a + b, 0) / sorted.length
 
 		console.log()
 		console.log(

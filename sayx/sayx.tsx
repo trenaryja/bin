@@ -1,6 +1,5 @@
 #!/usr/bin/env bun
 import { render } from 'ink'
-import React from 'react'
 
 import { App } from './components/App.tsx'
 import { loadConfig } from './lib/config.ts'
@@ -18,7 +17,7 @@ async function main() {
 	await waitUntilExit()
 }
 
-main().catch((err) => {
-	console.error(err)
+await main().catch((error: unknown) => {
+	console.error(error)
 	process.exit(1)
 })

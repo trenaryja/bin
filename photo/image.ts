@@ -1,3 +1,4 @@
+import { compileFunction } from 'node:vm'
 import * as R from 'remeda'
 import { engine } from './native'
 
@@ -38,21 +39,21 @@ export const planeAt = (image: Image, channel = 0) => {
 
 const LOOP_ARGUMENTS = ['p0[i]', 'p0[i], p1[i]', 'p0[i], p1[i], p2[i]', 'p0[i], p1[i], p2[i], p3[i]']
 const compile = (arity: number) =>
-	new Function(
+	compileFunction(`for (let i = 0; i < out.length; i++) out[i] = fn(${LOOP_ARGUMENTS[arity - 1]})`, [
 		'fn',
 		'out',
 		'p0',
 		'p1',
 		'p2',
 		'p3',
-		`for (let i = 0; i < out.length; i++) out[i] = fn(${LOOP_ARGUMENTS[arity - 1]})`,
-	)
+	])
 const loops = new Map<string, ReturnType<typeof compile>>()
 
 /**
  * One generated loop per callback source, so its call to `fn` sees one callee and the JIT inlines it.
  * - A shared loop sees every callback and goes megamorphic: a 3900² three-plane lerp took 296 ms shared vs 32 ms generated, after ~90 other callbacks.
  * - Exact arity: variadic callbacks like Math.max and R.sum turn padding undefineds into NaN.
+ * - `compileFunction`, not `new Function`: JSC caches `new Function` by source, so every same-arity loop shared one body and went megamorphic (Bun 1.4.4: 60 ms vs 9 ms)
  */
 const loopFor = (fn: (...values: number[]) => number, arity: number) => {
 	const key = `${arity}:${fn.toString()}`
@@ -89,10 +90,9 @@ export const decode = (bytes: Uint8Array) => {
 	if (!header) throw new Error('expected 8-bit PPM/PGM')
 	const channels = header[1] === '6' ? 3 : 1
 	const image = blank({ width: Number(header[2]), height: Number(header[3]) }, channels)
-	image.planes.forEach((plane, channel) => {
+	for (const [channel, plane] of image.planes.entries())
 		for (let i = 0, offset = header[0].length + channel; i < plane.length; i++, offset += channels)
 			plane[i] = bytes[offset] ?? 0
-	})
 	return image
 }
 
@@ -100,11 +100,10 @@ export const encode = ({ width, height, planes }: Image) => {
 	const header = new TextEncoder().encode(`P${planes.length === 3 ? 6 : 5}\n${width} ${height}\n255\n`)
 	const bytes = new Uint8ClampedArray(header.length + width * height * planes.length)
 	bytes.set(header)
-	planes.forEach((plane, channel) => {
+	for (const [channel, plane] of planes.entries())
 		for (let i = 0, offset = header.length + channel; i < plane.length; i++, offset += planes.length)
 			bytes[offset] = plane[i] ?? 0
-	})
-	return new Uint8Array(bytes.buffer)
+	return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
 }
 
 /** `-strip`: a source comment (gifski writes one) lands in the PPM header and breaks `decode`. */
@@ -148,7 +147,7 @@ export const lerp = (from: Image, to: Image, weight: Image) =>
 	map([from, to, weight], (start, end, amount) => start + (end - start) * amount)
 export const threshold = (image: Image, level = 0.5) => map([image], (value) => (value > level ? 1 : 0))
 export const invert = (mask: Image) => map([mask], (value) => 1 - value)
-export const hex = (color: string) => R.map([1, 3, 5], (offset) => parseInt(color.slice(offset, offset + 2), 16))
+export const hex = (color: string) => R.map([1, 3, 5], (offset) => Number.parseInt(color.slice(offset, offset + 2), 16))
 
 export const crop = (image: Image, [x, y, width, height]: Box) =>
 	perPlane({ ...image, width, height }, (plane) => {
@@ -161,7 +160,7 @@ export const crop = (image: Image, [x, y, width, height]: Box) =>
 export const paste = (target: Image, source: Image, [x, y]: Point) => ({
 	...target,
 	planes: target.planes.map((plane, index) => {
-		const out = plane.slice()
+		const out = new Float32Array(plane)
 		for (let row = 0; row < source.height; row++)
 			out.set(
 				planeAt(source, index).subarray(row * source.width, (row + 1) * source.width),
@@ -267,24 +266,11 @@ export const erodeSquare = (mask: Image, size: number) => square(mask, size, fal
 export const openCloseGray = (image: Image, radius: number, levels = 32) =>
 	native(image, (plane, out) => engine.photo_open_close_gray(plane, out, image.width, image.height, radius, levels))
 
+const OFFSETS = R.flatMap([-1, 0, 1], (dy) => R.map([-1, 0, 1], (dx) => [dx, dy] as const))
 const NEIGHBORS = {
-	4: [
-		[0, -1],
-		[-1, 0],
-		[1, 0],
-		[0, 1],
-	],
-	8: [
-		[-1, -1],
-		[0, -1],
-		[1, -1],
-		[-1, 0],
-		[1, 0],
-		[-1, 1],
-		[0, 1],
-		[1, 1],
-	],
-} as const
+	4: R.filter(OFFSETS, ([dx, dy]) => Math.abs(dx) + Math.abs(dy) === 1),
+	8: R.filter(OFFSETS, ([dx, dy]) => dx !== 0 || dy !== 0),
+}
 
 const UNLABELED = -1
 
@@ -293,6 +279,7 @@ export const components = (mask: Image, connectivity: 4 | 8 = 8) => {
 	const { width, height } = mask
 	const labels = Int32Array.from(planeAt(mask), (value) => (value > 0.5 ? UNLABELED : 0))
 	const sizes = [0]
+	const neighbors = NEIGHBORS[connectivity]
 
 	for (let start = 0; start < labels.length; start++) {
 		if (labels[start] !== UNLABELED) continue
@@ -306,7 +293,7 @@ export const components = (mask: Image, connectivity: 4 | 8 = 8) => {
 			const x = index % width
 			const y = (index - x) / width
 
-			for (const [dx, dy] of NEIGHBORS[connectivity]) {
+			for (const [dx, dy] of neighbors) {
 				if (x + dx < 0 || y + dy < 0 || x + dx >= width || y + dy >= height) continue
 				const neighbor = index + dy * width + dx
 				if (labels[neighbor] !== UNLABELED) continue
@@ -324,8 +311,8 @@ export const components = (mask: Image, connectivity: 4 | 8 = 8) => {
 /** Keeps the components `keep(size)` accepts. */
 export const filterComponents = (mask: Image, keep: (size: number) => boolean, connectivity: 4 | 8 = 8) => {
 	const { labels, sizes } = components(mask, connectivity)
-	const kept = R.map(sizes, (size, label) => label > 0 && keep(size))
-	return { ...mask, planes: [Float32Array.from(labels, (label) => (kept[label] ? 1 : 0))] }
+	const kept = R.map(sizes, (size, label) => (label > 0 && keep(size) ? 1 : 0))
+	return { ...mask, planes: [Float32Array.from(labels, (label) => kept[label] ?? 0)] }
 }
 
 /** Fills 4-connected background regions that don't touch the border and are under `maxArea`. */
@@ -336,8 +323,8 @@ export const fillHoles = (mask: Image, maxArea = Infinity) => {
 		labels.filter((_, i) => i < width || i >= labels.length - width || i % width === 0 || i % width === width - 1),
 	)
 	/** Label 0 is the mask itself: the components are of its complement. */
-	const filled = R.map(sizes, (size, label) => label === 0 || (!border.has(label) && size < maxArea))
-	return { ...mask, planes: [Float32Array.from(labels, (label) => (filled[label] ? 1 : 0))] }
+	const filled = R.map(sizes, (size, label) => (label === 0 || (!border.has(label) && size < maxArea) ? 1 : 0))
+	return { ...mask, planes: [Float32Array.from(labels, (label) => filled[label] ?? 0)] }
 }
 
 /** Even-odd scanline fill at pixel centers. */
@@ -349,7 +336,7 @@ export const fillPolygon = ({ width, height }: Size, points: readonly Point[]) =
 		const crossings = R.sort(
 			R.filter(
 				R.map(edges, ([[startX, startY], [endX, endY]]) =>
-					startY <= y !== endY <= y ? startX + ((y - startY) * (endX - startX)) / (endY - startY) : NaN,
+					startY <= y === endY <= y ? NaN : startX + ((y - startY) * (endX - startX)) / (endY - startY),
 				),
 				(x) => !Number.isNaN(x),
 			),
@@ -474,7 +461,7 @@ export const deviation = (values: Samples) => {
 
 /** Linear interpolation between order statistics, as numpy.percentile. */
 export const percentile = (values: Samples, percent: number) => {
-	const sorted = Float64Array.from(values).sort()
+	const sorted = Float64Array.from(values).toSorted()
 	const position = (percent / 100) * (sorted.length - 1)
 	const low = Math.floor(position)
 	const [below = NaN, above = below] = sorted.subarray(low, low + 2)
@@ -490,14 +477,12 @@ export const masked = (plane: Float32Array, mask: Image) => {
 /** Seeded mulberry32 stream. */
 export const random = (seed: number) => {
 	let state = seed >>> 0
-
 	const uniform = () => {
-		state = (state + 0x6d2b79f5) >>> 0
+		state = (state + 0x6d_2b_79_f5) >>> 0
 		let mixed = Math.imul(state ^ (state >>> 15), state | 1)
 		mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61)
-		return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296
+		return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296
 	}
-
 	return {
 		uniform,
 		normal: () => Math.sqrt(-2 * Math.log(1 - uniform())) * Math.cos(2 * Math.PI * uniform()),

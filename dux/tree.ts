@@ -1,10 +1,8 @@
-import { spawn } from 'child_process'
-import { existsSync, realpathSync } from 'fs'
-import { dirname, join, resolve as resolvePath } from 'path'
+import { spawn } from 'node:child_process'
+import { existsSync, realpathSync } from 'node:fs'
+import { dirname, join, resolve as resolvePath } from 'node:path'
 
 import { z } from 'zod'
-
-// ── Types ────────────────────────────────────────────────────────────────────
 
 export const FileEntrySchema = z.object({
 	path: z.string(),
@@ -25,8 +23,6 @@ export type TreeNode = {
 
 export const SCANNER_TIMEOUT_MS = 120_000
 
-// ── Tree helpers ─────────────────────────────────────────────────────────────
-
 export function createNode(name: string): TreeNode {
 	return { name, size: 0, totalSize: 0, isDir: false, children: new Map(), sortedCache: undefined }
 }
@@ -39,11 +35,14 @@ export function insertEntry(root: TreeNode, entry: FileEntry, basePath: string):
 	let node = root
 
 	for (const part of parts) {
-		if (!node.children.has(part)) {
-			node.children.set(part, createNode(part))
+		let child = node.children.get(part)
+
+		if (!child) {
+			child = createNode(part)
+			node.children.set(part, child)
 		}
 
-		node = node.children.get(part)!
+		node = child
 		ancestors.push(node)
 	}
 
@@ -58,28 +57,25 @@ export function insertEntry(root: TreeNode, entry: FileEntry, basePath: string):
 }
 
 export function getSortedChildren(node: TreeNode): TreeNode[] {
-	return (node.sortedCache ??= [...node.children.values()].sort((a, b) => b.totalSize - a.totalSize))
+	return (node.sortedCache ??= node.children
+		.values()
+		.toArray()
+		.toSorted((a, b) => b.totalSize - a.totalSize))
 }
-
-// ── Formatting ───────────────────────────────────────────────────────────────
 
 export function formatSize(bytes: number): string {
 	if (bytes >= 1e12) return `${(bytes / 1e12).toFixed(1)}T`
 	if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)}G`
 	if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1)}M`
-	if (bytes >= 1e3) return `${(bytes / 1e3).toFixed(1)}K`
-	return `${bytes}B`
+	return bytes >= 1e3 ? `${(bytes / 1e3).toFixed(1)}K` : `${bytes}B`
 }
 
 export function formatPercent(size: number, total: number): string {
 	if (total === 0) return '  0%'
 	const pct = (size / total) * 100
 	if (pct >= 100) return '100%'
-	if (pct >= 1) return `${pct.toFixed(0)}%`.padStart(4)
-	return ' <1%'
+	return pct >= 1 ? `${pct.toFixed(0)}%`.padStart(4) : ' <1%'
 }
-
-// ── Scanner binary resolution ────────────────────────────────────────────────
 
 export function findScanBinary(): string {
 	// When compiled with `bun build --compile`, import.meta.dir points into the
@@ -99,8 +95,6 @@ export function buildScanArgs(absPath: string, showHidden: boolean, maxDepth?: n
 	if (maxDepth !== undefined) args.push('--max-depth', String(maxDepth))
 	return args
 }
-
-// ── Headless scan ────────────────────────────────────────────────────────────
 
 export type ScanResult = {
 	root: TreeNode

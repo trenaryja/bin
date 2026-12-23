@@ -5,13 +5,6 @@
  * Framework-agnostic: works with Ink, Bubbletea, or any system that can feed
  * key events into the state machine.
  *
- * Usage:
- *   const capture = createKeyCapture({ timeout: 3000 })
- *   capture.start('play')  // Begin listening for a key
- *   capture.feed('a', {})  // Feed a key event
- *   capture.result         // { key: 'a', displayLabel: 'a' }
- *   capture.accept()       // Finalize
- *
  * States:
  *   idle → capturing (start) → captured (valid key) → idle (accept/cancel)
  *                            → timeout (no input)   → idle (auto)
@@ -76,8 +69,8 @@ function formatKeyLabel(input: string, modifiers: KeyModifiers): string {
 		' ': 'Space',
 		'\r': 'Enter',
 		'\t': 'Tab',
-		'\x1b': 'Esc',
-		'\x7f': 'Backspace',
+		'\u{1B}': 'Esc',
+		'\u{7F}': 'Backspace',
 	}
 
 	parts.push(keyLabels[input] ?? input)
@@ -134,16 +127,16 @@ export function createKeyCapture(options: KeyCaptureOptions = {}): KeyCapture {
 			setState('capturing')
 
 			timer = setTimeout(() => {
-				if (currentState === 'capturing') {
-					setState('timeout')
-					// Auto-return to idle after showing timeout briefly
-					setTimeout(() => {
-						if (currentState === 'timeout') {
-							setState('idle')
-							currentAction = undefined
-						}
-					}, 1500)
-				}
+				if (currentState !== 'capturing') return
+
+				setState('timeout')
+				// Auto-return to idle after showing timeout briefly
+				setTimeout(() => {
+					if (currentState !== 'timeout') return
+
+					setState('idle')
+					currentAction = undefined
+				}, 1500)
 			}, timeout)
 		},
 
@@ -165,14 +158,14 @@ export function createKeyCapture(options: KeyCaptureOptions = {}): KeyCapture {
 			if (input === ' ') result.key = 'space'
 			else if (input === '\r') result.key = 'enter'
 			else if (input === '\t') result.key = 'tab'
-			else if (input === '\x1b') result.key = 'escape'
+			else if (input === '\u{1B}') result.key = 'escape'
 
 			setState('captured', result)
 			return 'accepted'
 		},
 
 		accept() {
-			if (currentState !== 'captured') return undefined
+			if (currentState !== 'captured') return
 			const result = currentResult
 			clearTimer()
 			setState('idle')

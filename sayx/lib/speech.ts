@@ -1,5 +1,5 @@
-import { spawn } from 'bun'
 import type { Subprocess } from 'bun'
+import { spawn } from 'bun'
 
 let currentProcess: Subprocess | null = null
 const listeners = new Set<() => void>()
@@ -37,9 +37,9 @@ export function startSpeech(voice: string, rate: number, text: string): void {
 	currentProcess = proc
 
 	void proc.exited.then(() => {
-		if (currentProcess === proc) {
-			currentProcess = null
-			notifyEnd()
-		}
+		if (currentProcess !== proc) return
+
+		currentProcess = null
+		notifyEnd()
 	})
 }

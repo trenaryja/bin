@@ -2,12 +2,12 @@
 import { useInput } from 'ink'
 import type { Dispatch } from 'react'
 
-import type { SayxConfig } from '../lib/types.ts'
-import { VISUALIZATION_MODES } from '../lib/types.ts'
-import type { Action, AppState } from '../lib/state.ts'
 import { matchInput } from '../lib/keybindings.ts'
 import { startSpeech } from '../lib/speech.ts'
+import type { Action, AppState } from '../lib/state.ts'
+import { nextVisualization } from '../lib/state.ts'
 import { getDeterministicPhrase, getRandomQuote } from '../lib/text-sources.ts'
+import type { SayxConfig } from '../lib/types.ts'
 import type { SayxActions } from './use-actions.ts'
 
 type KeybindingsInput = {
@@ -104,13 +104,10 @@ export function useSayxKeybindings(input: KeybindingsInput) {
 				if (activeVoiceName) dispatch({ type: 'TOGGLE_FAVORITE', voiceName: activeVoiceName })
 				actions.scheduleStatusClear()
 				return
-			case 'cycleVisualization': {
-				const index = VISUALIZATION_MODES.indexOf(state.visualization)
-				const next = VISUALIZATION_MODES[(index + 1) % VISUALIZATION_MODES.length]!
+			case 'cycleVisualization':
 				dispatch({ type: 'CYCLE_VISUALIZATION' })
-				actions.showStatus(`Visualization: ${next}`)
+				actions.showStatus(`Visualization: ${nextVisualization(state.visualization)}`)
 				return
-			}
 			case 'tagFilter':
 				dispatch({ type: 'FOCUS', area: 'tags' })
 				return

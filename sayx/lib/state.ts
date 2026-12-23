@@ -1,8 +1,6 @@
+import { getDeterministicPhrase, getRandomQuote } from './text-sources.ts'
 import type { Favorite, SayxConfig, Tab, TextSource, VisualizationMode } from './types.ts'
 import { VISUALIZATION_MODES } from './types.ts'
-import { getDeterministicPhrase, getRandomQuote } from './text-sources.ts'
-
-// ── State ──────────────────────────────────────────────────────────────────────
 
 export type FocusArea = 'list' | 'search' | 'tags'
 export type Overlay = 'custom-text' | null
@@ -57,9 +55,12 @@ export function createInitialState(config: SayxConfig): AppState {
 	}
 }
 
-// ── Actions ────────────────────────────────────────────────────────────────────
+const TABS = ['voices', 'favorites', 'settings'] as const satisfies readonly Tab[]
 
-const TABS: Tab[] = ['voices', 'favorites', 'settings']
+const cycle = <T>(items: readonly [T, ...T[]], current: T, step: number) =>
+	items[(items.indexOf(current) + step + items.length) % items.length] ?? items[0]
+
+export const nextVisualization = (mode: VisualizationMode) => cycle(VISUALIZATION_MODES, mode, 1)
 
 export const VISIBLE_ROWS = 18
 
@@ -91,12 +92,9 @@ export type Action =
 	| { type: 'TAB_PREV' }
 	| { type: 'TOGGLE_FAVORITE'; voiceName: string }
 
-// ── Helpers ────────────────────────────────────────────────────────────────────
-
 function syncScroll(cursor: number, scrollOffset: number): number {
 	if (cursor < scrollOffset) return cursor
-	if (cursor >= scrollOffset + VISIBLE_ROWS) return cursor - VISIBLE_ROWS + 1
-	return scrollOffset
+	return cursor >= scrollOffset + VISIBLE_ROWS ? cursor - VISIBLE_ROWS + 1 : scrollOffset
 }
 
 // The two navigation arms are the only ones with real branching — pulled out so `reduce`
@@ -108,9 +106,7 @@ function navigateUp(state: AppState): AppState {
 		return { ...state, voiceCursor: cursor, scrollOffset: syncScroll(cursor, state.scrollOffset) }
 	}
 
-	if (state.activeTab === 'favorites') return { ...state, favCursor: Math.max(0, state.favCursor - 1) }
-
-	return state
+	return state.activeTab === 'favorites' ? { ...state, favCursor: Math.max(0, state.favCursor - 1) } : state
 }
 
 function navigateDown(state: AppState, voiceCount: number): AppState {
@@ -120,26 +116,19 @@ function navigateDown(state: AppState, voiceCount: number): AppState {
 		return { ...state, voiceCursor: cursor, scrollOffset: syncScroll(cursor, state.scrollOffset) }
 	}
 
-	if (state.activeTab === 'favorites')
-		return { ...state, favCursor: Math.min(state.favorites.length - 1, state.favCursor + 1) }
-
-	return state
+	return state.activeTab === 'favorites'
+		? { ...state, favCursor: Math.min(state.favorites.length - 1, state.favCursor + 1) }
+		: state
 }
-
-// ── Reducer ────────────────────────────────────────────────────────────────────
 
 export function reduce(state: AppState, action: Action): AppState {
 	switch (action.type) {
 		case 'SWITCH_TAB':
 			return { ...state, activeTab: action.tab }
-		case 'TAB_NEXT': {
-			const idx = TABS.indexOf(state.activeTab)
-			return { ...state, activeTab: TABS[(idx + 1) % TABS.length]! }
-		}
-		case 'TAB_PREV': {
-			const idx = TABS.indexOf(state.activeTab)
-			return { ...state, activeTab: TABS[(idx - 1 + TABS.length) % TABS.length]! }
-		}
+		case 'TAB_NEXT':
+			return { ...state, activeTab: cycle(TABS, state.activeTab, 1) }
+		case 'TAB_PREV':
+			return { ...state, activeTab: cycle(TABS, state.activeTab, -1) }
 		case 'FOCUS':
 			return { ...state, focusArea: action.area }
 		case 'NAVIGATE_UP':
@@ -183,11 +172,11 @@ export function reduce(state: AppState, action: Action): AppState {
 		case 'TOGGLE_FAVORITE': {
 			const idx = state.favorites.findIndex((f) => f.voice === action.voiceName)
 			const favorites =
-				idx !== -1
-					? state.favorites.filter((_, i) => i !== idx)
-					: [...state.favorites, { voice: action.voiceName, rate: state.rate }]
+				idx === -1
+					? [...state.favorites, { voice: action.voiceName, rate: state.rate }]
+					: state.favorites.filter((_, i) => i !== idx)
 			const msg =
-				idx !== -1 ? `Removed ${action.voiceName} from favorites` : `Added ${action.voiceName} @ ${state.rate} wpm`
+				idx === -1 ? `Added ${action.voiceName} @ ${state.rate} wpm` : `Removed ${action.voiceName} from favorites`
 			return { ...state, favorites, dirty: true, statusMsg: msg }
 		}
 		case 'REMOVE_FAVORITE': {
@@ -218,11 +207,8 @@ export function reduce(state: AppState, action: Action): AppState {
 			return { ...state, statusMsg: action.msg }
 		case 'CLEAR_STATUS':
 			return { ...state, statusMsg: '' }
-		case 'CYCLE_VISUALIZATION': {
-			const idx = VISUALIZATION_MODES.indexOf(state.visualization)
-			const next = VISUALIZATION_MODES[(idx + 1) % VISUALIZATION_MODES.length]!
-			return { ...state, visualization: next }
-		}
+		case 'CYCLE_VISUALIZATION':
+			return { ...state, visualization: nextVisualization(state.visualization) }
 		case 'CLAMP_CURSORS': {
 			const voiceCursor =
 				state.voiceCursor >= action.voiceCount ? Math.max(0, action.voiceCount - 1) : state.voiceCursor
