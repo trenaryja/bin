@@ -14,13 +14,11 @@ import pkg from './package.json'
 
 type TsTarget = { lang: 'typescript'; entry: string; output: string }
 
-type GoTarget = { lang: 'go'; package: string; tag: string; output: string }
-
 type RustTarget = { lang: 'rust'; crate?: string }
 
 type ShellTarget = { lang: 'shell'; entry: string; output: string }
 
-type BuildTarget = GoTarget | RustTarget | ShellTarget | TsTarget
+type BuildTarget = RustTarget | ShellTarget | TsTarget
 
 const ROOT = import.meta.dir
 const BIN_DIR = join(ROOT, '.bin')
@@ -64,7 +62,7 @@ cleanBunTemp()
 intro(`${pkg.name} build`)
 const tsMode = await resolveMode()
 // Before TypeScript: `--compile` embeds the engine libraries cargo builds.
-await Promise.all([buildRust(), buildGo()])
+await buildRust()
 
 // ── TypeScript ────────────────────────────────────────────────────────────────
 
@@ -161,33 +159,6 @@ async function buildRust(): Promise<void> {
 		log.error('Rust build failed')
 		console.error(stderr)
 	}
-}
-
-async function buildGo(): Promise<void> {
-	if (!Bun.which('go')) {
-		log.warn('Skipping Go (go not found).')
-		return
-	}
-
-	log.step('Building Go binaries...')
-	const goTargets = targets.filter((t): t is GoTarget => t.lang === 'go')
-
-	await Promise.all(
-		goTargets.map(async ({ package: _pkg, tag, output }) => {
-			const proc = Bun.spawn(['go', 'build', `-tags=${tag}`, '-ldflags=-s -w', '-o', join(BIN_DIR, output), _pkg], {
-				cwd: ROOT,
-				stdout: 'ignore',
-				stderr: 'pipe',
-			})
-			const [exitCode, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()])
-
-			if (exitCode === 0) log.success(output)
-			else {
-				log.error(output)
-				console.error(stderr)
-			}
-		}),
-	)
 }
 
 cleanBunTemp()

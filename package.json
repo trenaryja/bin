@@ -6,9 +6,9 @@
 		"build": "bun build.ts",
 		"fix": "bun run format && eslint --fix .",
 		"check": "tsc --noEmit && bun run format:check && bun run lint",
-		"lint": "eslint . --max-warnings=0 && golangci-lint run ./... && cargo clippy --workspace --all-targets -- -D warnings",
-		"format": "prettier -w . && gofmt -w $(find . -name '*.go' -not -path './vendor/*') && cargo fmt --all",
-		"format:check": "prettier -c . && gofmt -l $(find . -name '*.go' -not -path './vendor/*') | diff /dev/null - && cargo fmt --all --check",
+		"lint": "eslint . --max-warnings=0 && cargo clippy --workspace --all-targets -- -D warnings",
+		"format": "prettier -w . && cargo fmt --all",
+		"format:check": "prettier -c . && cargo fmt --all --check",
 		"get-latest": "bun update --latest -i",
 		"reinstall": "rm -rf node_modules && rm bun.lock && bun install"
 	},
@@ -22,13 +22,10 @@
 		"ink": "^7.1.1",
 		"ink-select-input": "^6.2.0",
 		"ink-text-input": "^6.0.0",
-		"inquirer": "^14.2.0",
-		"ollama": "^0.6.3",
 		"react": "^19.2.8",
 		"remeda": "^2.45.0",
 		"sharp": "^0.35.4",
 		"type-fest": "^5.9.0",
-		"wrap-ansi": "^10.0.1",
 		"zod": "^4.5.4"
 	},
 	"devDependencies": {

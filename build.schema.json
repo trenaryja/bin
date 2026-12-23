@@ -21,7 +21,10 @@
 						"required": ["lang", "entry", "output"],
 						"additionalProperties": false,
 						"properties": {
-							"lang": { "type": "string", "const": "typescript" },
+							"lang": {
+								"type": "string",
+								"const": "typescript"
+							},
 							"entry": {
 								"type": "string",
 								"description": "Entrypoint .ts file, relative to repo root (e.g. my-tool/main.ts)"
@@ -33,33 +36,15 @@
 						}
 					},
 					{
-						"title": "Go target",
-						"type": "object",
-						"required": ["lang", "package", "tag", "output"],
-						"additionalProperties": false,
-						"properties": {
-							"lang": { "type": "string", "const": "go" },
-							"package": {
-								"type": "string",
-								"description": "Go package path relative to repo root (e.g. ./my-tool)"
-							},
-							"tag": {
-								"type": "string",
-								"description": "Build tag that selects the entrypoint (e.g. cobra, bubbletea)"
-							},
-							"output": {
-								"type": "string",
-								"description": "Output binary name in .bin/ (e.g. my-tool-cobra)"
-							}
-						}
-					},
-					{
 						"title": "Shell target",
 						"type": "object",
 						"required": ["lang", "entry", "output"],
 						"additionalProperties": false,
 						"properties": {
-							"lang": { "type": "string", "const": "shell" },
+							"lang": {
+								"type": "string",
+								"const": "shell"
+							},
 							"entry": {
 								"type": "string",
 								"description": "Shell script path, relative to repo root (e.g. my-tool/my-tool.sh)"
@@ -76,7 +61,10 @@
 						"required": ["lang"],
 						"additionalProperties": false,
 						"properties": {
-							"lang": { "type": "string", "const": "rust" },
+							"lang": {
+								"type": "string",
+								"const": "rust"
+							},
 							"crate": {
 								"type": "string",
 								"description": "Path to the Cargo.toml crate root, relative to repo root. Defaults to \".\"",
