@@ -71,6 +71,26 @@
 								"default": "."
 							}
 						}
+					},
+					{
+						"title": "Android target",
+						"type": "object",
+						"required": ["lang", "entry", "output"],
+						"additionalProperties": false,
+						"properties": {
+							"lang": {
+								"type": "string",
+								"const": "android"
+							},
+							"entry": {
+								"type": "string",
+								"description": "Directory of Java sources, relative to repo root (e.g. my-tool/server)"
+							},
+							"output": {
+								"type": "string",
+								"description": "Dex jar path, relative to repo root, for a TypeScript target to embed (e.g. target/android/my-tool.jar)"
+							}
+						}
 					}
 				]
 			}

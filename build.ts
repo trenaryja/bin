@@ -7,8 +7,20 @@
 //   --compile   Compile TS scripts to self-contained binaries
 import { cancel, intro, isCancel, log, outro, select } from '@clack/prompts'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, mkdirSync, readdirSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import {
+	chmodSync,
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	unlinkSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, relative } from 'node:path'
 import { z } from 'zod'
 import buildConfig from './build.json'
 import pkg from './package.json'
@@ -16,8 +28,9 @@ import pkg from './package.json'
 const TsTarget = z.object({ lang: z.literal('typescript'), entry: z.string(), output: z.string() })
 const RustTarget = z.object({ lang: z.literal('rust'), crate: z.string().optional() })
 const ShellTarget = z.object({ lang: z.literal('shell'), entry: z.string(), output: z.string() })
+const AndroidTarget = z.object({ lang: z.literal('android'), entry: z.string(), output: z.string() })
 const BuildConfig = z.object({
-	targets: z.array(z.discriminatedUnion('lang', [TsTarget, RustTarget, ShellTarget])),
+	targets: z.array(z.discriminatedUnion('lang', [TsTarget, RustTarget, ShellTarget, AndroidTarget])),
 })
 
 const ROOT = import.meta.dir
@@ -27,6 +40,9 @@ if (!parsed.success) throw new Error(`build.json: ${z.prettifyError(parsed.error
 const { targets } = parsed.data
 
 mkdirSync(BIN_DIR, { recursive: true })
+
+/** Targets whose build failed; the closing line and exit code derive from it. */
+const failures: string[] = []
 
 const cleanBunTemp = () => {
 	for (const file of readdirSync(ROOT)) if (file.endsWith('.bun-build')) rmSync(join(ROOT, file))
@@ -59,8 +75,9 @@ async function resolveMode(): Promise<TsMode> {
 cleanBunTemp()
 intro(`${pkg.name} build`)
 const tsMode = await resolveMode()
-// Before TypeScript: `--compile` embeds the engine libraries cargo builds.
+// Before TypeScript: `--compile` embeds the engine libraries cargo builds and the jars d8 dexes.
 await buildRust()
+buildAndroid()
 
 const tsTargets = targets.filter((target) => target.lang === 'typescript')
 
@@ -95,6 +112,7 @@ if (tsMode === 'symlink') {
 		else {
 			log.error(output)
 			console.error(result.stderr.toString())
+			failures.push(output)
 		}
 	}
 }
@@ -117,6 +135,72 @@ if (shellTargets.length > 0) {
 
 		symlinkSync(relative(BIN_DIR, source), target)
 		log.success(`${output} → ${relative(ROOT, source)}`)
+	}
+}
+
+/** The Android SDK: $ANDROID_HOME, else the one `d8` on PATH belongs to (`<sdk>/cmdline-tools/latest/bin/d8`). */
+function androidSdk() {
+	if (process.env.ANDROID_HOME) return process.env.ANDROID_HOME
+	const d8 = Bun.which('d8')
+	return d8 && join(dirname(realpathSync(d8)), '../../..')
+}
+
+/** Java sources -> one dex jar that `app_process` runs on a phone, compiled against the newest installed platform. */
+function buildAndroid(): void {
+	const androidTargets = targets.filter((target) => target.lang === 'android')
+	if (androidTargets.length === 0) return
+	const sdk = androidSdk()
+	const platform = sdk && existsSync(join(sdk, 'platforms')) && readdirSync(join(sdk, 'platforms')).toSorted().at(-1)
+	if (!sdk || !platform || !Bun.which('javac') || !Bun.which('d8')) {
+		log.warn('Skipping Android (needs javac, d8 and an SDK platform: brew install openjdk android-commandlinetools).')
+		return
+	}
+	log.step('Building Android jars...')
+	const androidJar = join(sdk, 'platforms', platform, 'android.jar')
+
+	for (const { entry, output } of androidTargets) {
+		const work = mkdtempSync(join(tmpdir(), 'android-build-'))
+		const sources = readdirSync(join(ROOT, entry), { recursive: true, encoding: 'utf8' })
+			.filter((file) => file.endsWith('.java'))
+			.map((file) => join(ROOT, entry, file))
+		const run = (command: string[], cwd = ROOT) =>
+			spawnSync(command[0] ?? '', command.slice(1), { cwd, encoding: 'utf8' })
+		const steps = [
+			() =>
+				run([
+					'javac',
+					'--release',
+					'11',
+					'-Xlint:-options',
+					'-cp',
+					androidJar,
+					'-d',
+					join(work, 'classes'),
+					...sources,
+				]),
+			() => {
+				const classes = readdirSync(join(work, 'classes'), { recursive: true, encoding: 'utf8' })
+					.filter((file) => file.endsWith('.class'))
+					.map((file) => join(work, 'classes', file))
+				// API 30: getConcurrentCameraIds, the oldest Android the camera servers need.
+				return run(['d8', '--release', '--min-api', '30', '--lib', androidJar, '--output', work, ...classes])
+			},
+			() => run(['zip', '-q', join(work, 'out.jar'), 'classes.dex'], work),
+		]
+		const failed = steps.some((step) => {
+			const result = step()
+			if (result.status !== 0) console.error(result.stderr || result.stdout)
+			return result.status !== 0
+		})
+		if (failed) {
+			log.error(output)
+			failures.push(output)
+		} else {
+			mkdirSync(dirname(join(ROOT, output)), { recursive: true })
+			copyFileSync(join(work, 'out.jar'), join(ROOT, output))
+			log.success(output)
+		}
+		rmSync(work, { recursive: true, force: true })
 	}
 }
 
@@ -150,9 +234,13 @@ async function buildRust(): Promise<void> {
 		}
 	} else {
 		log.error('Rust build failed')
+		failures.push('rust')
 		console.error(stderr)
 	}
 }
 
 cleanBunTemp()
-outro('Done. Binaries in .bin/')
+if (failures.length > 0) {
+	process.exitCode = 1
+	outro(`Failed: ${failures.join(', ')}`)
+} else outro('Done. Binaries in .bin/')

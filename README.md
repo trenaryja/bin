@@ -19,7 +19,7 @@ bun install   # TypeScript dependencies
 bun run build # Compiles all binaries to .bin/
 ```
 
-Requires [Bun](https://bun.sh) and [Rust/cargo](https://rustup.rs) for all targets. Missing runtimes are skipped automatically.
+Requires [Bun](https://bun.sh) and [Rust/cargo](https://rustup.rs) for all targets; Android targets also need a JDK and the Android SDK. Missing runtimes are skipped automatically.
 
 Binaries land in `.bin/` (gitignored). Add to PATH:
 
@@ -40,6 +40,7 @@ TypeScript modules in `lib/`, imported through the `lib/index.ts` barrel as `@/l
 
 **TypeScript:** Add a target to `build.json` (`{ "lang": "typescript", "entry": "<dir>/cli.ts", "output": "<name>" }`).
 **Rust:** Add a `[[bin]]` entry in `Cargo.toml`.
+**Android (code a tool runs on a phone):** Add `{ "lang": "android", "entry": "<dir>/server", "output": "target/android/<name>.jar" }` before the TypeScript target that embeds it (`import jar from '../target/android/<name>.jar' with { type: 'file' }`). Needs `javac` and `d8` (`openjdk`, `android-commandlinetools`).
 
 ## Architecture goals
 
