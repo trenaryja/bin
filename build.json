@@ -48,6 +48,16 @@
 			"lang": "typescript",
 			"entry": "mounts/cli.ts",
 			"output": "mounts"
+		},
+		{
+			"lang": "shell",
+			"entry": "proc-guard/guard.sh",
+			"output": "pkill"
+		},
+		{
+			"lang": "shell",
+			"entry": "proc-guard/guard.sh",
+			"output": "pgrep"
 		}
 	]
 }
