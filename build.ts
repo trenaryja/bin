@@ -39,6 +39,7 @@ const parsed = BuildConfig.safeParse(buildConfig)
 if (!parsed.success) throw new Error(`build.json: ${z.prettifyError(parsed.error)}`)
 const { targets } = parsed.data
 
+if (process.env.GITHUB_ACTIONS) process.exit(0) // photo and cams build only on a Mac
 mkdirSync(BIN_DIR, { recursive: true })
 
 /** Targets whose build failed; the closing line and exit code derive from it. */
