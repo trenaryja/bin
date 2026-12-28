@@ -170,6 +170,22 @@ const message = (data: Uint8Array, { key, ptsUs, holdMs }: { key: boolean; ptsUs
 	return bytes
 }
 
+/**
+ * Whether a request comes from the served page or a player, not another site: any page open in a browser can dial
+ * 127.0.0.1, and its WebSocket would read the video, since no same-origin rule covers one.
+ * - `Host`: a site can point its own name here.
+ * - `Origin`: what a browser sends with a WebSocket.
+ * - `Sec-Fetch-Site`: a plain cross-site GET carries no `Origin`, and `/ts` opens a feed.
+ */
+const isOurs = ({ url, headers }: Request, port: number | undefined) => {
+	const { host, origin } = new URL(url)
+	return (
+		host === `127.0.0.1:${port}` &&
+		[null, origin].includes(headers.get('origin')) &&
+		[null, 'none', 'same-origin'].includes(headers.get('sec-fetch-site'))
+	)
+}
+
 /** Serves every feed to OBS as a web page decoding it with WebCodecs, until `signal` aborts: 0.15–0.3 s glass-to-OBS at 1080p, where OBS's Media Source took 0.6–1 s and froze for seconds when Wi-Fi jittered, since it paces by timestamps and buffers ahead (measured, OBS 33.0.3). A page's address never changes for the session, so OBS sources survive toggles; `/ts?feed=<feed>[&mic]` serves MPEG-TS for any player (`pipe` opens it) at `tsUrl`. */
 export const serveFeeds = ({
 	source,
@@ -194,6 +210,8 @@ export const serveFeeds = ({
 		// A player watches as long as it likes, silent while a feed restarts: never cut for being idle.
 		idleTimeout: 0,
 		fetch: async (request, http) => {
+			if (!isOurs(request, http.port))
+				return new Response('another site asked — open the address cams prints itself', { status: 403 })
 			const url = new URL(request.url)
 			const feed = url.searchParams.get('feed') ?? ''
 			if (url.pathname === '/ws') {
