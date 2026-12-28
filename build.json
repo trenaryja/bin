@@ -51,13 +51,13 @@
 		},
 		{
 			"lang": "android",
-			"entry": "cams/server",
-			"output": "target/android/cams-server.jar"
+			"entry": "hwio/server",
+			"output": "target/android/hwio-server.jar"
 		},
 		{
 			"lang": "typescript",
-			"entry": "cams/cli.ts",
-			"output": "cams"
+			"entry": "hwio/cli.ts",
+			"output": "hwio"
 		},
 		{
 			"lang": "shell",
