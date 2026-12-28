@@ -1,5 +1,3 @@
-import { homedir } from 'node:os'
-import { join } from 'node:path'
 import * as R from 'remeda'
 import { z } from 'zod'
 import { CLOCK } from './clock'
@@ -159,8 +157,8 @@ export const UP_OPTIONS = {
 		choices: LABELS,
 	},
 	resolve: {
-		default: join(homedir(), '.claude/skills/adb/src/adb-find.sh'),
-		help: 'command that connects a phone adb does not know yet, given its name, and prints its serial. A bare address (100.64.0.7, phone.lan) needs none: cams finds its debug port',
+		default: '',
+		help: 'your own command, by path, that finds phones by name: given a name it connects that phone and prints its serial, given --list it prints every name. None by default: a bare address (100.64.0.7, phone.lan) needs none, cams finds its debug port',
 	},
 	'log-format': {
 		default: 'text',

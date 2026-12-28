@@ -95,7 +95,10 @@ const findPhone = async (host: string) => {
 export const resolvePhone = async (phone: string, resolve: string) => {
 	if ((await adbStates()).some((x) => x.serial === phone)) return phone
 	if (isPhoneHost(phone)) return findPhone(phone)
-	if (!existsSync(resolve)) throw new Error(`${phone}: not in \`adb devices\`, and no resolve command at ${resolve}`)
+	if (!existsSync(resolve))
+		throw new Error(
+			`${phone}: not in \`adb devices\`, and ${resolve ? `no resolve command at ${resolve}` : 'no resolve command is set to find it by name'} — give its address, or set "resolve" in the config`,
+		)
 	const found = await adb$`${resolve} ${phone}`.nothrow().quiet()
 	if (found.exitCode !== 0)
 		throw new Error(
