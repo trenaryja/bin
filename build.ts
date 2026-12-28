@@ -106,7 +106,7 @@ if (tsMode === 'symlink') {
 		const result = spawnSync(
 			'bun',
 			['build', '--compile', '--minify', '--outfile', join(BIN_DIR, output), join(ROOT, entry)],
-			{ stdio: ['ignore', 'pipe', 'pipe'] },
+			{ cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] },
 		)
 
 		if (result.status === 0) log.success(output)
