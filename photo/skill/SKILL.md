@@ -24,10 +24,11 @@ description: Scripted, non-destructive photo compositing and retouching on this 
 - One persistent folder per job, `~/Downloads/<job>/working`, never `/tmp`: `scripts/` (the job's Bun scripts), `assets/` (inputs, masks, mattes, plates), `out/` (renders), `scratch/` (sheets, probes), `../round-N/` (what the user sees).
 - Bun/TypeScript scripts; Rust for hot per-pixel loops; purpose-built CLIs (ImageMagick, rembg, iopaint, ffmpeg) where best; never Python (user preference: env setup is the pain).
 - Job-specific scripts -> job folder; reusable operations -> the engine.
-- Engine: `photo` in `~/Git/bin/photo`. CLI `photo/cli.ts`; library `photo/image.ts` (Float32 planes, one `map` for per-pixel math over aligned images, Size/Box/Point shapes); Rust kernels in `photo/engine` via bun:ffi; every read and write goes through `magick`.
-- Import from a job: tsconfig `"paths": { "@photo/*": ["/Users/justin/Git/bin/photo/*"] }`, `/Users/justin/Git/bin/photo/dylib.d.ts` in `include`, then `import { read, map, write } from '@photo/image'`; type-check with `bunx tsc --noEmit`.
-- Source imports load `~/Git/bin/target/release/libphoto.dylib` -> `cargo build --release --workspace` in `~/Git/bin` once, again after engine changes.
-- `photo --help`: verbs, flags, every job-file field. `command -v photo` empty -> `bun ~/Git/bin/photo/cli.ts` (`bun run build` in `~/Git/bin` puts the binary on PATH).
+- `<repo>` below = the repo this skill ships in, as an absolute path: `realpath <this skill's folder>/../..`.
+- Engine: `photo` in `<repo>/photo`. CLI `photo/cli.ts`; library `photo/image.ts` (Float32 planes, one `map` for per-pixel math over aligned images, Size/Box/Point shapes); Rust kernels in `photo/engine` via bun:ffi; every read and write goes through `magick`.
+- Import from a job: tsconfig `"paths": { "@photo/*": ["<repo>/photo/*"] }`, `<repo>/photo/dylib.d.ts` in `include`, then `import { read, map, write } from '@photo/image'`; type-check with `bunx tsc --noEmit`.
+- Source imports load `<repo>/target/release/libphoto.dylib` -> `cargo build --release --workspace` in `<repo>` once, again after engine changes.
+- `photo --help`: verbs, flags, every job-file field. `command -v photo` empty -> `bun <repo>/photo/cli.ts` (`bun run build` in `<repo>` puts the binary on PATH).
 - `variants.json`, `genfill.json`: edit by exact-string replacement, parse after every edit (`bun -e 'await Bun.file("variants.json").json()'`); sed and line splicing broke them twice. `photo genfill` validates `genfill.json` itself and names the bad field.
 
 ## Coordinates
