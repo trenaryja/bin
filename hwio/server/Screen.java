@@ -2,10 +2,12 @@ import android.graphics.Rect;
 import android.hardware.display.VirtualDisplay;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
+import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
+import android.os.Parcel;
 import android.util.Size;
 import android.view.Display;
 import android.view.Surface;
@@ -183,7 +185,7 @@ final class Screen {
     return e instanceof InvocationTargetException && e.getCause() != null ? e.getCause() : e;
   }
 
-  /** Exits {@link HwioServer#EXIT_TURNED} once the main display's shape moves from {@code start}, heard through DisplayManagerGlobal's listener by whichever of scrcpy 5.1's three signatures this Android has, newest first. */
+  /** Exits {@link HwioServer#EXIT_TURNED} once the main display's shape moves from {@code start}, heard through the window manager's listener and DisplayManagerGlobal's, the latter by whichever of scrcpy 5.1's three signatures this Android has, newest first. */
   private static void watch(Shape start) throws ReflectiveOperationException {
     HandlerThread thread = new HandlerThread("screen-watch");
     thread.start();
@@ -230,6 +232,19 @@ final class Screen {
         manager.getClass().getMethod("registerDisplayListener", type, Handler.class).invoke(manager, listener, handler);
       }
     }
+    // Some builds of Android 14 and 15 never send the events above (https://github.com/Genymobile/scrcpy/issues/5908).
+    Binder windowListener = new Binder() {
+      @Override
+      protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
+        return handler.post(check);
+      }
+    };
+    Class<?> windowType = Class.forName("android.view.IDisplayWindowListener");
+    // Asked of the service itself: from Android 17, WindowManagerGlobal hands it only to processes Android started as apps.
+    Object windows = Class.forName("android.view.IWindowManager$Stub").getMethod("asInterface", IBinder.class)
+        .invoke(null, Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, "window"));
+    windows.getClass().getMethod("registerDisplayWindowListener", windowType)
+        .invoke(windows, Proxy.newProxyInstance(Screen.class.getClassLoader(), new Class<?>[] {windowType}, (proxy, method, args) -> windowListener));
     // A turn between reading the shape and listening would otherwise go unheard.
     handler.post(check);
   }
