@@ -2,6 +2,7 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { sessionEventText, sessionRunning, streamFromSession } from './control'
 import { type Feed, feedSpec, HEADLESS_CANVAS, isAudio, parseStreamOptions, type UpOptions } from './core'
+import { ffmpegPath } from './ffmpeg'
 import type { Log } from './log'
 import { startSession } from './session'
 import { formatEvent, SessionEvent } from './status'
@@ -63,8 +64,8 @@ export const snapFeed = async (
 	if (format !== 'jpg' && format !== 'png') throw new Error(`bad --format "${format}": jpg or png`)
 	const timeoutS = Number(timeout)
 	if (!(timeoutS > 0)) throw new Error(`bad --timeout "${timeout}": seconds, above 0`)
-	const ffmpeg = Bun.which('ffmpeg')
-	if (!ffmpeg) throw new Error('snap decodes with ffmpeg, which is not on PATH — install it (Homebrew: ffmpeg)')
+	const ffmpeg = ffmpegPath()
+	const signal = stopSignal()
 	const { body, close } = await openFeed(feed, options, log)
 	const decoder = Bun.spawn(
 		[
@@ -74,6 +75,9 @@ export const snapFeed = async (
 			'error',
 			'-f',
 			'mpegts',
+			// ffmpeg's smallest: at its default it reads 5 s of a live feed before decoding any (measured: a frame in 0.6 s, not 5.6 s).
+			'-probesize',
+			'32',
 			'-i',
 			'pipe:0',
 			'-frames:v',
@@ -86,13 +90,21 @@ export const snapFeed = async (
 			'2',
 			'pipe:1',
 		],
-		// ffmpeg stops reading once it has its frame; closing the feed then ends it.
-		{ stdin: body, stdout: 'pipe', stderr: 'pipe' },
+		{
+			// ffmpeg stops reading once it has its frame; closing the feed then ends it.
+			stdin: body,
+			stdout: 'pipe',
+			stderr: 'pipe',
+			signal,
+			timeout: timeoutS * 1000,
+			// ffmpeg blocked reading a feed that sends nothing never acts on a SIGTERM (seen: snap hung past its timeout).
+			killSignal: 'SIGKILL',
+		},
 	)
-	const timer = setTimeout(() => decoder.kill(), timeoutS * 1000)
 	try {
 		const image = await new Response(decoder.stdout).bytes()
 		const code = await decoder.exited
+		if (signal.aborted) return
 		if (code !== 0 || image.length === 0) {
 			const why = (await new Response(decoder.stderr).text()).trim()
 			throw new Error(
@@ -103,7 +115,6 @@ export const snapFeed = async (
 		}
 		process.stdout.write(image)
 	} finally {
-		clearTimeout(timer)
 		await close()
 	}
 }
