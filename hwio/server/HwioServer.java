@@ -1239,7 +1239,7 @@ public final class HwioServer {
         }
         boolean key = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
         if (endpoint.wants(key)) endpoint.send(muxer.frame(data, key ? codecConfig : null, info.presentationTimeUs, key), key);
-        link.check(endpoint);
+        link.check(endpoint, key ? 0 : data.length);
       }
     }
   }
@@ -1247,6 +1247,7 @@ public final class HwioServer {
   /**
    * Holds an encoder's bitrate to what its viewer's link carries, changed live with no restart: the bitrate asked is a ceiling, so a link that can't carry it costs bits per frame, never frames. Without it, 4K30 at the encoder's ceiling over adb on Wi-Fi arrived at 15 fps on the Pixel 4 XL (73 of 160 Mbit/s carried) and 10 Pro XL (56 of 240), and 9.5 on the 5a (31 of 100); the 7 Pro's link carried all 124 (measured).
    * It starts no higher than the size's auto bitrate, which every link measured carried, and climbs from there: starting at a 240 Mbit/s ceiling overflowed the Pixel 10 Pro XL's queue before the first reading. Read each second from how long the viewer's writer spent blocked on the link: near all of it, the link is full, and the bitrate drops below what it carried so the queue drains; little of it, the bitrate climbs toward the ceiling, fast up to the last rate the link was full at and slowly past it, probing for more. A queue that overflows halves it at once.
+   * - A second can halve it once: 30 halvings in 8 s reached 1 bit/s, far under the encoder's smallest frames, with nothing learned of the link on the way (measured, Android 17's software encoder).
    */
   static final class LinkRate {
     private static final long WINDOW_NS = 1_000_000_000L;
@@ -1265,6 +1266,9 @@ public final class HwioServer {
     private int bitrate;
     /** The bits/s the link last carried when full: none yet. */
     private double full = Double.POSITIVE_INFINITY;
+    /** The bits/s the encoder made over the last second, and its bytes since: keyframes aside, as each overflow asks for one, seven times a second's other frames at the lowest bitrates (measured). */
+    private double made;
+    private long making;
     private long checked = System.nanoTime();
     private boolean told;
 
@@ -1274,6 +1278,7 @@ public final class HwioServer {
       this.ceiling = ceiling;
       this.floor = floor;
       this.bitrate = start;
+      this.made = start;
     }
 
     /** A viewer's queue overflowed, or its frames arrive queued downstream: the link fell a quarter second behind. */
@@ -1283,20 +1288,29 @@ public final class HwioServer {
     }
 
     /** Once a second: lowers the bitrate under a full link, raises it toward the ceiling under a roomy one. */
-    synchronized void check(Endpoint endpoint) {
+    synchronized void check(Endpoint endpoint, int frameBytes) {
+      making += frameBytes;
       long now = System.nanoTime();
       if (now - checked < WINDOW_NS) return;
       double[] load = endpoint.load(now - checked);
+      made = making * 8e9 / (now - checked);
+      making = 0;
       checked = now;
       if (load == null) return;
       if (load[0] >= FULL) {
         full = load[1];
         set((int) Math.min(bitrate, load[1] * FULL), load[1]);
-      } else if (load[0] < ROOMY && bitrate < ceiling)
-        set((int) Math.min(ceiling, bitrate * (bitrate < full * FULL ? CLIMB : PROBE)), -1);
+      } else if (load[0] < ROOMY && bitrate < ceiling) {
+        // Roomy past where it was full by the margin it keeps below a full link: the link has outgrown that reading, as after a stall, where it carried next to nothing.
+        if (bitrate * FULL > full) full = Double.POSITIVE_INFINITY;
+        // Rounded up: rounded down, a climb from under 10 bits/s lands where it stood, for good.
+        set((int) Math.min(ceiling, Math.ceil(bitrate * (bitrate < full * FULL ? CLIMB : PROBE))), -1);
+      }
     }
 
     private void set(int target, double carried) {
+      // No lower than half what the encoder made in the last second: it has yet to show what the last cut did, and under its smallest frames a cut changes nothing it sends.
+      if (target < bitrate) target = (int) Math.min(bitrate, Math.max(target, made / 2));
       target = Math.max(floor, target);
       if (target == bitrate) return;
       if (target < bitrate && !told) {
