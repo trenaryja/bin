@@ -1,4 +1,4 @@
-import { phoneHealth } from './android'
+import { driverOf } from './devices'
 import type { Log } from './log'
 import { leaking, type PhoneMemory } from './memory'
 import { healthWarnings, type PhoneHealth } from './status'
@@ -20,7 +20,7 @@ export const watchHealth = ({ phones, log, changed }: { phones: () => Set<string
 	const heard = new Set<(phone: string, memory: PhoneMemory) => void>()
 	const check = async (phone: string) => {
 		const serial = serials.get(phone)
-		const reading = serial === undefined ? undefined : await phoneHealth(serial)
+		const reading = serial === undefined ? undefined : await driverOf(phone).health(serial)
 		const memory = reading?.memory
 		if (memory) for (const listener of heard) listener(phone, memory)
 		const first = opened.get(phone)

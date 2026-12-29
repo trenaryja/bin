@@ -123,6 +123,7 @@ const devices = (listing: string) =>
 
 /** Phones on hwio's adb server; while it has none (no `hwio up` yet), the shared server's Wi-Fi phones, connected to it first. */
 export const connectedPhones = async () => {
+	if (!Bun.which('adb')) return []
 	const own = devices(await adb$`adb devices -l`.quiet().text())
 	if (own.length > 0 || ADB_SOCKET === 'shared') return own
 	// Only a shared server already running: asking a stopped one would start it.

@@ -1,7 +1,7 @@
 import { messageOf } from '@trenaryja/config'
 import * as R from 'remeda'
-import type { PhoneGroup } from './android'
 import { type Feed, feedName, type Group, groupOf, startsAfter, type Stream } from './core'
+import type { DeviceGroup } from './driver'
 import type { Log } from './log'
 import { SETTLE_MS } from './queue'
 import { groupKey, wantedFeeds } from './recover'
@@ -74,9 +74,9 @@ export const reconciler =
 	}: {
 		log: Log
 		feeds: ReadonlyMap<string, FeedStatus>
-		groups: Map<string, { phone: string; group: Group; runner: Pick<PhoneGroup, 'set'>; streams: readonly Stream[] }>
+		groups: Map<string, { phone: string; group: Group; runner: Pick<DeviceGroup, 'set'>; streams: readonly Stream[] }>
 		listeners: Set<() => void>
-		runnerFor: (phone: string, group: Group) => Pick<PhoneGroup, 'set'>
+		runnerFor: (phone: string, group: Group) => Pick<DeviceGroup, 'set'>
 	}) =>
 	async () => {
 		const restart = async ({ key, phone, group, streams }: ReturnType<typeof restartPlan>[number]) => {

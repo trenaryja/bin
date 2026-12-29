@@ -1,8 +1,8 @@
 import type { ServerWebSocket } from 'bun'
 import * as R from 'remeda'
-import type { PhoneGroup } from './android'
 import { alignment, holdClock, holdOf, isAligned, isHeld, latencyBook, oncePerFrame } from './clock'
 import { type Feed, feedName, feedSpec, groupOf, isAudio, parseFeed, soundOf } from './core'
+import type { DeviceGroup } from './driver'
 import { BACKLOG_MS, type FeedHub, feedHub, type FeedSource, rawStream, recentBytes } from './hub'
 import { lateness } from './late'
 import type { Log } from './log'
@@ -295,7 +295,7 @@ export const feedServing = ({
 	pipe,
 }: {
 	feeds: ReadonlyMap<string, FeedStatus>
-	groups: ReadonlyMap<string, { runner: PhoneGroup }>
+	groups: ReadonlyMap<string, { runner: DeviceGroup }>
 	syncOf: (phone: string) => 'aligned' | 'fastest'
 	frameMs: number
 	signal: AbortSignal
@@ -383,7 +383,7 @@ export const pipeVerbs = ({
 		const down = feeds.get(feedName(feed))
 		if (down?.state === 'failed')
 			throw new Error(`${feedName(feed)} failed: ${down.error} — \`hwio off\` and \`hwio on\` it to retry`)
-		const heard = wantSound ? soundOf(feed.stream) : undefined
+		const heard = wantSound ? soundOf(feed) : undefined
 		const read = heard ? [feed, { phone: feed.phone, stream: heard }] : [feed]
 		// Feeds only this pipe brought in: gone from the list once it closes, unless turned on meanwhile.
 		const added = read.map(feedName).filter((name) => !feeds.has(name))

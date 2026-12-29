@@ -194,16 +194,16 @@ describe('screen streams', () => {
 		expect(SERVER.pid('screen-audio')).toBe(SERVER.pid('mic'))
 	})
 	test('a pipe of the screen carries what it plays; a camera, the mic', () => {
-		expect(soundOf('screen')).toBe('screen-audio')
-		expect(soundOf('tele')).toBe('mic')
+		expect(soundOf(parseFeed('my-phone:screen'))).toBe('screen-audio')
+		expect(soundOf(parseFeed('my-phone:tele'))).toBe('mic')
 	})
 	test('a sound has no sound of its own', () => {
-		expect(soundOf('screen-audio')).toBeUndefined()
-		expect(soundOf('mic')).toBeUndefined()
+		expect(soundOf(parseFeed('my-phone:screen-audio'))).toBeUndefined()
+		expect(soundOf(parseFeed('my-phone:mic'))).toBeUndefined()
 	})
 	test('the table names each stream once: completion, the refusal and the audio names follow it', () => {
 		expect(STREAM_NAMES).toEqual(['back', 'front', 'mic', 'screen', 'screen-audio'])
-		expect(() => parseFeed('my-phone:Bad')).toThrow(`being ${STREAM_NAMES.join(', ')} or a lens`)
+		expect(() => parseFeed('my-phone:Bad')).toThrow(`being ${STREAM_NAMES.join(', ')} or another`)
 		expect(STREAM_NAMES.filter((stream) => isAudioName(`my-phone ${stream}`))).toEqual(['mic', 'screen-audio'])
 		expect(BASIC_STREAMS).toEqual(['back', 'front', 'mic'])
 	})

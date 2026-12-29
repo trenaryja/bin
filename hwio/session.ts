@@ -1,14 +1,13 @@
 import * as R from 'remeda'
-import { type Chosen, type GroupState, type PhoneGroup, phoneGroup } from './android'
+import { cameraVerbs } from './cameraVerbs'
 import { severe } from './caps'
 import { frameMs, type Latency, SYNC_NOT_APPLIED } from './clock'
-import { controlMemory, parseSettings } from './controls'
+import { controlMemory } from './controls'
 import {
 	type Canvas,
 	type Decoder,
 	type Feed,
 	feedName,
-	feedSpec,
 	type Group,
 	groupOf,
 	HEADLESS_CANVAS,
@@ -20,6 +19,8 @@ import {
 	type Stream,
 	type StreamOptions,
 } from './core'
+import { driverOf } from './devices'
+import type { Chosen, DeviceGroup, GroupState } from './driver'
 import { type Due, encoderSeam } from './encoderSeam'
 import { failoverPlan, stoppable } from './failover'
 import { applyGroupState } from './groupState'
@@ -174,7 +175,7 @@ const stepUp =
 		log,
 	}: {
 		feeds: Map<string, FeedStatus>
-		groups: ReadonlyMap<string, { runner: PhoneGroup; streams: readonly Stream[] }>
+		groups: ReadonlyMap<string, { runner: DeviceGroup; streams: readonly Stream[] }>
 		enqueue: (what: string, run: () => Promise<void>) => Promise<void>
 		reconcile: () => Promise<void>
 		changed: () => void
@@ -211,56 +212,6 @@ const sessionSeam = ({
 		},
 		stepUp(rest),
 	)
-
-const cameraVerbs = ({
-	feeds,
-	groups,
-	listeners,
-	orients,
-	settings,
-	enqueue,
-	changed,
-	reconcile,
-	status,
-}: {
-	feeds: ReadonlyMap<string, FeedStatus>
-	groups: ReadonlyMap<string, { runner: PhoneGroup; streams: readonly Stream[] }>
-	listeners: Set<() => void>
-	orients: Map<string, Orient>
-	settings: ReturnType<typeof controlMemory>
-	enqueue: (what: string, run: () => Promise<void>) => Promise<void>
-	changed: () => void
-	reconcile: () => Promise<void>
-	status: () => SessionStatus
-}) => ({
-	/** Points `phone`'s cameras another way (`ORIENTS`); restarts them if streaming (~1.5 s), the mic untouched. */
-	orient: async (phone: string, orient: Orient) => {
-		const cameras = groups.get(groupKey(phone, 'camera'))
-		await enqueue('turning a phone', async () => {
-			orients.set(phone, orient)
-			changed()
-			// Running: restarted the new way round. Failed: retried, since the old way may have been what failed.
-			if (cameras && cameras.streams.length > 0) await cameras.runner.set(cameras.streams)
-			else await reconcile()
-		})
-		await settled(
-			feeds,
-			listeners,
-			(cameras?.streams ?? []).map((stream) => feedName({ phone, stream })),
-		)
-		return status()
-	},
-	/** Sets `feed`'s camera (`CONTROLS`), numbers eased over `ms`; kept across restarts, and every lens stream of that camera follows. */
-	adjust: (feed: Feed, words: readonly string[], ms: number) => {
-		if (groupOf(feed.stream) !== 'camera')
-			throw new Error(`${feedSpec(feed)} has no camera settings: \`hwio set\` takes a camera or lens feed`)
-		if (!feeds.has(feedName(feed))) throw new Error(`${feedSpec(feed)} isn't in this session — \`hwio on\` it first`)
-		const line = settings.ask(feed.phone, feed.stream, parseSettings(words), ms)
-		if (line) groups.get(groupKey(feed.phone, 'camera'))?.runner.control(line)
-		changed()
-		return status()
-	},
-})
 
 /** The OBS scene a session's feeds that are on show in, its canvas, how OBS draws them, and how it's reached (none, OBS's own). */
 type SessionObs = { scene: string; canvas: Canvas; labels: boolean; decode: Decoder; link?: ObsLink }
@@ -324,7 +275,7 @@ const groupUpdater =
 		sync,
 	}: {
 		feeds: ReadonlyMap<string, FeedStatus>
-		groups: ReadonlyMap<string, { runner: PhoneGroup; streams: Stream[] | readonly Stream[] }>
+		groups: ReadonlyMap<string, { runner: DeviceGroup; streams: Stream[] | readonly Stream[] }>
 		chosen: Map<string, Chosen>
 		settings: ReturnType<typeof controlMemory>
 		warnFloors: (phone: string, streams: readonly Stream[]) => void
@@ -369,7 +320,7 @@ export const startSession = ({
 }) => {
 	const controller = new AbortController()
 	const feeds = new Map<string, FeedStatus>()
-	const groups = new Map<string, { phone: string; group: Group; runner: PhoneGroup; streams: readonly Stream[] }>()
+	const groups = new Map<string, { phone: string; group: Group; runner: DeviceGroup; streams: readonly Stream[] }>()
 	const chosen = new Map<string, Chosen>()
 	/** Each phone's orientation where `orient` changed it from its `options`. */
 	const orients = new Map<string, Orient>()
@@ -419,7 +370,7 @@ export const startSession = ({
 		listeners,
 		log,
 		runnerFor: (phone, group) =>
-			phoneGroup({
+			driverOf(phone).group({
 				phone,
 				resolve,
 				owned: () => Array.from(groups.values(), (held) => held.runner.id),

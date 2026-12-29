@@ -1,0 +1,60 @@
+import type { ClockOffset } from './clock'
+import type { Refusal } from './controls'
+import type { SERVER, Stream, StreamOptions } from './core'
+import type { Log } from './log'
+import type { PhoneMemory } from './memory'
+import type { PhoneHealth } from './status'
+
+/** What a picture chose as it went live (`SERVER.chosen`), and the route a phone's frames took to the encoder (`SERVER.path`). */
+export type Chosen = Omit<NonNullable<ReturnType<typeof SERVER.chosen>>, 'stream'> &
+	Partial<Omit<NonNullable<ReturnType<typeof SERVER.path>>, 'stream'>>
+
+/** Where a group stands: each change goes to `onState` for every stream it concerns. */
+export type GroupState =
+	| { state: 'starting' | 'stopped' }
+	| { state: 'live'; serial: string; chosen: ReadonlyMap<Stream, Chosen> }
+	| { state: 'display'; off: boolean }
+	| { state: 'retrying'; error: string; retryInMs: number }
+	| { state: 'failed'; error: string; beside?: Stream[] }
+
+export type GroupArgs = {
+	phone: string
+	resolve: string
+	/** Read at each start, so a change (`hwio orient`) applies at the next `set`. */
+	options: (streams: readonly Stream[]) => StreamOptions
+	log: Log
+	onState: (streams: readonly Stream[], state: GroupState) => void
+	/** The camera refused a setting (`CONTROLS`) asked of `streams`. */
+	onRefused: (streams: readonly Stream[], refusal: Refusal) => void
+	/** The hardware couldn't run `streams` as `chosen` (`SERVER.exit.overloaded`): whether a step down was learned, so the next start asks for less; none left fails them. */
+	onOverloaded: (streams: readonly Stream[], chosen: ReadonlyMap<Stream, Chosen>, why: string) => boolean
+	/** Every runner's `id` in this process: a sweep by one spares the rest, whose servers may be down at that instant. */
+	owned: () => readonly string[]
+}
+
+/** One device's streams that start and stop together (`groupOf`), re-targetable while they run. */
+export type DeviceGroup = {
+	id: string
+	/** Sends the live run a control line (`setLine`); false when nothing took it. */
+	control: (line: string) => boolean
+	/** The device's clock on this computer's; undefined while unknown, which leaves its feeds untimed. */
+	clock: () => ClockOffset | undefined
+	/** The local port carrying `stream` as MPEG-TS, while it streams. */
+	port: (stream: Stream) => number | undefined
+	/** Runs `streams` from now on, none to stop; resolves once every run it ends has let go of its hardware. */
+	set: (streams: readonly Stream[]) => Promise<void>
+	close: () => Promise<void>
+}
+
+/** One way hwio reaches hardware: the engine knows a device only through this. */
+export type Driver = {
+	group: (args: GroupArgs) => DeviceGroup
+	/** The battery, heat and memory of the device a live group named `serial`; undefined when it has none to tell or doesn't answer. */
+	health: (serial: string) => Promise<{ health?: PhoneHealth; memory?: PhoneMemory } | undefined>
+}
+
+/** How long a run gets to let go of its hardware before it is killed. */
+export const STOP_GRACE_MS = 2000
+
+/** Restart pacing for a stream that won't start or keeps dying: doubles from `first` up to `max`; the cap brings a device back within half a minute of returning, which a home-security feed needs, without retrying every couple of seconds for hours. */
+export const RETRY_MS = { first: 2000, max: 30_000 }

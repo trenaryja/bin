@@ -1,9 +1,15 @@
 import * as R from 'remeda'
 import { z } from 'zod'
 import { CLOCK } from './clock'
+import { COMPUTER } from './computerName'
 import { CONTROLS, SET_OPTIONS, SET_SWITCHES } from './controls'
 import { LOG_FORMATS } from './log'
 import { bitsOf, type OptionShape, parseSteer, ranged, rangeOf, STEER_KEYS, STEER_OPTIONS, steered } from './steer'
+
+/** Whichever computer hwio runs on, as `localhost` is, so one script fits every computer; its feeds go by its own name (`deviceOf`). */
+export const LOCAL = 'local'
+/** The device a person's word for it names. */
+export const deviceOf = (name: string) => (name === LOCAL ? COMPUTER : name)
 
 export const MIC = 'mic'
 /** The phone's display, streamed like a lens (`server/Screen.java`). */
@@ -11,7 +17,7 @@ export const SCREEN = 'screen'
 /** Everything the phone plays, Android 12+; its speaker goes quiet while captured (`server/PlaybackAudio.java`). */
 export const SCREEN_AUDIO = 'screen-audio'
 
-/** Something a phone streams: `mic`, `screen`, `screen-audio`, `back`/`front` (each side's default camera), or a lens named by `HwioServer list` from its focal length against the default's (`wide`, `tele2`, `front-ultrawide`…), so no per-model table. */
+/** Something a device streams. This computer: `camera` and `mic` (its system's defaults), `screen` (the main one), or one `hwio status` lists, its kind first (`camera-<name>`, `mic-<name>`, `screen-2`). A phone: `mic`, `screen`, `screen-audio`, `back`/`front` (each side's default camera), or a lens named by `HwioServer list` from its focal length against the default's (`wide`, `tele2`, `front-ultrawide`…), so no per-model table. */
 export type Stream = string
 export const STREAM = /^[a-z][a-z0-9-]*$/
 export const isStream = (value: string | undefined): value is Stream => value !== undefined && STREAM.test(value)
@@ -33,18 +39,29 @@ const NAMED = {
 } as const satisfies Record<string, StreamKind>
 type Named = keyof typeof NAMED
 const KINDS: ReadonlyMap<Stream, StreamKind> = new Map(Object.entries(NAMED))
-/** Every named stream, in table order: what completion offers and the help and refusals list. */
+/** The kind a stream's name says it is, itself or by its first word (`mic-usb`, `screen-2`); undefined for a camera or lens. */
+const kindOf = (stream: Stream) =>
+	[stream, stream.split('-', 1)[0]].find((name): name is Named => KINDS.has(name ?? ''))
+const kindIn = (stream: Stream) => KINDS.get(kindOf(stream) ?? '')
+/** Every stream a phone names, in table order: what completion offers and the help and refusals list. */
 export const STREAM_NAMES: readonly Stream[] = KINDS.keys().toArray()
 /** The streams every phone has, in the menu's order; another lens gets a column once a feed of it exists. */
 export const BASIC_STREAMS: readonly Stream[] = STREAM_NAMES.filter((stream) => KINDS.get(stream)?.basic)
 
-export const isAudio = (stream: Stream) => KINDS.get(stream)?.audio === true
+/** The streams every computer names; `hwio status` lists its others. */
+export const COMPUTER_STREAMS: readonly Stream[] = ['camera', MIC, SCREEN]
+const namedStreams = (device: string) => (device === COMPUTER ? COMPUTER_STREAMS : STREAM_NAMES)
+
+export const isAudio = (stream: Stream) => kindIn(stream)?.audio === true
 
 type Solo = { [K in Named]: (typeof NAMED)[K] extends { solo: true } ? K : never }[Named]
 /** The phone server process a stream runs in: cameras share one (streaming together needs one camera session and one encoder budget); every other stream runs alone (`solo` in `NAMED`). */
 export type Group = 'camera' | Solo
-const isSolo = (stream: Stream): stream is Solo => KINDS.get(stream)?.solo === true
-export const groupOf = (stream: Stream): Group => (isSolo(stream) ? stream : 'camera')
+const isSolo = (kind: Named): kind is Solo => 'solo' in NAMED[kind]
+export const groupOf = (stream: Stream): Group => {
+	const kind = kindOf(stream)
+	return kind && isSolo(kind) ? kind : 'camera'
+}
 
 /**
  * An encoder another of a phone's groups takes (as encoded, upright): what a server starting a group counts against the phone's hardware encoder budget (`held=` in `SERVER.streamArgs`).
@@ -55,10 +72,11 @@ export type Held = { stream: Stream; width: number; height: number; fps: number;
 export const startsAfter = (group: Group): Group | undefined =>
 	group === 'camera' || isAudio(group) ? undefined : 'camera'
 
-/** The sound a picture stream carries in a pipe: a screen its playback audio, a camera its phone's mic; a sound itself has none. */
-export const soundOf = (stream: Stream): Stream | undefined => {
-	const kind = KINDS.get(stream)
-	return kind?.audio ? undefined : (kind?.sound ?? MIC)
+/** The sound a picture feed carries in a pipe: a screen its playback audio, where its device streams that; a camera its device's mic; a sound itself has none. */
+export const soundOf = ({ phone, stream }: Feed): Stream | undefined => {
+	if (isAudio(stream)) return
+	const sound = kindIn(stream)?.sound ?? MIC
+	return namedStreams(phone).includes(sound) ? sound : undefined
 }
 
 /** The jars in a phone's `/data/local/tmp` listing that no running server (`running` ids) holds and no live run of this process (`owned` ids) is about to launch, left by a killed session (measured: 4 pairs on one phone after a night of restarts; a sibling runner's sweep removed a mid-restart runner's jars). */
@@ -225,7 +243,7 @@ export const FEED_COMMANDS: ReadonlySet<Command> = new Set(['up', 'on', 'off', '
 
 export const SHELLS = ['zsh'] as const
 
-/** Completion candidates for the word being typed, the last of `words` (everything after `hwio`, possibly empty); the shell filters them by prefix. `phones` are names the resolve command knows; a phone offers itself and each `:stream`, minus feeds already on the line. */
+/** Completion candidates for the word being typed, the last of `words` (everything after `hwio`, possibly empty); the shell filters them by prefix. `phones` are names the resolve command knows; each device, this computer first, offers itself and each `:stream`, minus feeds already on the line. */
 export const complete = (words: readonly string[], phones: readonly string[]): string[] => {
 	const [command, ...rest] = words
 	if (rest.length === 0) return R.keys(COMMANDS)
@@ -241,8 +259,8 @@ export const complete = (words: readonly string[], phones: readonly string[]): s
 	if (command === 'set' && rest.length > 1) return R.keys(CONTROLS).map((key) => `${key}=`)
 	if (!FEED_COMMANDS.has(command)) return []
 	const taken = new Set(rest.slice(0, -1))
-	return phones
-		.flatMap((phone) => [phone, ...STREAM_NAMES.map((stream) => `${phone}:${stream}`)])
+	return [COMPUTER, ...phones]
+		.flatMap((phone) => [phone, ...namedStreams(phone).map((stream) => `${phone}:${stream}`)])
 		.filter((spec) => !taken.has(spec))
 }
 
@@ -257,15 +275,17 @@ compdef _hwio hwio
 
 export type Feed = { phone: string; stream: Stream }
 
-/** `<phone>[:<stream>]` -> a feed; the phone is an adb serial, ip:port, or a name the resolve command knows. */
+/** `<device>[:<stream>]` -> a feed; the device is a computer's name (`local`: this one's), or a phone's adb serial, ip:port, or a name the resolve command knows. */
 export const parseFeed = (spec: string): Feed => {
 	const cut = spec.lastIndexOf(':')
 	const tail = spec.slice(cut + 1)
 	// The last `:` part is a stream, or the port of an ip:port phone; anything else is a typo, not a phone name.
-	const [phone, stream] = cut > 0 && !/^\d+$/.test(tail) ? [spec.slice(0, cut), tail] : [spec, 'back']
+	const [name, named] = cut > 0 && !/^\d+$/.test(tail) ? [spec.slice(0, cut), tail] : [spec]
+	const phone = deviceOf(name)
+	const stream = named ?? (phone === COMPUTER ? 'camera' : 'back')
 	if (!phone || !isStream(stream))
 		throw new Error(
-			`bad feed "${spec}": expected <phone>[:<stream>], a stream being ${STREAM_NAMES.join(', ')} or a lens \`hwio status\` lists`,
+			`bad feed "${spec}": expected <device>[:<stream>], a stream being ${namedStreams(phone).join(', ')} or another \`hwio status\` lists`,
 		)
 	return { phone, stream }
 }
@@ -273,8 +293,7 @@ export const parseFeed = (spec: string): Feed => {
 export const feedName = ({ phone, stream }: Feed) => `${phone} ${stream}`
 export const feedSpec = ({ phone, stream }: Feed) => `${phone}:${stream}`
 /** Whether an OBS source name is an audio feed's: heard, not seen, so kept out of the grid. */
-export const isAudioName = (name: string) =>
-	STREAM_NAMES.some((stream) => isAudio(stream) && name.endsWith(` ${stream}`))
+export const isAudioName = (name: string) => isAudio(/ (\S+)$/.exec(name)?.[1] ?? '')
 
 export const uniqueFeeds = (feeds: Feed[]) => R.uniqueBy(feeds, feedName)
 
@@ -447,16 +466,25 @@ export const canStream = (phone: PhoneCameras, facings: readonly string[]) => {
 	return ids.length < 2 || phone.concurrent.some((combo) => ids.every((id) => combo.includes(id)))
 }
 
-export type PhoneStatus = { serial: string; model: string } & ({ cameras: PhoneCameras } | { error: string })
+/** A camera, mic or screen of this computer: its stream name, what the system calls it, and the permanent id it has there. */
+export type ComputerStream = { name: Stream; label: string; id?: string }
+export type PhoneStatus = { serial: string; model: string } & (
+	{ cameras: PhoneCameras } | { streams: ComputerStream[] } | { error: string }
+)
 
-/** `hwio status` for people: one line per phone, its lenses as `hwio` names them with their zoom, and whether back + front stream at once (a side's lenses always stream together). */
+/** `hwio status` for people: this computer's streams, then one line per phone, its lenses as `hwio` names them with their zoom, and whether back + front stream at once (a side's lenses always stream together). */
 export const formatStatus = (phones: PhoneStatus[]) =>
 	phones
 		.map((phone) => {
-			const label = `${phone.model || phone.serial} (${phone.serial})`
+			const label =
+				phone.serial === COMPUTER ? `${COMPUTER} (this computer)` : `${phone.model || phone.serial} (${phone.serial})`
 			if ('error' in phone) return `${label}: ${phone.error}`
+			if ('streams' in phone)
+				return `${label}: ${R.unique([...COMPUTER_STREAMS, ...phone.streams.map((x) => x.name)])
+					.toSorted()
+					.join(', ')}`
 			const lenses = phone.cameras.lenses.map(({ name, zoom }) => `${name} ${zoom}×`)
 			const both = canStream(phone.cameras, ['back', 'front']) ? 'back + front at once' : 'back or front, not both'
 			return `${label}: ${lenses.join(', ')} — ${both}`
 		})
-		.join('\n') || 'no phones connected'
+		.join('\n')

@@ -1,4 +1,3 @@
-import type { Chosen } from './android'
 import {
 	capOptions,
 	ceilingAt,
@@ -16,6 +15,7 @@ import {
 	stepDownOverloaded,
 } from './caps'
 import { type Feed, feedName, type Group, groupOf, type Stream, type StreamOptions } from './core'
+import type { Chosen } from './driver'
 import { growsThroughRelay, MEMORY_SAMPLES, slope } from './growth'
 import type { Ceiling } from './remembered'
 import { type FeedStatus, startAgain, THERMAL } from './status'

@@ -1,5 +1,5 @@
-import type { Chosen } from './android'
 import type { Held } from './core'
+import type { Chosen } from './driver'
 import type { Steer } from './steer'
 
 /** A rate and size a set of cameras is held to while their phone is too hot to feed them. */

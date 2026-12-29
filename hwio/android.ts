@@ -8,11 +8,13 @@ import serverJar from '../target/android/hwio-server.jar' with { type: 'file' }
 import { adb$, adbEnv, resolvePhone } from './adb'
 import { CLOCK_EVERY_MS, type ClockOffset, clockPings } from './clock'
 import { type Refusal, refusedSetting } from './controls'
-import { fallbackStreams, PhoneCameras, SERVER, staleJars, type Stream, type StreamOptions } from './core'
+import { fallbackStreams, PhoneCameras, SERVER, staleJars, type Stream } from './core'
 import { displayOf } from './display'
+import { type Chosen, type DeviceGroup, type GroupArgs, type GroupState, RETRY_MS, STOP_GRACE_MS } from './driver'
 import type { Log } from './log'
 import { MEMORY_COMMAND, parseMemory } from './memory'
 import { parseHealth } from './status'
+import { toolPath } from './tools'
 
 /** Each run's own copies on the phone, named by its id: one run's cleanup never deletes the jars another run restarts from. */
 const deviceJars = (id: string) => [`/data/local/tmp/hwio-${id}.jar`, `/data/local/tmp/hwio-${id}-scrcpy.jar`] as const
@@ -26,10 +28,11 @@ const reason = (error: unknown) =>
 
 /** scrcpy's server jar, which `HwioServer` borrows its camera shims from: kept current by scrcpy's own releases. */
 const scrcpyJar = () => {
-	const bin = Bun.which('scrcpy')
-	if (!bin) throw new Error('scrcpy not found — brew install scrcpy')
-	const jar = join(dirname(realpathSync(bin)), '../share/scrcpy/scrcpy-server')
-	if (!existsSync(jar)) throw new Error(`no scrcpy server jar at ${jar}`)
+	const home = dirname(realpathSync(toolPath('scrcpy')))
+	// Its Windows release keeps the jar beside the program.
+	const jars = [join(home, '../share/scrcpy/scrcpy-server'), join(home, 'scrcpy-server')]
+	const jar = jars.find((path) => existsSync(path))
+	if (!jar) throw new Error(`no scrcpy server jar at ${jars.join(' or ')}`)
 	return jar
 }
 
@@ -149,9 +152,6 @@ class ServerExit extends Error {
 	}
 }
 
-/** How long a server gets to exit after its stdin closes before adb is killed. */
-const STOP_GRACE_MS = 2000
-
 /** One server run: resolves once every stream is up; throws a `ServerExit` if it exits first, or `stopped` once `signal` aborts. Its clock is pinged (`clockPings`) once up, and every `CLOCK_EVERY_MS` until it exits. */
 const launch = async (
 	command: string[],
@@ -248,21 +248,6 @@ export const phoneHealth = async (serial: string) => {
 	return result.exitCode === 0 ? { health: parseHealth(result.text()), memory: parseMemory(result.text()) } : undefined
 }
 
-/** What a camera chose as it went live (`SERVER.chosen`), and the route its frames took to the encoder (`SERVER.path`). */
-export type Chosen = Omit<NonNullable<ReturnType<typeof SERVER.chosen>>, 'stream'> &
-	Partial<Omit<NonNullable<ReturnType<typeof SERVER.path>>, 'stream'>>
-
-/** Where a group stands: each change goes to `onState` for every stream it runs. */
-export type GroupState =
-	| { state: 'starting' | 'stopped' }
-	| { state: 'live'; serial: string; chosen: ReadonlyMap<Stream, Chosen> }
-	| { state: 'display'; off: boolean }
-	| { state: 'retrying'; error: string; retryInMs: number }
-	| { state: 'failed'; error: string; beside?: Stream[] }
-
-/** Restart pacing for a group that won't start or keeps dying: doubles from `first` up to `max`; the cap brings a phone back within half a minute of returning, which a home-security feed needs, without retrying every couple of seconds for hours. */
-const RETRY_MS = { first: 2000, max: 30_000 }
-
 /** Resolves once `previous` has, saying so when it takes past two stop graces. */
 const settle = async (previous: Promise<void> | undefined, log: Log) => {
 	const slow = setTimeout(() => log('the last run still has not stopped; the restart waits for it'), 2 * STOP_GRACE_MS)
@@ -310,20 +295,7 @@ export const phoneGroup = ({
 	onRefused,
 	onOverloaded,
 	owned,
-}: {
-	phone: string
-	resolve: string
-	/** Read at each start, so a change (`hwio orient`) applies at the next `set`. */
-	options: (streams: readonly Stream[]) => StreamOptions
-	log: Log
-	onState: (streams: readonly Stream[], state: GroupState) => void
-	/** The camera refused a setting (`CONTROLS`) asked of `streams`. */
-	onRefused: (streams: readonly Stream[], refusal: Refusal) => void
-	/** The hardware couldn't run `streams` as `chosen` (`SERVER.exit.overloaded`): whether a step down was learned, so the next start asks for less; none left fails them. */
-	onOverloaded: (streams: readonly Stream[], chosen: ReadonlyMap<Stream, Chosen>, why: string) => boolean
-	/** Every runner's `id` in this process: a sweep by one spares the rest, whose servers may be down at that instant. */
-	owned: () => readonly string[]
-}) => {
+}: GroupArgs): DeviceGroup => {
 	const scid = runId()
 	const ports = new Map<Stream, number>()
 	const live = new Set<Stream>()
@@ -416,16 +388,13 @@ export const phoneGroup = ({
 
 	return {
 		id: scid,
-		/** Sends the live run a control line (`SERVER.zoom`); false with none live. */
 		control: (line: string) => {
 			send?.(line)
 			return send !== undefined
 		},
-		/** The phone's clock on this Mac's, once the live run answered a ping; undefined otherwise. */
 		clock: () => clock?.(),
-		/** The local port carrying `stream`, while it streams. */
 		port: (stream: Stream) => (live.has(stream) ? ports.get(stream) : undefined),
-		/** Restarts with `streams` (stopping the last run first, so two never fight over a camera); none stops it. */
+		// The last run stops first, so two never fight over a camera.
 		set: (streams: readonly Stream[]) => {
 			const previous = current
 			previous?.controller.abort()
@@ -448,4 +417,3 @@ export const phoneGroup = ({
 		},
 	}
 }
-export type PhoneGroup = ReturnType<typeof phoneGroup>

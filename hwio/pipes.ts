@@ -1,11 +1,11 @@
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { sessionEventText, sessionRunning, streamFromSession } from './control'
-import { type Feed, feedSpec, HEADLESS_CANVAS, isAudio, parseStreamOptions, type UpOptions } from './core'
-import { ffmpegPath } from './ffmpeg'
+import { controlSession, sessionEventText, sessionRunning, streamFromSession } from './control'
+import { type Feed, feedSpec, groupOf, HEADLESS_CANVAS, isAudio, parseStreamOptions, type UpOptions } from './core'
 import type { Log } from './log'
 import { startSession } from './session'
 import { formatEvent, SessionEvent } from './status'
+import { toolPath } from './tools'
 
 /** Aborts on Ctrl+C, a kill, or the terminal closing: each pipe verb still cleans up after it. */
 const stopSignal = () => {
@@ -30,6 +30,16 @@ const openFeed = async (feed: Feed, options: UpOptions, log: Log, sound = false)
 			await session.close()
 		},
 	}
+}
+
+/** Seconds into a camera's first run that its picture is worth keeping: a Mac's opens near black and reaches 90% of its brightness in 0.25 s (measured). */
+const SETTLE_S = 0.5
+
+/** Whether `feed` already streams in the `hwio up` running for `scene`. */
+const isLive = async (feed: Feed, scene: string) => {
+	if (!(await sessionRunning(scene))) return false
+	const { feeds } = await controlSession(scene)
+	return feeds.some((status) => status.state === 'live' && feedSpec(status.feed) === feedSpec(feed))
 }
 
 /** Whether `error` is the reader of stdout going away (`| head`, a closed player): the pipe's normal end, not a failure. */
@@ -64,8 +74,9 @@ export const snapFeed = async (
 	if (format !== 'jpg' && format !== 'png') throw new Error(`bad --format "${format}": jpg or png`)
 	const timeoutS = Number(timeout)
 	if (!(timeoutS > 0)) throw new Error(`bad --timeout "${timeout}": seconds, above 0`)
-	const ffmpeg = ffmpegPath()
+	const ffmpeg = toolPath('ffmpeg')
 	const signal = stopSignal()
+	const settle = groupOf(feed.stream) === 'camera' && !(await isLive(feed, options.scene)) ? SETTLE_S : 0
 	const { body, close } = await openFeed(feed, options, log)
 	const decoder = Bun.spawn(
 		[
@@ -80,6 +91,8 @@ export const snapFeed = async (
 			'32',
 			'-i',
 			'pipe:0',
+			'-ss',
+			String(settle),
 			'-frames:v',
 			'1',
 			'-f',

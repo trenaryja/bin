@@ -1,5 +1,5 @@
-import type { Chosen, GroupState } from './android'
 import { feedName, type Stream } from './core'
+import type { Chosen, GroupState } from './driver'
 import { wanted } from './recover'
 import type { FeedStatus } from './status'
 

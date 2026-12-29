@@ -5,6 +5,7 @@ import { join, sep } from 'node:path'
 import * as R from 'remeda'
 import { z } from 'zod'
 import {
+	deviceOf,
 	feedName,
 	HEADLESS_CANVAS,
 	isAudio,
@@ -199,7 +200,7 @@ export const loadConfig = (path: string): ConfigFile => {
 			const where = phone === undefined ? 'the file' : `phone ${phone}`
 			throw new Error(`bad config ${path}: ${where}: ${messageOf(error)}\n${repair}`, { cause: error })
 		}
-	return checked.data
+	return { ...checked.data, ...(checked.data.phones && { phones: R.mapKeys(checked.data.phones, deviceOf) }) }
 }
 
 /** Every preset by name: the built-ins, each replaced whole by the file's of the same name. */
