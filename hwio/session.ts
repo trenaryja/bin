@@ -17,7 +17,7 @@ import {
 	type Stream,
 	type StreamOptions,
 } from './core'
-import { driverOf } from './devices'
+import type { Devices } from './devices'
 import type { Chosen, DeviceGroup, GroupState } from './driver'
 import { type Due, encoderSeam } from './encoderSeam'
 import { failover } from './failover'
@@ -247,14 +247,14 @@ const groupUpdater =
 
 /** A live set of feeds, each streaming while it is on or read, toggled at any time while the rest keep going: each device's group restarts only when its own streams change. `options` gives a device's server options at each start of its server. */
 export const startSession = ({
-	resolve,
+	devices: { driverOf, isPhone },
 	options,
 	chains = new Map(),
 	lingerMs = 0,
 	remembered = rememberedFile(),
 	log,
 }: {
-	resolve: string
+	devices: Pick<Devices, 'driverOf' | 'isPhone'>
 	options: (phone: string) => StreamOptions
 	/** Each feed's backups by feed name (`failoverChains`): none, no failover. */
 	chains?: ReadonlyMap<string, readonly Feed[]>
@@ -286,7 +286,7 @@ export const startSession = ({
 		log,
 	})
 	const phones = () => streamingPhones(groups.values())
-	const health = watchHealth({ phones, log, changed })
+	const health = watchHealth({ phones, driverOf, log, changed })
 	const recovery = recoveryFor({ feeds, groups, chosen, ...links, options, health, enqueue, log, changed, remembered })
 
 	const seam = sessionSeam({ feeds, groups, enqueue, reconcile: () => reconcile(), changed, log, recovery, options })
@@ -304,7 +304,6 @@ export const startSession = ({
 		runnerFor: (phone, group) =>
 			driverOf(phone).group({
 				phone,
-				resolve,
 				owned: () => Array.from(groups.values(), (held) => held.runner.id),
 				options: serverOptions(phone, group),
 				log: (line, fields) => log(line, { phone, ...(group !== 'camera' && { stream: group }), ...fields }),
@@ -337,7 +336,7 @@ export const startSession = ({
 			orient: { of: orientOf, changed: orients.keys() },
 			...feedNotes(settings, missesOf, recovery),
 		})
-	const { forget, ...readers } = readVerbs({ feeds, hold, follow, chains, lingerMs, enqueue, reconcile })
+	const { forget, ...readers } = readVerbs({ feeds, isPhone, hold, follow, chains, lingerMs, enqueue, reconcile })
 	return {
 		/** Turns `targets` on or off (`toggle` flips each); off with none named turns every feed off. One turned on that failed starts again. Resolves once each feed turned on is live or failing, or after `SETTLE_MS`. */
 		set: async (targets: Feed[], to: boolean | 'toggle') => {
@@ -356,7 +355,7 @@ export const startSession = ({
 			return status()
 		},
 		...readers,
-		...cameraVerbs({ feeds, groups, listeners, orients, settings, enqueue, changed, reconcile, status }),
+		...cameraVerbs({ feeds, groups, listeners, orients, settings, isPhone, enqueue, changed, reconcile, status }),
 		status,
 		watch: (listener: () => void) => {
 			listeners.add(listener)

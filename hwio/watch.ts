@@ -1,4 +1,4 @@
-import { driverOf } from './devices'
+import type { Devices } from './devices'
 import type { Log } from './log'
 import { leaking, type PhoneMemory } from './memory'
 import { healthWarnings, type PhoneHealth } from './status'
@@ -9,7 +9,17 @@ const HEALTH_MS = 60_000
 const mb = (kb: number) => `${Math.round(kb / 1024)} MB`
 
 /** Reads each of `phones()`'s battery and heat every `HEALTH_MS`, and as soon as one goes `live`; logs each warning once as it starts (again only after it clears), and calls `changed` on every read. Until `close`. */
-export const watchHealth = ({ phones, log, changed }: { phones: () => Set<string>; log: Log; changed: () => void }) => {
+export const watchHealth = ({
+	phones,
+	driverOf,
+	log,
+	changed,
+}: {
+	phones: () => Set<string>
+	driverOf: Devices['driverOf']
+	log: Log
+	changed: () => void
+}) => {
 	/** Each phone's adb serial as its last group went live: where its health is read. */
 	const serials = new Map<string, string>()
 	const health = new Map<string, PhoneHealth>()

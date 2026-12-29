@@ -43,27 +43,27 @@ describe('configPath', () => {
 describe('loadConfig', () => {
 	test('a missing file is no settings', () => expect(loadConfig(join(dir, 'absent.json'))).toEqual({}))
 	test('top level, phones and $schema load', () => {
-		const file = { $schema: './schema.json', port: '4947', phones: { 'desk-phone': { relay: 'off', fps: '30' } } }
+		const file = { $schema: './schema.json', port: '4947', devices: { 'desk-phone': { relay: 'off', fps: '30' } } }
 		expect(load(file)()).toEqual(file)
 	})
 	test('an unknown top-level key names itself and the choices', () =>
 		expect(load({ fsp: '30' })).toThrow(
-			/unknown key "fsp": expected one of \$schema, size, fps, .*log-format, .*phones, presets/,
+			/unknown key "fsp": expected one of \$schema, size, fps, .*log-format, .*devices, presets/,
 		))
 	test("an unknown phone key names itself and a phone's choices", () =>
-		expect(load({ phones: { 'my-phone': { fsp: '30' } } })).toThrow(
-			`unknown key "phones.my-phone.fsp": expected one of ${PHONE_OPTIONS.join(', ')}`,
+		expect(load({ devices: { 'my-phone': { fsp: '30' } } })).toThrow(
+			`unknown key "devices.my-phone.fsp": expected one of ${PHONE_OPTIONS.join(', ')}, command`,
 		))
 	test('a session-wide option under a phone is refused', () =>
-		expect(load({ phones: { 'my-phone': { port: '1' } } })).toThrow('unknown key "phones.my-phone.port"'))
+		expect(load({ devices: { 'my-phone': { port: '1' } } })).toThrow('unknown key "devices.my-phone.port"'))
 	test('a closed option names its choices', () =>
-		expect(load({ phones: { p: { relay: 'gpu' } } })).toThrow('"phones.p.relay": expected one of auto, on, off'))
+		expect(load({ devices: { p: { relay: 'gpu' } } })).toThrow('"devices.p.relay": expected one of auto, on, off'))
 	test("an open option names its grammar and the value it got, once: the flag's own", () => {
 		expect(load({ fps: 'fast' })).toThrow(
 			'"fps": expected a whole number, auto or max, or a range auto is held within (e.g. 30..60, 30.. or ..15) (got "fast")',
 		)
-		expect(load({ phones: { p: { size: '720p' } } })).toThrow(
-			'"phones.p.size": expected WxH (e.g. 1280x720), auto or max, or a range auto is held within',
+		expect(load({ devices: { p: { size: '720p' } } })).toThrow(
+			'"devices.p.size": expected WxH (e.g. 1280x720), auto or max, or a range auto is held within',
 		)
 		expect(load({ bitrate: '0..' })).toThrow('"bitrate": expected bits/s above 0 (e.g. 8M or 2500k), auto or max')
 	})
@@ -88,7 +88,7 @@ describe('loadConfig', () => {
 	test('a nested list of the wrong type is named by its key', () =>
 		expect(load({ presets: { x: [] } })).toThrow('"presets.x": expected an object of option -> value'))
 	test('a number asks for the string the flag takes', () =>
-		expect(load({ phones: { p: { fps: 30 } } })).toThrow('"phones.p.fps": expected a string'))
+		expect(load({ devices: { p: { fps: 30 } } })).toThrow('"devices.p.fps": expected a string'))
 	test('every refusal names the file and the repair', () => {
 		const path = join(dir, 'bad.json')
 		writeFileSync(path, '{"fsp": "30"}')
@@ -101,10 +101,10 @@ describe('loadConfig', () => {
 			new RegExp(`^can't read config ${dir}: .* — fix it in ${dir}, or move it aside`),
 		))
 	test('phones of the wrong type says what belongs there', () =>
-		expect(load({ phones: [] })).toThrow('"phones": expected an object of phone name -> options'))
+		expect(load({ devices: [] })).toThrow('"devices": expected an object of device name -> options'))
 	test('a phone entry of the wrong type names its options', () =>
-		expect(load({ phones: { p: 'x' } })).toThrow(
-			`"phones.p": expected an object of option -> value (${PHONE_OPTIONS.join(', ')})`,
+		expect(load({ devices: { p: 'x' } })).toThrow(
+			`"devices.p": expected an object of option -> value (${PHONE_OPTIONS.join(', ')}, command)`,
 		))
 	test('a top level of the wrong type is called the file', () =>
 		expect(load([])).toThrow('the file: expected an object of option -> value'))
@@ -134,7 +134,7 @@ describe('checkFlags', () => {
 })
 
 describe('resolveOptions', () => {
-	const config = { fps: '60', relay: 'on', phones: { 'desk-phone': { relay: 'off', fps: '30' } } }
+	const config = { fps: '60', relay: 'on', devices: { 'desk-phone': { relay: 'off', fps: '30' } } }
 	test('no file, no flags: the defaults', () => expect(resolveOptions({}, {})).toEqual(defaults))
 	test('flag > phone entry > top level > default', () => {
 		expect(resolveOptions(config, {}, 'desk-phone')).toMatchObject({ fps: '30', relay: 'off', size: 'auto' })
@@ -162,7 +162,7 @@ describe('presets', () => {
 			preset: 'multicam',
 			fps: '45',
 			bitrate: '8M',
-			phones: { a: { preset: 'streamer', fps: '24..' }, b: { preset: 'security' } },
+			devices: { a: { preset: 'streamer', fps: '24..' }, b: { preset: 'security' } },
 		}
 		// Top-level preset gives prefer sync, the top level's own fps and bitrate stay.
 		expect(resolveOptions(config, {})).toMatchObject({ prefer: 'sync', fps: '45', bitrate: '8M' })
@@ -183,7 +183,7 @@ describe('presets', () => {
 			prefer: 'durable',
 		}))
 	test('an unknown preset names the ones there are, at load and at flags', () => {
-		expect(load({ phones: { p: { preset: 'gamer' } } })).toThrow(
+		expect(load({ devices: { p: { preset: 'gamer' } } })).toThrow(
 			'unknown preset "gamer": expected one of streamer, security',
 		)
 		expect(() => resolveOptions({}, { preset: 'gamer' })).toThrow('unknown preset "gamer"')
@@ -193,15 +193,15 @@ describe('presets', () => {
 		expect(load({ presets: { x: { port: '1' } } })).toThrow('unknown key "presets.x.port"')
 	})
 	test('a floor above the value it floors refuses at load, naming the phone', () =>
-		expect(load({ phones: { a: { fps: '60..30' } } })).toThrow(
-			'phone a: bad --fps "60..30": its floor 60 is above its ceiling 30',
+		expect(load({ devices: { a: { fps: '60..30' } } })).toThrow(
+			'device a: bad --fps "60..30": its floor 60 is above its ceiling 30',
 		))
 	test('hwio config refuses a flag floor above the value it floors', () =>
-		expect(() => configReport({ path: 'p', config: {}, flags: { bitrate: '8M..2M' }, phones: ['a'] })).toThrow(
+		expect(() => configReport({ path: 'p', config: {}, flags: { bitrate: '8M..2M' }, devices: ['a'] })).toThrow(
 			'its floor 8M is above its ceiling 2M',
 		))
 	test("a flag's value replaces a preset's floor whole: the explicit ask wins", () =>
-		expect(resolveOptions({ phones: { a: { preset: 'streamer' } } }, { fps: '15' }, 'a')).toMatchObject({ fps: '15' }))
+		expect(resolveOptions({ devices: { a: { preset: 'streamer' } } }, { fps: '15' }, 'a')).toMatchObject({ fps: '15' }))
 	test('every built-in resolves to options the engine accepts', () => {
 		for (const name of R.keys(BUILT_IN_PRESETS))
 			expect(() => parseStreamOptions(resolveOptions({}, { preset: name }), AUTO)).not.toThrow()
@@ -217,10 +217,10 @@ describe('presets', () => {
 })
 
 describe('configReport', () => {
-	const config = { phones: { 'desk-phone': { relay: 'off', fps: '30' } } }
+	const config = { devices: { 'desk-phone': { relay: 'off', fps: '30' } } }
 	test('lists every phone the file names, else the ones asked for', () => {
-		expect(R.keys(configReport({ path: 'c.json', config, flags: {} }).phones)).toEqual(['desk-phone'])
-		expect(R.keys(configReport({ path: 'c.json', config, flags: {}, phones: ['my-phone'] }).phones)).toEqual([
+		expect(R.keys(configReport({ path: 'c.json', config, flags: {} }).devices)).toEqual(['desk-phone'])
+		expect(R.keys(configReport({ path: 'c.json', config, flags: {}, devices: ['my-phone'] }).devices)).toEqual([
 			'my-phone',
 		])
 	})
@@ -228,10 +228,10 @@ describe('configReport', () => {
 		expect(formatConfig(configReport({ path: '/c.json', config, flags: { bitrate: '8M' } }))).toBe(
 			[
 				'/c.json',
-				`every phone  ${R.entries({ ...defaults, bitrate: '8M' })
+				`every device  ${R.entries({ ...defaults, bitrate: '8M' })
 					.map(([key, value]) => `${key}=${value}`)
 					.join(' ')}`,
-				`desk-phone   ${R.entries({ ...R.pick(defaults, PHONE_OPTIONS), bitrate: '8M', fps: '30', relay: 'off' })
+				`desk-phone    ${R.entries({ ...R.pick(defaults, PHONE_OPTIONS), bitrate: '8M', fps: '30', relay: 'off' })
 					.map(([key, value]) => `${key}=${value}`)
 					.join(' ')}`,
 			].join('\n'),
@@ -248,7 +248,7 @@ describe('configSchema', () => {
 			expect(schema.properties?.[name]).toMatchObject({ description: option.help, default: option.default })
 	})
 	test('phones take only the server options, closed to anything else', () =>
-		expect(schema.properties?.phones).toMatchObject({
+		expect(schema.properties?.devices).toMatchObject({
 			additionalProperties: {
 				additionalProperties: false,
 				properties: R.fromKeys(PHONE_OPTIONS, () => ({ type: 'string' })),

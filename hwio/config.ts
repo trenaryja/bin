@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { join, sep } from 'node:path'
 import * as R from 'remeda'
 import { z } from 'zod'
+import { COMPUTER } from './computerName'
 import {
 	AUTO,
 	deviceOf,
@@ -15,13 +16,14 @@ import {
 	PRESET_OPTIONS,
 	UP_OPTIONS,
 	type Feed,
+	type IsPhone,
 	type PhoneOptions,
 	type UpOption,
 	type UpOptions,
 } from './core'
 import type { OptionShape } from './steer'
 
-/** The options a preset sets: a phone's own bar `preset`, so one preset never names another. */
+/** The options a preset sets: a device's own bar `preset`, so one preset never names another. */
 export type Preset = Partial<Pick<UpOptions, (typeof PRESET_OPTIONS)[number]>>
 
 /** Each built-in preset: only knobs, one line of data, its rationale beside it. A `presets` entry of the same name replaces it whole. */
@@ -68,68 +70,91 @@ export const checkFlags = (flags: Partial<UpOptions>): Partial<UpOptions> => {
 	throw new Error(checked.error.issues.map(describe).join('\n'))
 }
 
-/** Why `spec` can't be a failover feed, if it can't: a picture feed as the file spells it, `<phone>:<stream>`; a sound has no backup. */
-const feedFault = (spec: string) => {
-	try {
-		return isAudio(parseFeed(spec).stream) ? `"${spec}" is audio: failover covers pictures` : undefined
-	} catch (error) {
-		return messageOf(error)
+/** Each feed's backups in order, none its own: what its readers get while it isn't live. */
+const Failover = z.record(z.string(), z.array(z.string()).min(1, { error: 'at least one backup feed' })).meta({
+	description:
+		'opt-in: `<device>:<stream>` -> backups, first live one in order. While that feed is not live its readers get the first live backup, and the feed returns once live again. A backup nothing else wants streams only while needed. A backup cannot have a chain of its own: list its backups under the feed instead.',
+})
+
+/** What is wrong with a failover's feeds, each at its key: a picture feed as the file spells it, `<device>:<stream>`; a sound has no backup. */
+const failoverFaults = (chains: z.infer<typeof Failover>, isPhone: IsPhone) => {
+	const nameOf = (spec: string) => feedName(parseFeed(spec, isPhone))
+	const feedFault = (spec: string) => {
+		try {
+			return isAudio(parseFeed(spec, isPhone).stream) ? `"${spec}" is audio: failover covers pictures` : undefined
+		} catch (error) {
+			return messageOf(error)
+		}
 	}
+	const sound = Object.entries(chains).filter(([feed, backups]) => ![feed, ...backups].some(feedFault))
+	const chained = new Set(sound.map(([feed]) => nameOf(feed)))
+	return [
+		...Object.entries(chains).flatMap(([feed, backups]) => [
+			{ path: [feed], message: feedFault(feed) },
+			...backups.map((backup, index) => ({ path: [feed, index], message: feedFault(backup) })),
+		]),
+		...sound.flatMap(([feed, backups]) =>
+			backups.map((backup, index) =>
+				nameOf(backup) === nameOf(feed)
+					? { path: [feed], message: `"${feed}" is its own backup: name another feed` }
+					: {
+							path: [feed, index],
+							message: chained.has(nameOf(backup))
+								? `backup "${backup}" has its own failover chain, which is never followed: list its backups under "${feed}" instead, or drop its chain`
+								: undefined,
+						},
+			),
+		),
+	]
 }
 
-const nameOf = (spec: string) => feedName(parseFeed(spec))
-
-/** Each feed's backups in order, none its own: what its readers get while it isn't live. */
-const Failover = z
-	.record(z.string(), z.array(z.string()).min(1, { error: 'at least one backup feed' }))
-	.superRefine((chains, context) => {
-		for (const [feed, backups] of Object.entries(chains)) {
-			const faults = [feed, ...backups].map(feedFault)
-			for (const [index, message] of faults.entries())
-				if (message) context.addIssue({ code: 'custom', path: index === 0 ? [feed] : [feed, index - 1], message })
-			if (faults.every((fault) => !fault) && backups.some((backup) => nameOf(backup) === nameOf(feed)))
-				context.addIssue({ code: 'custom', path: [feed], message: `"${feed}" is its own backup: name another feed` })
-		}
-		const chained = new Set(
-			Object.keys(chains)
-				.filter((feed) => !feedFault(feed))
-				.map(nameOf),
-		)
-		for (const [feed, backups] of Object.entries(chains))
-			for (const [index, backup] of backups.entries())
-				if (!feedFault(backup) && !feedFault(feed) && nameOf(backup) !== nameOf(feed) && chained.has(nameOf(backup)))
-					context.addIssue({
-						code: 'custom',
-						path: [feed, index],
-						message: `backup "${backup}" has its own failover chain, which is never followed: list its backups under "${feed}" instead, or drop its chain`,
-					})
-	})
-	.meta({
-		description:
-			'opt-in: `<phone>:<stream>` -> backups, first live one in order. While that feed is not live its readers get the first live backup, and the feed returns once live again. A backup nothing else wants streams only while needed. A backup cannot have a chain of its own: list its backups under the feed instead.',
-	})
+/** The options a device can have of its own, and `command`, which makes it another computer. */
+const DEVICE_KEYS = [...PHONE_OPTIONS, 'command'] as const
 
 /**
- * `~/.config/hwio/config.json`: every `hwio up` option at the top level, and the ones the phone server takes per phone.
- * - `phones` keys are the phone as feeds name it (`desk-phone`, a serial, ip:port).
+ * `~/.config/hwio/config.json`: every `hwio up` option at the top level, and the ones each device can have of its own.
+ * - `devices` keys are the device as feeds name it (`desk-phone`, a serial, ip:port).
  * - `$schema` points an editor at `hwio config --schema`'s output.
  */
-export const ConfigFile = z.strictObject({
-	$schema: z.string().optional(),
-	...Options.shape,
-	failover: Failover.optional(),
-	phones: z
-		.record(z.string(), z.strictObject(R.mapValues(R.pick(UP_OPTIONS, PHONE_OPTIONS), optional)))
-		.optional()
-		.meta({ description: `per phone, by the name feeds give it: its own ${PHONE_OPTIONS.join(', ')}` }),
-	presets: z
-		.record(z.string(), z.strictObject(R.pick(Options.shape, PRESET_OPTIONS)))
-		.optional()
-		.meta({
-			description: `named bundles of ${PRESET_OPTIONS.join(', ')}; \`preset\` takes one by name, over the built-ins ${R.keys(BUILT_IN_PRESETS).join(', ')} (a name here replaces the built-in)`,
-		}),
-})
+export const ConfigFile = z
+	.strictObject({
+		$schema: z.string().optional(),
+		...Options.shape,
+		failover: Failover.optional(),
+		devices: z
+			.record(
+				z.string(),
+				z.strictObject({
+					...R.mapValues(R.pick(UP_OPTIONS, PHONE_OPTIONS), optional),
+					command: z.string().regex(/\S/, { error: 'a command, e.g. "ssh studio-mac hwio"' }).optional().meta({
+						description:
+							'what runs hwio on that computer, for its cameras, mics and screens here: its words, no shell between (`ssh studio-mac hwio`). Ignored on the computer of that name, so every computer can share one file',
+					}),
+				}),
+			)
+			.optional()
+			.meta({ description: `per device, by the name feeds give it: its own ${DEVICE_KEYS.join(', ')}` }),
+		presets: z
+			.record(z.string(), z.strictObject(R.pick(Options.shape, PRESET_OPTIONS)))
+			.optional()
+			.meta({
+				description: `named bundles of ${PRESET_OPTIONS.join(', ')}; \`preset\` takes one by name, over the built-ins ${R.keys(BUILT_IN_PRESETS).join(', ')} (a name here replaces the built-in)`,
+			}),
+	})
+	.superRefine((config, context) => {
+		for (const { path, message } of failoverFaults(config.failover ?? {}, isPhoneIn(config)))
+			if (message) context.addIssue({ code: 'custom', path: ['failover', ...path], message })
+	})
 export type ConfigFile = z.infer<typeof ConfigFile>
+
+/** The computers hwio knows by name: this one, and each device the file gives a `command`. */
+export const computersIn = ({ devices = {} }: Pick<ConfigFile, 'devices'>) =>
+	R.unique([COMPUTER, ...R.keys(devices).filter((name) => devices[name]?.command)])
+/** Every other device is a phone. */
+export const isPhoneIn = (config: Pick<ConfigFile, 'devices'>): IsPhone => {
+	const computers = new Set(computersIn(config))
+	return (device) => !computers.has(device)
+}
 
 /** Where the config file is: `$HWIO_CONFIG`, else (unset or empty) `~/.config/hwio/config.json`. */
 export const configPath = (env: Record<string, string | undefined> = process.env) =>
@@ -137,9 +162,9 @@ export const configPath = (env: Record<string, string | undefined> = process.env
 
 const keyPath = (path: readonly PropertyKey[]) => path.map(String).join('.')
 
-/** The keys an object at `path` takes: the top level's, or a phone entry's. */
+/** The keys an object at `path` takes: the top level's, or a device entry's. */
 const keysAt = (path: readonly PropertyKey[]) =>
-	path.length === 0 ? R.keys(ConfigFile.shape) : path[0] === 'presets' ? PRESET_OPTIONS : PHONE_OPTIONS
+	path.length === 0 ? R.keys(ConfigFile.shape) : path[0] === 'presets' ? PRESET_OPTIONS : DEVICE_KEYS
 
 /** What belongs where zod found the wrong type: a cause the user can act on, not zod's type name. */
 const expectedAt = (path: readonly PropertyKey[], expected: string) => {
@@ -147,12 +172,12 @@ const expectedAt = (path: readonly PropertyKey[], expected: string) => {
 	const at = `"${keyPath(path)}"`
 	if (path[0] === 'failover') {
 		if (path.length === 1) return `${at}: expected an object of feed -> its backup feeds`
-		if (path.length === 2) return `${at}: expected a list of backup feeds, each \`<phone>:<stream>\``
-		return `${at}: expected a string, a feed as \`<phone>:<stream>\``
+		if (path.length === 2) return `${at}: expected a list of backup feeds, each \`<device>:<stream>\``
+		return `${at}: expected a string, a feed as \`<device>:<stream>\``
 	}
 	if (path[0] === '$schema') return `${at}: expected a string, the URL or path of the schema`
 	if (expected === 'string') return `${at}: expected a string, as the flag takes it (e.g. "30", not 30)`
-	if (path.length === 1 && path[0] === 'phones') return `${at}: expected an object of phone name -> options`
+	if (path.length === 1 && path[0] === 'devices') return `${at}: expected an object of device name -> options`
 	if (path.length === 1 && path[0] === 'presets') return `${at}: expected an object of preset name -> options`
 	if (path.length === 2) return `${at}: expected an object of option -> value (${keysAt(path).join(', ')})`
 	return `${at}: expected ${/^[aeiou]/.test(expected) ? 'an' : 'a'} ${expected}`
@@ -192,15 +217,14 @@ export const loadConfig = (path: string): ConfigFile => {
 	const checked = ConfigFile.safeParse(json)
 	if (!checked.success)
 		throw new Error(`bad config ${path}:\n${checked.error.issues.map(describeIssue(json)).join('\n')}\n${repair}`)
-	const phones = [undefined, ...R.keys(checked.data.phones ?? {})]
-	for (const phone of phones)
+	for (const device of [undefined, ...R.keys(checked.data.devices ?? {})])
 		try {
-			parseStreamOptions(resolveOptions(checked.data, {}, phone), AUTO)
+			parseStreamOptions(resolveOptions(checked.data, {}, device), AUTO)
 		} catch (error) {
-			const where = phone === undefined ? 'the file' : `phone ${phone}`
+			const where = device === undefined ? 'the file' : `device ${device}`
 			throw new Error(`bad config ${path}: ${where}: ${messageOf(error)}\n${repair}`, { cause: error })
 		}
-	return { ...checked.data, ...(checked.data.phones && { phones: R.mapKeys(checked.data.phones, deviceOf) }) }
+	return { ...checked.data, ...(checked.data.devices && { devices: R.mapKeys(checked.data.devices, deviceOf) }) }
 }
 
 /** Every preset by name: the built-ins, each replaced whole by the file's of the same name. */
@@ -217,15 +241,15 @@ const presetValues = (config: ConfigFile, name: string | undefined): Preset => {
 	return found
 }
 
-/** The options a session runs with, or `phone` when named, each from the first of these that has it: the flags typed (`flags` holds only those), the preset they name, the phone's entry, the preset it names, the file's top level, the preset it names, `UP_OPTIONS`' default. */
-export const resolveOptions = (config: ConfigFile, flags: Partial<UpOptions>, phone?: string): UpOptions => {
-	const top = R.omit(config, ['$schema', 'failover', 'phones', 'presets'])
-	const own = phone === undefined ? undefined : config.phones?.[phone]
+/** The options a session runs with, or `device` when named, each from the first of these that has it: the flags typed (`flags` holds only those), the preset they name, the device's entry, the preset it names, the file's top level, the preset it names, `UP_OPTIONS`' default. */
+export const resolveOptions = (config: ConfigFile, flags: Partial<UpOptions>, device = ''): UpOptions => {
+	const top = R.omit(config, ['$schema', 'failover', 'devices', 'presets'])
+	const own = R.omit(config.devices?.[device] ?? {}, ['command'])
 	return {
 		...DEFAULTS,
 		...presetValues(config, top.preset),
 		...top,
-		...presetValues(config, own?.preset),
+		...presetValues(config, own.preset),
 		...own,
 		...presetValues(config, flags.preset),
 		...flags,
@@ -233,29 +257,31 @@ export const resolveOptions = (config: ConfigFile, flags: Partial<UpOptions>, ph
 }
 
 /** The file's `failover` as feeds: each feed's name -> its backups in order. */
-export const failoverChains = (config: ConfigFile): Map<string, Feed[]> =>
-	new Map(
-		Object.entries(config.failover ?? {}).map(([feed, backups]) => [feedName(parseFeed(feed)), backups.map(parseFeed)]),
+export const failoverChains = (config: ConfigFile): Map<string, Feed[]> => {
+	const parse = (spec: string) => parseFeed(spec, isPhoneIn(config))
+	return new Map(
+		Object.entries(config.failover ?? {}).map(([feed, backups]) => [feedName(parse(feed)), backups.map(parse)]),
 	)
+}
 
-/** What `hwio config` prints: the file, the session-wide options, and each phone's server options (`phones`, else every phone the file names). */
+/** What `hwio config` prints: the file, the session-wide options, and each device's own (`devices`, else every one the file names). */
 export const configReport = ({
 	path,
 	config,
 	flags,
-	phones = R.keys(config.phones ?? {}),
+	devices = R.keys(config.devices ?? {}),
 }: {
 	path: string
 	config: ConfigFile
 	flags: Partial<UpOptions>
-	phones?: readonly string[]
+	devices?: readonly string[]
 }) => {
-	const resolved = (phone?: string) => {
-		const options = resolveOptions(config, flags, phone)
+	const resolved = (device?: string) => {
+		const options = resolveOptions(config, flags, device)
 		try {
 			parseStreamOptions(options, AUTO)
 		} catch (error) {
-			throw new Error(`${phone === undefined ? 'every phone' : `phone ${phone}`}: ${messageOf(error)}`, {
+			throw new Error(`${device === undefined ? 'every device' : `device ${device}`}: ${messageOf(error)}`, {
 				cause: error,
 			})
 		}
@@ -264,8 +290,11 @@ export const configReport = ({
 	return {
 		path,
 		options: resolved(),
-		phones: Object.fromEntries(
-			phones.map((phone): [string, PhoneOptions] => [phone, R.pick(resolved(phone), PHONE_OPTIONS)]),
+		devices: Object.fromEntries(
+			devices.map((device): [string, PhoneOptions & { command?: string }] => [
+				device,
+				{ ...R.pick(resolved(device), PHONE_OPTIONS), ...R.pick(config.devices?.[device] ?? {}, ['command']) },
+			]),
 		),
 	}
 }
@@ -282,13 +311,13 @@ const tildePath = (path: string, home: string) => {
 	return path.startsWith(prefix) ? join('~', path.slice(prefix.length)) : path
 }
 
-/** `hwio config`'s text: the file (under `home` as `~/…`), then one line of options for every phone and one per phone named. */
-export const formatConfig = ({ path, options: all, phones }: ConfigReport, home = homedir()) => {
-	const width = Math.max('every phone'.length, ...R.keys(phones).map((phone) => phone.length))
+/** `hwio config`'s text: the file (under `home` as `~/…`), then one line of options for every device and one per device named. */
+export const formatConfig = ({ path, options: all, devices }: ConfigReport, home = homedir()) => {
+	const width = Math.max('every device'.length, ...R.keys(devices).map((device) => device.length))
 	return [
 		tildePath(path, home),
-		`${'every phone'.padEnd(width)}  ${pairs(all)}`,
-		...R.entries(phones).map(([phone, values]) => `${phone.padEnd(width)}  ${pairs(values)}`),
+		`${'every device'.padEnd(width)}  ${pairs(all)}`,
+		...R.entries(devices).map(([device, values]) => `${device.padEnd(width)}  ${pairs(values)}`),
 	].join('\n')
 }
 

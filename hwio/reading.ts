@@ -1,6 +1,6 @@
 import * as R from 'remeda'
 import { alignment, holdClock, holdOf, isAligned, isHeld, latencyBook, oncePerFrame } from './clock'
-import { type Feed, feedName, feedSpec, groupOf, isAudio, soundOf } from './core'
+import { type Feed, feedName, feedSpec, groupOf, isAudio, type IsPhone, soundOf } from './core'
 import type { DeviceGroup } from './driver'
 import { type FeedHub, feedHub, type FeedSource, rawStream } from './hub'
 import { lateness } from './late'
@@ -103,6 +103,7 @@ export type ViewFrame = { data: Uint8Array; key: boolean; ptsUs: number; holdMs:
 /** The verbs that read a session's feeds: each reader keeps its feed streaming, on or not, until `lingerMs` after it leaves. */
 export const readVerbs = ({
 	feeds,
+	isPhone,
 	hold,
 	follow,
 	chains,
@@ -111,6 +112,7 @@ export const readVerbs = ({
 	reconcile,
 }: {
 	feeds: Map<string, FeedStatus>
+	isPhone: IsPhone
 	hold: ReturnType<typeof feedReading>['hold']
 	/** A feed's tap, moved to its backup while it is down (`failover`). */
 	follow: FeedHub['tap']
@@ -143,7 +145,7 @@ export const readVerbs = ({
 			const down = feeds.get(name)
 			if (down?.state === 'failed' && !chains.has(name))
 				throw new Error(`${feedSpec(feed)} failed: ${down.error} — \`hwio on\` it to retry`)
-			const heard = wantSound ? soundOf(feed) : undefined
+			const heard = wantSound ? soundOf(feed, isPhone) : undefined
 			const sound = heard && { phone: feed.phone, stream: heard }
 			const read = sound ? [feed, sound] : [feed]
 			await count(read, 1)

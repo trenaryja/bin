@@ -10,7 +10,16 @@ import { CLOCK_EVERY_MS, type ClockOffset, clockPings } from './clock'
 import { type Refusal, refusedSetting } from './controls'
 import { fallbackStreams, PhoneCameras, SERVER, staleJars, type Stream } from './core'
 import { displayOf } from './display'
-import { type Chosen, type DeviceGroup, type GroupArgs, type GroupState, RETRY_MS, STOP_GRACE_MS } from './driver'
+import {
+	type Chosen,
+	type DeviceGroup,
+	type Driver,
+	type GroupArgs,
+	type GroupState,
+	RETRY_MS,
+	STOP_GRACE_MS,
+} from './driver'
+import { lines } from './lines'
 import type { Log } from './log'
 import { MEMORY_COMMAND, parseMemory } from './memory'
 import { parseHealth } from './status'
@@ -115,7 +124,7 @@ const serverCommand = (serial: string, id: string, args: string[]) => [
 ]
 
 /** The phone's cameras and which can stream at once, from the phone's own camera service. */
-export const listCameras = async (serial: string) => {
+const listCameras = async (serial: string) => {
 	const id = runId()
 	await pushServer(serial, id, [])
 	try {
@@ -125,17 +134,6 @@ export const listCameras = async (serial: string) => {
 	} finally {
 		await removeServer(serial, id)
 	}
-}
-
-async function* lines(stream: ReadableStream<Uint8Array>) {
-	const decoder = new TextDecoder()
-	let rest = ''
-	for await (const chunk of stream) {
-		const parts = (rest + decoder.decode(chunk, { stream: true })).split('\n')
-		rest = parts.pop() ?? ''
-		for (const line of parts) yield line.trim()
-	}
-	if (rest.trim()) yield rest.trim()
 }
 
 /** A server run that ended: its last error line, exit code (`SERVER.exit` names the ones that change what comes next), and the streams a refusal named it was beside (`SERVER.refusedBeside`). */
@@ -240,7 +238,7 @@ const launch = async (
 }
 
 /** `serial`'s battery and heat (undefined on an Android without a thermal status, pre-10), and its memory against its camera HAL's (`parseMemory`), in one adb shell; undefined when the phone doesn't answer. */
-export const phoneHealth = async (serial: string) => {
+const phoneHealth = async (serial: string) => {
 	const result =
 		await adb$`adb -s ${serial} shell ${`dumpsys battery; dumpsys thermalservice | grep "Thermal Status"; ${MEMORY_COMMAND}`}`
 			.nothrow()
@@ -286,7 +284,7 @@ const afterRefusal = (
 }
 
 /** One phone's server process for one group (its cameras, its mic, its screen or the sound it plays), re-targetable while it runs: `set` restarts it with other streams, or stops it on none. Its id stays fixed for the runner's life, so its readers stay put; each attempt resolves the phone anew, so a phone back on a new ip:port is found again. */
-export const phoneGroup = ({
+const phoneGroup = ({
 	phone,
 	resolve,
 	options,
@@ -295,7 +293,7 @@ export const phoneGroup = ({
 	onRefused,
 	onOverloaded,
 	owned,
-}: GroupArgs): DeviceGroup => {
+}: GroupArgs & { resolve: string }): DeviceGroup => {
 	const scid = runId()
 	const ports = new Map<Stream, number>()
 	const live = new Set<Stream>()
@@ -417,3 +415,10 @@ export const phoneGroup = ({
 		},
 	}
 }
+
+/** `phone` over adb, wherever `resolve` finds it. */
+export const phoneDriver = (phone: string, resolve: string): Driver => ({
+	group: (args) => phoneGroup({ ...args, resolve }),
+	health: phoneHealth,
+	hardware: async () => ({ cameras: await listCameras(await resolvePhone(phone, resolve)) }),
+})

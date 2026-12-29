@@ -48,17 +48,23 @@ const PIXEL_7_PRO: PhoneCameras = {
 }
 const PIXEL_4_XL: PhoneCameras = { ...PIXEL_7_PRO, concurrent: [] }
 
+const isPhone = (device: string) => device !== 'studio-mac'
+const feedOf = (spec: string) => parseFeed(spec, isPhone)
+
 describe('parseFeed', () => {
-	test('stream defaults to back', () => expect(parseFeed('my-phone')).toEqual({ phone: 'my-phone', stream: 'back' }))
+	test("stream defaults to a phone's back, a computer's camera", () => {
+		expect(feedOf('my-phone')).toEqual({ phone: 'my-phone', stream: 'back' })
+		expect(feedOf('studio-mac')).toEqual({ phone: 'studio-mac', stream: 'camera' })
+	})
 	test('a lens is a stream', () =>
-		expect(parseFeed('spare-phone:front-ultrawide')).toEqual({ phone: 'spare-phone', stream: 'front-ultrawide' }))
+		expect(feedOf('spare-phone:front-ultrawide')).toEqual({ phone: 'spare-phone', stream: 'front-ultrawide' }))
 	test('ip:port phone keeps its port', () =>
-		expect(parseFeed('192.0.2.16:34281:front')).toEqual({ phone: '192.0.2.16:34281', stream: 'front' }))
-	test('the mic is a feed', () => expect(parseFeed('my-phone:mic')).toEqual({ phone: 'my-phone', stream: 'mic' }))
+		expect(feedOf('192.0.2.16:34281:front')).toEqual({ phone: '192.0.2.16:34281', stream: 'front' }))
+	test('the mic is a feed', () => expect(feedOf('my-phone:mic')).toEqual({ phone: 'my-phone', stream: 'mic' }))
 	test('a malformed stream is refused (a well-formed unknown lens is the phone’s to refuse)', () =>
-		expect(() => parseFeed('my-phone:Tele!')).toThrow('bad feed'))
+		expect(() => feedOf('my-phone:Tele!')).toThrow('bad feed'))
 	test('a feed named twice counts once', () =>
-		expect(uniqueFeeds(['a', 'a:back', 'a:mic'].map(parseFeed))).toEqual([
+		expect(uniqueFeeds(['a', 'a:back', 'a:mic'].map(feedOf))).toEqual([
 			{ phone: 'a', stream: 'back' },
 			{ phone: 'a', stream: 'mic' },
 		]))
@@ -176,7 +182,7 @@ describe('SERVER.parseArgs', () => {
 
 describe('screen streams', () => {
 	test('the screen and what it plays are feeds like a lens', () =>
-		expect(['my-phone:screen', 'my-phone:screen-audio'].map(parseFeed)).toEqual([
+		expect(['my-phone:screen', 'my-phone:screen-audio'].map(feedOf)).toEqual([
 			{ phone: 'my-phone', stream: 'screen' },
 			{ phone: 'my-phone', stream: 'screen-audio' },
 		]))
@@ -193,16 +199,16 @@ describe('screen streams', () => {
 		expect(SERVER.pid('screen-audio')).toBe(SERVER.pid('mic'))
 	})
 	test('a pipe of the screen carries what it plays; a camera, the mic', () => {
-		expect(soundOf(parseFeed('my-phone:screen'))).toBe('screen-audio')
-		expect(soundOf(parseFeed('my-phone:tele'))).toBe('mic')
+		expect(soundOf(feedOf('my-phone:screen'), isPhone)).toBe('screen-audio')
+		expect(soundOf(feedOf('my-phone:tele'), isPhone)).toBe('mic')
 	})
 	test('a sound has no sound of its own', () => {
-		expect(soundOf(parseFeed('my-phone:screen-audio'))).toBeUndefined()
-		expect(soundOf(parseFeed('my-phone:mic'))).toBeUndefined()
+		expect(soundOf(feedOf('my-phone:screen-audio'), isPhone)).toBeUndefined()
+		expect(soundOf(feedOf('my-phone:mic'), isPhone)).toBeUndefined()
 	})
 	test('the table names each stream once: completion, the refusal and the audio names follow it', () => {
 		expect(STREAM_NAMES).toEqual(['back', 'front', 'mic', 'screen', 'screen-audio'])
-		expect(() => parseFeed('my-phone:Bad')).toThrow(`being ${STREAM_NAMES.join(', ')} or another`)
+		expect(() => feedOf('my-phone:Bad')).toThrow(`being ${STREAM_NAMES.join(', ')} or another`)
 		expect(STREAM_NAMES.filter(isAudio)).toEqual(['mic', 'screen-audio'])
 		expect(BASIC_STREAMS).toEqual(['back', 'front', 'mic'])
 	})
@@ -299,14 +305,14 @@ test('formatStatus', () =>
 		[
 			'Pixel_7_Pro (s1): back 1×, ultrawide 0.54×, wide 1×, tele 4.83×, front 1× — back + front at once',
 			'Pixel_4_XL (s2): back 1×, ultrawide 0.54×, wide 1×, tele 4.83×, front 1× — back or front, not both',
-			's3 (s3): offline',
+			's3: offline',
 		].join('\n'),
 	))
 
 describe('complete', () => {
-	const phones = ['my-phone', 'spare-phone']
+	const devices = { phones: ['my-phone', 'spare-phone'], computers: ['studio-mac'] }
 	test('first word offers the commands', () =>
-		expect(complete([''], phones)).toEqual([
+		expect(complete([''], devices)).toEqual([
 			'up',
 			'on',
 			'off',
@@ -323,29 +329,30 @@ describe('complete', () => {
 			'completions',
 		]))
 	test('config offers its switches and every up option', () => {
-		const offered = complete(['config', '--'], phones)
+		const offered = complete(['config', '--'], devices)
 		for (const flag of ['--schema', '--json', '--relay', '--port']) expect(offered).toContain(flag)
 	})
 	test('set offers feeds, then settings', () => {
-		expect(complete(['set', 'spare'], phones)).toContain('spare-phone:front')
-		expect(complete(['set', 'spare-phone', ''], phones)).toContain('focus=')
+		expect(complete(['set', 'spare'], devices)).toContain('spare-phone:front')
+		expect(complete(['set', 'spare-phone', ''], devices)).toContain('focus=')
 	})
 	test('up offers each phone and facing', () =>
-		expect(complete(['up', 'spare'], phones)).toContain('spare-phone:front'))
+		expect(complete(['up', 'spare'], devices)).toContain('spare-phone:front'))
 	test('a camera already given is not offered again', () =>
-		expect(complete(['up', 'my-phone:back', ''], phones)).not.toContain('my-phone:back'))
-	test('a dash offers the command flags', () => expect(complete(['status', '-'], phones)).toEqual(['--json', '--help']))
-	test('a value flag takes the next word', () => expect(complete(['up', '--fps', ''], phones)).toEqual([]))
-	test('on offers mics too', () => expect(complete(['on', 'my'], phones)).toContain('my-phone:mic'))
+		expect(complete(['up', 'my-phone:back', ''], devices)).not.toContain('my-phone:back'))
+	test('a dash offers the command flags', () =>
+		expect(complete(['status', '-'], devices)).toEqual(['--resolve', '--json', '--help']))
+	test('a value flag takes the next word', () => expect(complete(['up', '--fps', ''], devices)).toEqual([]))
+	test('on offers mics too', () => expect(complete(['on', 'my'], devices)).toContain('my-phone:mic'))
 	test('on offers screens and what they play', () => {
-		expect(complete(['on', 'my'], phones)).toContain('my-phone:screen')
-		expect(complete(['on', 'my'], phones)).toContain('my-phone:screen-audio')
+		expect(complete(['on', 'my'], devices)).toContain('my-phone:screen')
+		expect(complete(['on', 'my'], devices)).toContain('my-phone:screen-audio')
 	})
 	test('orient offers phones, then orientations', () => {
-		expect(complete(['orient', ''], phones)).toEqual(phones)
-		expect(complete(['orient', 'my-phone', ''], phones)).toContain('landscape')
+		expect(complete(['orient', ''], devices)).toEqual(devices.phones)
+		expect(complete(['orient', 'my-phone', ''], devices)).toContain('landscape')
 	})
-	test('completions offers the shells', () => expect(complete(['completions', ''], phones)).toEqual(['zsh']))
+	test('completions offers the shells', () => expect(complete(['completions', ''], devices)).toEqual(['zsh']))
 })
 
 describe('fallbackStreams', () => {

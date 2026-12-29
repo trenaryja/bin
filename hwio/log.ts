@@ -19,3 +19,9 @@ export const formatLog = (format: LogFormat, msg: string, fields: LogFields = {}
 	const mark = level === 'warning' ? '⚠ ' : level === 'error' ? 'error: ' : ''
 	return `${about ? `[${about}] ` : ''}${mark}${msg}`
 }
+
+/** A `text` line back to its message and level, without what it's about. */
+export const parseLogLine = (line: string): { msg: string; level: LogLevel } => {
+	const [, mark, msg = line] = /^(?:\[[^\]]+\] )?(⚠ |error: )?(.*)$/.exec(line) ?? []
+	return { msg, level: mark === '⚠ ' ? 'warning' : mark ? 'error' : 'info' }
+}

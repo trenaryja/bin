@@ -4,10 +4,17 @@ const NS_PER_MS = 1_000_000
 const US_PER_MS = 1000
 const MS_PER_S = 1000
 
-/** The server's clock line (`HwioServer.clock`): stdin `clock <id>` -> stdout `clock <id> <boot ns> <monotonic ns>`, the phone's boot clock (`SystemClock.elapsedRealtimeNanos`) its streams' PTS are stamped on and its monotonic one (`System.nanoTime`), which a camera that misclaims its clock stamps on. */
+const nsOf = (ms: number) => Math.round(ms * NS_PER_MS)
+
+/** The server's clock line (`HwioServer.clock`): stdin `clock <id>` -> stdout `clock <id> <boot ns> <monotonic ns>`, the phone's boot clock (`SystemClock.elapsedRealtimeNanos`) its streams' PTS are stamped on and its monotonic one (`System.nanoTime`), which a camera that misclaims its clock stamps on. `hwio cat --clock` answers the same for a computer, on stderr. */
 export const CLOCK = {
 	ask: (id: number) => `clock ${id}`,
-	/** A stdout line -> the ping it answers and the phone's clock in ms; anything else -> undefined. */
+	/** The reply to a line that asks, from a computer's clocks at `nowMs`; anything else -> undefined. */
+	answer: (line: string, { offsetMs, monotonicOffsetMs }: ClockOffset, nowMs: number) => {
+		const [, id] = /^clock (\d+)$/.exec(line) ?? []
+		return id && `clock ${id} ${nsOf(nowMs - offsetMs)} ${nsOf(nowMs - monotonicOffsetMs)}`
+	},
+	/** A reply -> the ping it answers and the phone's clock in ms; anything else -> undefined. */
 	reply: (line: string) => {
 		const [, id, boot, monotonic] = /^clock (\d+) (\d+) (\d+)$/.exec(line) ?? []
 		return id && boot && monotonic

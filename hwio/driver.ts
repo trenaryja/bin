@@ -1,6 +1,6 @@
 import type { ClockOffset } from './clock'
 import type { Refusal } from './controls'
-import type { SERVER, Stream, StreamOptions } from './core'
+import type { Hardware, SERVER, Stream, StreamOptions } from './core'
 import type { Log } from './log'
 import type { PhoneMemory } from './memory'
 import type { PhoneHealth } from './status'
@@ -19,7 +19,6 @@ export type GroupState =
 
 export type GroupArgs = {
 	phone: string
-	resolve: string
 	/** Read at each start, so a change (`hwio orient`) applies at the next `set`. */
 	options: (streams: readonly Stream[]) => StreamOptions
 	log: Log
@@ -51,6 +50,8 @@ export type Driver = {
 	group: (args: GroupArgs) => DeviceGroup
 	/** The battery, heat and memory of the device a live group named `serial`; undefined when it has none to tell or doesn't answer. */
 	health: (serial: string) => Promise<{ health?: PhoneHealth; memory?: PhoneMemory } | undefined>
+	/** What the device has to stream, for `hwio status`. */
+	hardware: () => Promise<Hardware>
 }
 
 /** How long a run gets to let go of its hardware before it is killed. */

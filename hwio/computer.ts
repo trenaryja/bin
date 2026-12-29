@@ -1,15 +1,12 @@
-import { messageOf } from '@trenaryja/config'
-import { once } from 'node:events'
-import { createServer, type Socket } from 'node:net'
 import * as R from 'remeda'
-import { COMPUTER } from './computerName'
+import type { ClockOffset } from './clock'
 import { isAudio, MIC, SCREEN, SERVER, type Stream, type StreamOptions } from './core'
-import { type Chosen, type DeviceGroup, type GroupArgs, RETRY_MS, STOP_GRACE_MS } from './driver'
+import type { Chosen, Driver, GroupArgs } from './driver'
 import type { Encoder } from './encoders'
 import { ffmpegArgs, PACKED } from './ffmpeg'
 import { linux } from './linux'
 import { mac } from './mac'
-import { joinOffset, tsPackets } from './mpegts'
+import { processGroup, streamFrom, type StreamRun } from './processGroup'
 import { toolPath } from './tools'
 import { windows } from './windows'
 
@@ -31,7 +28,7 @@ export type Platform = {
 		mode: (Omit<Mode, 'minFps' | 'maxFps'> & { fps: number }) | undefined,
 	) => { args: string[]; isRgb?: boolean; stages?: string[] }
 	encoder: (codec: StreamOptions['codec'], bitrate: number) => Promise<Encoder>
-	clock: DeviceGroup['clock']
+	clock: () => ClockOffset
 	/** Whether the system lets this app use `source`; `why` says what the person must do. */
 	access: (source: Source) => { allowed: true; why?: string } | { allowed: false; why: string }
 }
@@ -62,9 +59,6 @@ export const nameSources = (sources: readonly Source[]) => {
 		return { ...source, name: count === 1 ? base : `${base}-${count}` }
 	})
 }
-
-/** This computer's cameras, mics and screens, for `hwio status`. */
-export const listSources = async () => nameSources(await platform().sources())
 
 type Bound = Pick<StreamOptions, 'width' | 'height' | 'fps'>
 const area = ({ width, height }: Pick<Mode, 'width' | 'height'>) => width * height
@@ -184,153 +178,33 @@ const planStream = async (system: Platform, stream: Stream, options: StreamOptio
 	}
 }
 
-/** Gives one stream's packets out on a local port. What came since the last join point waits for the first reader, so it starts there instead of at the next keyframe. */
-const serveChunks = async () => {
-	const readers = new Set<Socket>()
-	let waiting: Uint8Array[] = []
-	const server = createServer((socket) => {
-		for (const chunk of waiting.splice(0)) socket.write(chunk)
-		readers.add(socket)
-		socket.on('error', () => socket.destroy())
-		socket.on('close', () => readers.delete(socket))
-	})
-	await once(server.listen(0, '127.0.0.1'), 'listening')
-	const address = server.address()
-	if (!address || typeof address === 'string') throw new Error('no local port to serve a stream on')
-	return {
-		port: address.port,
-		write: tsPackets((packets) => {
-			for (const socket of readers) socket.write(packets)
-			if (readers.size > 0) return
-			const at = joinOffset(packets)
-			if (at >= 0) waiting = [packets.subarray(at)]
-			else if (waiting.length > 0) waiting.push(packets)
-		}),
-		close: () => {
-			for (const socket of readers) socket.destroy()
-			server.close()
-		},
-	}
-}
-
-/** Runs `command` until it exits or `signal` aborts, its output on a local port `onLive` hears of with its first bytes; throws what ffmpeg said went wrong. */
-const runCommand = async (command: string[], signal: AbortSignal, onLive: (port: number) => void) => {
-	const served = await serveChunks()
-	const child = Bun.spawn(command, { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
-	const stop = () => {
-		child.kill()
-		const timer = setTimeout(() => child.kill('SIGKILL'), STOP_GRACE_MS)
-		void child.exited.finally(() => clearTimeout(timer))
-	}
-	const silent = new AbortController()
-	const silence = setTimeout(() => silent.abort(), SILENT_MS)
-	const ending = AbortSignal.any([signal, silent.signal])
-	ending.addEventListener('abort', stop, { once: true })
-	if (ending.aborted) stop()
-	const errors = new Response(child.stderr).text()
-	try {
-		let live = false
-		for await (const chunk of child.stdout) {
-			silence.refresh()
-			if (!live) onLive(served.port)
-			live = true
-			served.write(chunk)
-		}
-		if (silent.signal.aborted)
-			throw new Error(`sent nothing for ${SILENT_MS / 1000} s: another program may be holding it`)
-		const said = /\[(?:error|fatal)\] (.+)/.exec(await errors)?.[1]
-		throw new Error(said ?? `ffmpeg exited ${await child.exited}`)
-	} finally {
-		clearTimeout(silence)
-		ending.removeEventListener('abort', stop)
-		served.close()
-		await child.exited
-	}
-}
-
-/** This computer's own hardware as a device: one ffmpeg per stream, so turning one on or off never touches another. */
-export const computerGroup = ({
-	options,
-	log,
-	onState,
-	onRefused,
-}: Pick<GroupArgs, 'options' | 'log' | 'onState' | 'onRefused'>): DeviceGroup => {
-	const ports = new Map<Stream, number>()
-	const running = new Map<Stream, { asked: object; controller: AbortController; done: Promise<void> }>()
-	let system: Platform | undefined
-
-	const keepStreaming = async (stream: Stream, asked: StreamOptions, signal: AbortSignal) => {
-		const aborted = new Promise<void>((resolve) => {
-			signal.addEventListener('abort', () => resolve(), { once: true })
+/** One of this computer's streams, from an ffmpeg of its own. */
+const runStream =
+	(system: () => Platform): StreamRun =>
+	async ({ stream, options, log, signal, onLive }) => {
+		const { command, chosen } = await planStream(system(), stream, options, log)
+		const child = Bun.spawn(command, { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
+		const errors = new Response(child.stderr).text()
+		await streamFrom(child, {
+			signal,
+			silentMs: SILENT_MS,
+			stop: () => child.kill(),
+			onLive: (port) => onLive(port, chosen),
+			why: async () => /\[(?:error|fatal)\] (.+)/.exec(await errors)?.[1] ?? `ffmpeg exited ${await child.exited}`,
 		})
-		const said = new Set<string>()
-		const logOnce: GroupArgs['log'] = (line, fields) => {
-			if (!said.has(line)) log(line, { stream, ...fields })
-			said.add(line)
-		}
-		let delay = RETRY_MS.first
-		const stopped = () => signal.aborted
-		const live = (port: number, chosen: Chosen | undefined) => {
-			ports.set(stream, port)
-			delay = RETRY_MS.first
-			said.clear()
-			onState([stream], { state: 'live', serial: COMPUTER, chosen: new Map(chosen && [[stream, chosen]]) })
-		}
-		onState([stream], { state: 'starting' })
-		while (!signal.aborted) {
-			try {
-				system ??= platform()
-				const { command, chosen } = await planStream(system, stream, asked, logOnce)
-				await runCommand(command, signal, (port) => live(port, chosen))
-			} catch (error) {
-				if (stopped()) break
-				logOnce(messageOf(error), { level: 'error' })
-				onState([stream], { state: 'retrying', error: messageOf(error), retryInMs: delay })
-			} finally {
-				ports.delete(stream)
-			}
-			await Promise.race([Bun.sleep(delay), aborted])
-			delay = Math.min(delay * 2, RETRY_MS.max)
-		}
-		onState([stream], { state: 'stopped' })
 	}
 
-	const set: DeviceGroup['set'] = async (streams) => {
-		const within = options(streams)
-		const asked = R.pick(within, ['width', 'height', 'fps', 'bitrate', 'codec'])
-		const ending = [...running].filter(
-			([stream, run]) => !streams.includes(stream) || !R.isDeepEqual<object>(run.asked, asked),
-		)
-		for (const [stream, { controller }] of ending) {
-			controller.abort()
-			running.delete(stream)
-		}
-		const ended = Promise.all(ending.map(([, { done }]) => done))
-		const starting = streams.filter((stream) => !running.has(stream))
-		for (const stream of starting) {
-			const controller = new AbortController()
-			const done = ended.then(() => keepStreaming(stream, within, controller.signal))
-			running.set(stream, { asked, controller, done })
-		}
-		await ended
-	}
-
-	return {
-		id: COMPUTER,
-		control: (line) => {
-			const [verb, stream, ...rest] = line.split(' ')
-			if (verb !== 'set' || !stream) return false
-			const settings = rest.slice(2)
-			log(`${settings.join(' ')}: this computer's cameras take no settings from hwio yet`, { stream, level: 'warning' })
-			for (const setting of settings) {
-				const [key = '', wire = ''] = setting.split('=', 2)
-				onRefused([stream], { key, wire })
-			}
-			return false
-		},
-		clock: () => (ports.size > 0 ? system?.clock() : undefined),
-		port: (stream) => ports.get(stream),
-		set,
-		close: () => set([]),
-	}
+/** This computer: its own hardware, through ffmpeg. */
+export const computerDriver: Driver = {
+	group: (args) => {
+		const system = R.once(platform)
+		return processGroup(args, { run: runStream(system), clock: () => system().clock() })
+	},
+	health: () => Promise.resolve(undefined),
+	hardware: async () => ({
+		streams: nameSources(await platform().sources()).map(R.pick(['name', 'label', 'id'])),
+	}),
 }
+
+/** Reads the clock this computer's streams are stamped on. */
+export const computerClock = () => platform().clock

@@ -4,7 +4,7 @@ import * as R from 'remeda'
 import { z } from 'zod'
 import { sessionRunning } from './control'
 import { type Feed, feedSpec, isAudio, parseFeed, parseOrient } from './core'
-import type { Offer } from './devices'
+import type { Devices } from './devices'
 import { BACKLOG_MS, recentBytes } from './hub'
 import type { Log } from './log'
 import type { Session } from './session'
@@ -76,17 +76,20 @@ const show = (session: Session, viewer: ServerWebSocket<Viewer>) => {
 	)
 }
 
-type Served = { session: Session; devices: () => Promise<Offer[]>; log: Log }
+type Served = { session: Session; devices: Pick<Devices, 'offers' | 'isPhone'>; log: Log }
 type Route = {
 	/** What it is for; none for one only hwio's own pages ask. */
 	help?: string
 	answer: (request: Request, query: URLSearchParams) => Response | Promise<Response>
 }
 
-const feedIn = (query: URLSearchParams) => parseFeed(query.get('feed') ?? '')
+const feedReader =
+	({ isPhone }: Served['devices']) =>
+	(query: URLSearchParams) =>
+		parseFeed(query.get('feed') ?? '', isPhone)
 
 /** Every address a session answers at, bar the pages' `/ws`. */
-const routesOf = ({ session, devices, log }: Served): Record<string, Route> => ({
+const routesOf = ({ session, devices, log }: Served, feedIn: ReturnType<typeof feedReader>): Record<string, Route> => ({
 	'GET /': {
 		help: 'a page of every feed, live; ?feed=<feed>: that feed alone, for a browser or an OBS Browser Source',
 		answer: (_, query) => html(query.has('feed') ? feedPage({ sound: isAudio(feedIn(query).stream) }) : WALL_PAGE),
@@ -104,7 +107,8 @@ const routesOf = ({ session, devices, log }: Served): Record<string, Route> => (
 		help: '{ feeds: [<feed>, …], to: true | false | "toggle" }: turns them on or off, then their status',
 		answer: async (request) => {
 			const { feeds, to } = Change.parse(await request.json())
-			return Response.json(await session.set(feeds.map(parseFeed), to))
+			const parsed = feeds.map((spec) => parseFeed(spec, devices.isPhone))
+			return Response.json(await session.set(parsed, to))
 		},
 	},
 	'POST /orient': {
@@ -118,7 +122,7 @@ const routesOf = ({ session, devices, log }: Served): Record<string, Route> => (
 		help: '{ feed, settings: ["zoom=2x", …], ms }: sets a camera (`hwio set`), numbers eased over `ms`, then the status',
 		answer: async (request) => {
 			const { feed, settings, ms } = Adjust.parse(await request.json())
-			return Response.json(session.adjust(parseFeed(feed), settings, ms))
+			return Response.json(session.adjust(parseFeed(feed, devices.isPhone), settings, ms))
 		},
 	},
 	'GET /events': {
@@ -127,7 +131,7 @@ const routesOf = ({ session, devices, log }: Served): Record<string, Route> => (
 	},
 	'GET /devices': {
 		help: 'each device and the streams it offers',
-		answer: async () => Response.json(await devices()),
+		answer: async () => Response.json(await devices.offers()),
 	},
 	'GET /wall': {
 		answer: () =>
@@ -155,7 +159,8 @@ const routeHelp = (routes: Record<string, Route>) =>
 
 /** Answers `routesOf` a session on 127.0.0.1's `port` until `stop`: any program of this computer may ask, no other computer and no web page. Refuses a port already held, naming what holds it. */
 export const serveSession = async ({ port, ...served }: Served & { port: number }) => {
-	const routes = routesOf(served)
+	const feedIn = feedReader(served.devices)
+	const routes = routesOf(served, feedIn)
 	const answer = async (request: Request, server: Bun.Server<Viewer>) => {
 		const { pathname, searchParams } = new URL(request.url)
 		if (pathname === '/ws') {

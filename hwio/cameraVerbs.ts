@@ -1,6 +1,5 @@
-import { COMPUTER } from './computerName'
 import { type controlMemory, parseSettings } from './controls'
-import { type Feed, feedName, feedSpec, groupOf, type Orient, type Stream } from './core'
+import { type Feed, feedName, feedSpec, groupOf, type IsPhone, type Orient, type Stream } from './core'
 import type { DeviceGroup } from './driver'
 import { settled } from './reconcile'
 import { groupKey } from './recover'
@@ -13,6 +12,7 @@ export const cameraVerbs = ({
 	listeners,
 	orients,
 	settings,
+	isPhone,
 	enqueue,
 	changed,
 	reconcile,
@@ -23,6 +23,7 @@ export const cameraVerbs = ({
 	listeners: Set<() => void>
 	orients: Map<string, Orient>
 	settings: ReturnType<typeof controlMemory>
+	isPhone: IsPhone
 	enqueue: (what: string, run: () => Promise<void>) => Promise<void>
 	changed: () => void
 	reconcile: () => Promise<void>
@@ -30,7 +31,7 @@ export const cameraVerbs = ({
 }) => ({
 	/** Points `phone`'s cameras another way (`ORIENTS`); restarts them if streaming (~1.5 s), the mic untouched. */
 	orient: async (phone: string, orient: Orient) => {
-		if (phone === COMPUTER) throw new Error("hwio orient turns a phone's cameras: this computer's come as they are")
+		if (!isPhone(phone)) throw new Error("hwio orient turns a phone's cameras: a computer's come as they are")
 		const cameras = groups.get(groupKey(phone, 'camera'))
 		await enqueue('turning a phone', async () => {
 			orients.set(phone, orient)

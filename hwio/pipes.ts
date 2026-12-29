@@ -1,11 +1,19 @@
+import { createInterface } from 'node:readline'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import { CLOCK } from './clock'
+import { computerClock } from './computer'
+import { COMPUTER } from './computerName'
 import { controlSession, sessionEventsFrom, sessionRunning, streamFromSession } from './control'
-import { AUTO, type Feed, feedSpec, groupOf, isAudio, parseStreamOptions, type UpOptions } from './core'
+import { AUTO, type Feed, feedSpec, groupOf, isAudio, LOCAL, parseStreamOptions, type UpOptions } from './core'
+import type { Devices } from './devices'
 import type { Log } from './log'
 import { startSession } from './session'
-import { formatEvent } from './status'
+import { formatEvent, type SessionStatus } from './status'
 import { toolPath } from './tools'
+
+const statusIn = ({ feeds }: SessionStatus, feed: Feed) =>
+	feeds.find((status) => feedSpec(status.feed) === feedSpec(feed))
 
 /** Aborts on Ctrl+C, a kill, or the terminal closing: each pipe verb still cleans up after it. */
 export const stopSignal = () => {
@@ -14,21 +22,39 @@ export const stopSignal = () => {
 	return controller.signal
 }
 
-/** `feed` as MPEG-TS, with its sound when `sound` (`soundOf`): through the `hwio up` running on `options.port` when there is one, sharing its stream, else from a session of this process's own on `options` (the feed's phone's). `close` ends the read, and the session when it's this process's. */
+/** What a pipe verb reads its feed with: the feed's device's options, every device, and where to log. */
+export type PipeSetup = { options: UpOptions; devices: Devices; log: Log }
+
+/** Says of a feed being opened what another hwio reading it needs: the size it streams at (`SERVER.chosen`), or why it doesn't. */
+const tellReader = async (
+	feed: Feed,
+	status: () => SessionStatus | Promise<SessionStatus>,
+	{ log, signal }: { log: Log; signal: AbortSignal },
+) => {
+	while (!signal.aborted) {
+		const { state, error, chosen } = statusIn(await status(), feed) ?? {}
+		if (error) return void log(error, { level: 'error' })
+		if (state === 'live') return chosen && void log(`${feed.stream} ${chosen.width}x${chosen.height} ${chosen.fps}fps`)
+		await Bun.sleep(100)
+	}
+}
+
+/** `feed` as MPEG-TS, with its sound when `sound` (`soundOf`): through the `hwio up` running on `options.port` when there is one, sharing its stream, else from a session of this process's own. `close` ends the read, and the session when it's this process's. */
 const openFeed = async (
 	feed: Feed,
-	options: UpOptions,
-	log: Log,
-	{ sound = false, signal }: { sound?: boolean; signal: AbortSignal },
+	{ options, devices, log }: PipeSetup,
+	{ sound = false, tell = false, signal }: { sound?: boolean; tell?: boolean; signal: AbortSignal },
 ) => {
 	const port = Number(options.port)
 	if (await sessionRunning(port)) {
+		if (tell) void tellReader(feed, () => controlSession(port), { log, signal }).catch(() => {})
 		const body = await streamFromSession(port, feed, sound, signal)
 		return { body, close: () => body.cancel().catch(() => {}) }
 	}
 	const stream = parseStreamOptions(options, AUTO)
-	const session = startSession({ resolve: options.resolve, options: () => stream, log })
+	const session = startSession({ devices, options: () => stream, log })
 	const body = await session.stream(feed, { sound })
+	if (tell) void tellReader(feed, session.status, { log, signal })
 	return {
 		body,
 		close: async () => {
@@ -42,27 +68,42 @@ const openFeed = async (
 const SETTLE_S = 0.5
 
 /** Whether `feed` already streams in a `hwio up` running on `port`. */
-const isLive = async (feed: Feed, port: number) => {
-	const { feeds } = await controlSession(port).catch(() => ({ feeds: [] }))
-	return feeds.some((status) => status.state === 'live' && feedSpec(status.feed) === feedSpec(feed))
-}
+const isLive = (feed: Feed, port: number) =>
+	controlSession(port)
+		.then((status) => statusIn(status, feed)?.state === 'live')
+		.catch(() => false)
 
 /** Whether `error` is the reader of stdout going away (`| head`, a closed player): the pipe's normal end, not a failure. */
 const isClosedPipe = (error: unknown) =>
 	error instanceof Error && 'code' in error && ['EPIPE', 'ERR_STREAM_PREMATURE_CLOSE'].includes(String(error.code))
 
-/** `hwio cat`: `feed` as MPEG-TS on stdout, a picture with its sound (`soundOf`) unless `mute`; survives phone restarts. Refuses a terminal: binary video there garbles it. */
-export const catFeed = async (feed: Feed, { mute, ...options }: UpOptions & { mute: boolean }, log: Log) => {
+/** Answers each clock question on stdin (`CLOCK`) on stderr, until stdin ends or `signal` aborts. */
+const answerClock = async (signal: AbortSignal) => {
+	const clock = computerClock()
+	for await (const line of createInterface({ input: process.stdin, signal })) {
+		const reply = CLOCK.answer(line, clock(), performance.now())
+		if (reply) console.error(reply)
+	}
+}
+
+/** `hwio cat`: `feed` as MPEG-TS on stdout, a picture with its sound (`soundOf`) unless `mute`; survives phone restarts. With `clock`, a hwio on another computer reads it: told the feed's size and this computer's clock, gone once stdin ends. Refuses a terminal: binary video there garbles it. */
+export const catFeed = async (feed: Feed, { mute, clock }: { mute: boolean; clock: boolean }, setup: PipeSetup) => {
 	if (process.stdout.isTTY)
 		throw new Error(
 			`hwio cat writes video to stdout: pipe it to a player or file — \`hwio cat ${feedSpec(feed)} | ffplay -\`, \`| iina --stdin\`, \`> clip.ts\``,
 		)
-	const signal = stopSignal()
+	if (clock && feed.phone !== COMPUTER)
+		throw new Error(`--clock is this computer's, for its own feeds: ${LOCAL}:<stream>, not ${feedSpec(feed)}`)
+	const over = new AbortController()
+	const signal = AbortSignal.any([stopSignal(), over.signal])
+	if (clock) void answerClock(over.signal).finally(() => over.abort())
 	try {
-		const { body, close } = await openFeed(feed, options, log, { sound: !mute, signal })
+		const { body, close } = await openFeed(feed, setup, { sound: !mute, tell: clock, signal })
 		await pipeline(Readable.fromWeb(body), process.stdout, { signal }).finally(close)
 	} catch (error) {
 		if (!signal.aborted && !isClosedPipe(error)) throw error
+	} finally {
+		over.abort()
 	}
 }
 
@@ -115,8 +156,8 @@ const decodeFrame = async (
 
 export const snapFeed = async (
 	feed: Feed,
-	{ format, timeout, ...options }: UpOptions & { format: string; timeout: string },
-	log: Log,
+	{ format, timeout }: { format: string; timeout: string },
+	setup: PipeSetup,
 ) => {
 	if (isAudio(feed.stream)) throw new Error(`snap takes a picture feed (a camera, lens or screen), not ${feed.stream}`)
 	if (format !== 'jpg' && format !== 'png') throw new Error(`bad --format "${format}": jpg or png`)
@@ -125,9 +166,9 @@ export const snapFeed = async (
 	const stopped = stopSignal()
 	const late = AbortSignal.timeout(timeoutS * 1000)
 	const signal = AbortSignal.any([stopped, late])
-	const settle = groupOf(feed.stream) === 'camera' && !(await isLive(feed, Number(options.port))) ? SETTLE_S : 0
+	const settle = groupOf(feed.stream) === 'camera' && !(await isLive(feed, Number(setup.options.port))) ? SETTLE_S : 0
 	try {
-		const { body, close } = await openFeed(feed, options, log, { signal })
+		const { body, close } = await openFeed(feed, setup, { signal })
 		process.stdout.write(await decodeFrame(body, { format, settle, signal }).finally(close))
 	} catch (error) {
 		if (stopped.aborted) return
