@@ -4,7 +4,7 @@ type Control = {
 	help: string
 	/** What people type -> the phone's canonical form; throws naming the forms it takes. */
 	parse: (value: string) => string
-	/** The value that undoes it: setting it forgets the setting rather than replaying it after restarts. Without one, `default` only forgets: the camera keeps what it has until it restarts. */
+	/** The value that undoes it, for one named after what the camera then does; without one, `default` is sent as it is. */
 	reset?: string
 	/** Whether `--over` eases it (a number), rather than switching at once. */
 	eases?: boolean
@@ -196,16 +196,8 @@ export const parseSettings = (words: readonly string[]): Setting[] =>
 	})
 
 /** The phone's control line setting `settings` on the camera `stream` comes from, numbers eased over `ms` along `ease`'s progress samples (linear by default). */
-export const setLine = (stream: string, settings: readonly Setting[], ms: number, ease: readonly number[] = [0, 1]) => {
-	// A named control without a reset has nothing to send for `default`: the phone has no way back but a restart.
-	const sent = settings.filter(
-		({ key, wire: value }) =>
-			value !== 'default' || isRawKey(key) || !isControl(key) || controlOf(key).reset !== undefined,
-	)
-	return sent.length === 0
-		? ''
-		: `set ${stream} ${Math.round(ms)} ${ease.join(',')} ${sent.map(({ key, wire: value }) => `${key}=${value}`).join(' ')}`
-}
+export const setLine = (stream: string, settings: readonly Setting[], ms: number, ease: readonly number[] = [0, 1]) =>
+	`set ${stream} ${Math.round(ms)} ${ease.join(',')} ${settings.map(({ key, wire: value }) => `${key}=${value}`).join(' ')}`
 
 const at = (phone: string, stream: string, key: string) => JSON.stringify([phone, stream, key])
 

@@ -955,7 +955,7 @@ public final class HwioServer {
                 CaptureRequest.Builder request = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                 for (Surface surface : surfaces) request.addTarget(surface);
                 request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange);
-                controls = new Controls(id, characteristics, fps(), rawZoom());
+                controls = new Controls(id, characteristics, fps(), rawZoom(), request.build());
                 controls.apply(request);
                 Device.this.session = session;
                 Device.this.request = request;

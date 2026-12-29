@@ -95,10 +95,8 @@ describe('raw request keys', () => {
 })
 
 describe('default and clamps', () => {
-	test('every named control takes =default: its reset, or nothing sent when it has none', () => {
+	test('every named control takes =default: its reset, or `default` when it has none', () => {
 		expect(wire('ev=default', 'torch=default', 'zoom=default')).toEqual(['ev=0', 'torch=off', 'zoom=default'])
-		expect(setLine('wide', parseSettings(['zoom=default']), 0)).toBe('')
-		expect(setLine('wide', parseSettings(['zoom=default', 'ev=default']), 0)).toBe('set wide 0 0,1 ev=0')
 	})
 	test('default forgets the remembered value', () => {
 		const memory = controlMemory()

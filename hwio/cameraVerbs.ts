@@ -53,7 +53,7 @@ export const cameraVerbs = ({
 			throw new Error(`${feedSpec(feed)} has no camera settings: \`hwio set\` takes a camera or lens feed`)
 		if (!feeds.has(feedName(feed))) throw new Error(`${feedSpec(feed)} isn't in this session — \`hwio on\` it first`)
 		const line = settings.ask(feed.phone, feed.stream, parseSettings(words), ms)
-		if (line) groups.get(groupKey(feed.phone, 'camera'))?.runner.control(line)
+		if (words.length > 0) groups.get(groupKey(feed.phone, 'camera'))?.runner.control(line)
 		changed()
 		return status()
 	},

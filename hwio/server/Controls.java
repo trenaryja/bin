@@ -68,16 +68,15 @@ final class Controls {
   /** How much of the picture's short side a metering point covers unless the line says: about a face at a desk at 1× (in this session's demo frames a face spans a fifth to a third of the picture's height). */
   private static final double POINT_SIZE = 0.2;
 
-  /** A processing stage the camera runs on every frame, set by its modes' names: Camera2 numbers each stage's modes alike, off or none 0, fast 1, high quality 2. */
-  private static final class Stage {
-    final String setting, what;
+  /** A setting that is one request key, set by its modes' names in the order Camera2 numbers them. */
+  private static final class Mode {
+    final String setting;
     final String[] names;
     final CaptureRequest.Key<Integer> key;
     final CameraCharacteristics.Key<int[]> offered;
 
-    Stage(String setting, String what, String[] names, CaptureRequest.Key<Integer> key, CameraCharacteristics.Key<int[]> offered) {
+    Mode(String setting, String[] names, CaptureRequest.Key<Integer> key, CameraCharacteristics.Key<int[]> offered) {
       this.setting = setting;
-      this.what = what;
       this.names = names;
       this.key = key;
       this.offered = offered;
@@ -85,15 +84,16 @@ final class Controls {
   }
 
   private static final String[] QUALITY = {"off", "fast", "hq"};
-  private static final Stage[] STAGES = {
-    new Stage("noise", "noise reduction", QUALITY, CaptureRequest.NOISE_REDUCTION_MODE, CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES),
-    new Stage("edge", "sharpening", QUALITY, CaptureRequest.EDGE_MODE, CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES),
-    new Stage("hotpixel", "hot-pixel correction", QUALITY, CaptureRequest.HOT_PIXEL_MODE, CameraCharacteristics.HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES),
-    new Stage("shading", "lens shading correction", QUALITY, CaptureRequest.SHADING_MODE, CameraCharacteristics.SHADING_AVAILABLE_MODES),
-    new Stage("aberration", "aberration correction", QUALITY, CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE, CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES),
-    new Stage("distortion", "distortion correction", QUALITY, CaptureRequest.DISTORTION_CORRECTION_MODE, CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES),
-    new Stage("tonemap", "tone mapping", new String[] {"curve", "fast", "hq"}, CaptureRequest.TONEMAP_MODE, CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES),
-    new Stage("facedetect", "face detection", new String[] {"off", "simple", "full"}, CaptureRequest.STATISTICS_FACE_DETECT_MODE, CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES),
+  private static final Mode[] MODES = {
+    new Mode("ois", new String[] {"off", "on"}, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION),
+    new Mode("noise", QUALITY, CaptureRequest.NOISE_REDUCTION_MODE, CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES),
+    new Mode("edge", QUALITY, CaptureRequest.EDGE_MODE, CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES),
+    new Mode("hotpixel", QUALITY, CaptureRequest.HOT_PIXEL_MODE, CameraCharacteristics.HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES),
+    new Mode("shading", QUALITY, CaptureRequest.SHADING_MODE, CameraCharacteristics.SHADING_AVAILABLE_MODES),
+    new Mode("aberration", QUALITY, CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE, CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES),
+    new Mode("distortion", QUALITY, CaptureRequest.DISTORTION_CORRECTION_MODE, CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES),
+    new Mode("tonemap", new String[] {"curve", "fast", "hq"}, CaptureRequest.TONEMAP_MODE, CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES),
+    new Mode("facedetect", new String[] {"off", "simple", "full"}, CaptureRequest.STATISTICS_FACE_DETECT_MODE, CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES),
   };
 
   private final String id;
@@ -111,10 +111,12 @@ final class Controls {
   /** The torch's brightness level, 1 to the camera's maximum; null leaves it at the camera's default. */
   private Integer torchLevel;
   private int awbMode = CaptureRequest.CONTROL_AWB_MODE_AUTO;
-  private Integer flicker, ois;
-  /** Each stage set, and each request key set by name: the camera's own choice for the rest. */
-  private final Map<CaptureRequest.Key<Integer>, Integer> stages = new LinkedHashMap<>();
-  private final Map<CaptureRequest.Key<?>, Object> raw = new LinkedHashMap<>();
+  private Integer flicker;
+  /** What the camera was opened with: what {@code default} gives back. */
+  private final CaptureRequest original;
+  private final double originalZoom;
+  /** Each request key set by its mode or its own name; null once given back. */
+  private final Map<CaptureRequest.Key<?>, Object> keys = new LinkedHashMap<>();
   /** The camera's own latest exposure and focus, where a manual setting or a lock starts from. */
   private Integer seenIso;
   private Long seenExposure;
@@ -122,12 +124,13 @@ final class Controls {
   /** A manual exposure waits for the camera's own exposure to fill the half not given; set once it can apply. */
   private boolean manualWaiting;
 
-  Controls(String id, CameraCharacteristics characteristics, int fps, Float rawZoom) {
+  Controls(String id, CameraCharacteristics characteristics, int fps, Float rawZoom, CaptureRequest original) {
     this.id = id;
     this.c = characteristics;
     this.fps = fps;
-    Range<Float> range = c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
-    zoom = range == null ? null : new Ease(rawZoom != null ? rawZoom : 1, true);
+    this.original = original;
+    originalZoom = rawZoom != null ? rawZoom : 1;
+    zoom = c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) == null ? null : new Ease(originalZoom, true);
   }
 
   double zoomNow() {
@@ -140,7 +143,7 @@ final class Controls {
       case "zoom": {
         if (zoom == null) throw refused("has no zoom");
         Range<Float> range = c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
-        zoom.toward(clamp("zoom", Double.parseDouble(value), range.getLower(), range.getUpper(), "x"), ms, ease);
+        zoom.toward(value.equals("default") ? originalZoom : clamp("zoom", Double.parseDouble(value), range.getLower(), range.getUpper(), "x"), ms, ease);
         break;
       }
       case "ev": {
@@ -257,16 +260,12 @@ final class Controls {
         lowLight = value.equals("on");
         break;
       }
-      case "ois":
-        ois = offered(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION,
-          value.equals("on") ? CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON : CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF, value.equals("on") ? "optical stabilization" : "way to turn optical stabilization off");
-        break;
       default:
-        for (Stage stage : STAGES)
-          if (stage.setting.equals(key)) {
-            int mode = Arrays.asList(stage.names).indexOf(value);
-            if (mode < 0) throw new IllegalArgumentException(key + " takes " + String.join(", ", stage.names));
-            stages.put(stage.key, offered(stage.offered, mode, value + " " + stage.what));
+        for (Mode mode : MODES)
+          if (mode.setting.equals(key)) {
+            int number = Arrays.asList(mode.names).indexOf(value);
+            if (number < 0 && !value.equals("default")) throw new IllegalArgumentException(key + " takes " + String.join(", ", mode.names));
+            keys.put(mode.key, number < 0 ? null : offered(mode.offered, number, key + "=" + value));
             return;
           }
         if (!key.contains(".")) throw new IllegalArgumentException("no setting " + key);
@@ -371,8 +370,7 @@ final class Controls {
       if (key.getName().equals(name)) found = key;
     }
     if (found == null) throw refused("takes no request key " + name + "; it takes " + String.join(", ", names));
-    if (value.equals("default")) raw.remove(found);
-    else raw.put(found, typed(found, value));
+    keys.put(found, value.equals("default") ? null : typed(found, value));
   }
 
   private <T extends Number> T finite(CaptureRequest.Key<?> key, T number) {
@@ -484,6 +482,8 @@ final class Controls {
 
   /** Puts every setting on {@code r}. */
   void apply(CaptureRequest.Builder r) {
+    // First, since a key given back may be one of the settings below.
+    for (CaptureRequest.Key<?> key : keys.keySet()) setAny(r, key, original.get(key));
     if (zoom != null) r.set(CaptureRequest.CONTROL_ZOOM_RATIO, (float) zoom.now);
     r.set(CaptureRequest.CONTROL_AE_LOCK, aeLock);
     if (ev != null) {
@@ -529,9 +529,7 @@ final class Controls {
     if (flicker != null) r.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, flicker);
     // Electronic stabilization holds frames back to smooth motion; a webcam sits still and wants them now, unless asked.
     r.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, stabilization);
-    if (ois != null) r.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, ois);
-    for (Map.Entry<CaptureRequest.Key<Integer>, Integer> stage : stages.entrySet()) r.set(stage.getKey(), stage.getValue());
-    for (Map.Entry<CaptureRequest.Key<?>, Object> key : raw.entrySet()) setAny(r, key.getKey(), key.getValue());
+    for (Map.Entry<CaptureRequest.Key<?>, Object> key : keys.entrySet()) if (key.getValue() != null) setAny(r, key.getKey(), key.getValue());
   }
 
   /** {@code value} was typed from {@code key}'s own type. */
