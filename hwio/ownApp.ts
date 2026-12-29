@@ -5,6 +5,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	renameSync,
 	rmSync,
@@ -20,6 +21,31 @@ const APP_ID = 'io.github.trenaryja.hwio'
 const EXE = 'Contents/MacOS/hwio'
 /** `POSIX_SPAWN_SETEXEC`: become the program, same process, rather than start it. */
 const SETEXEC = 0x40
+/** `RENAME_SWAP`: two paths trade places in one step. */
+const SWAP = 2
+
+const cstring = (text: string) => Buffer.from(`${text}\0`)
+
+const isRunning = (app: string) => Bun.spawnSync(['/usr/sbin/lsof', '-t', join(app, EXE)]).stdout.length > 0
+
+/**
+ * Puts `building` where `app` is.
+ * - In one step, never leaving a moment without an app: hwios starting together each run it.
+ * - The app it replaces stays beside it until nothing runs it: macOS takes the camera from a running program whose app is gone.
+ */
+const putInPlace = (building: string, app: string) => {
+	const { symbols } = dlopen('/usr/lib/libSystem.B.dylib', {
+		renamex_np: { args: [FFIType.ptr, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
+	})
+	const [from, to] = [cstring(building), cstring(app)]
+	const swapped = symbols.renamex_np(ptr(from), ptr(to), SWAP) === 0
+	if (!swapped) return void renameSync(building, app)
+	const shelf = dirname(app)
+	renameSync(building, join(shelf, `hwio-${crypto.randomUUID()}.app`))
+	for (const name of readdirSync(shelf))
+		if (/^hwio-.+\.app$/.test(name) && !isRunning(join(shelf, name)))
+			rmSync(join(shelf, name), { recursive: true, force: true })
+}
 
 const xml = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;')
 
@@ -64,18 +90,17 @@ const buildApp = (app: string) => {
 		const requirement = `-r=designated => identifier "${APP_ID}"`
 		const signed = Bun.spawnSync(['codesign', '--force', '--sign', '-', requirement, building])
 		if (!signed.success) throw new Error(signed.stderr.toString().trim())
-		rmSync(app, { recursive: true, force: true })
-		renameSync(building, app)
-	} catch (error) {
-		rmSync(building, { recursive: true, force: true })
 		// Another hwio starting at once may have built it first.
+		if (!isBuilt()) putInPlace(building, app)
+	} catch (error) {
 		if (!isBuilt()) throw error
+	} finally {
+		rmSync(building, { recursive: true, force: true })
 	}
 }
 
 /** A C `char *[]`, NULL last; `strings` must outlive its use. */
 const pointers = (strings: readonly Buffer[]) => BigUint64Array.from([...strings.map((text) => BigInt(ptr(text))), 0n])
-const cstring = (text: string) => Buffer.from(`${text}\0`)
 
 /**
  * Goes on as macOS's app "hwio", in this same process: call it before anything else, as the command starts over.
