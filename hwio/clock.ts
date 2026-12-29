@@ -233,10 +233,6 @@ export const alignment = ({
 /** One frame at `fps`, ms: the spread `--sync aligned` aims within. */
 export const frameMs = (fps: number) => MS_PER_S / fps
 
-/** Why `--sync aligned` leaves a Media Source (`--decode obs`) alone: it dials the phone itself, so no frame of it passes the hub that times them, and reading it twice would double its adb Wi-Fi traffic (9–28 Mbit/s carries all feeds). */
-export const SYNC_NOT_APPLIED =
-	"sync: --decode obs plays each feed from the phone at OBS's own buffering, not aligned: its latency is not measured; --decode browser aligns, or --sync fastest silences this"
-
 /** How long a frame of `name` waits under `shared`: its age from `book.age`, so the hold and `ls` read one clock decision; 0 (shown at once) while its clock is undecided. */
 export const holdOf = (
 	book: Pick<ReturnType<typeof latencyBook>, 'age'>,

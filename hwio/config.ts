@@ -5,9 +5,9 @@ import { join, sep } from 'node:path'
 import * as R from 'remeda'
 import { z } from 'zod'
 import {
+	AUTO,
 	deviceOf,
 	feedName,
-	HEADLESS_CANVAS,
 	isAudio,
 	parseFeed,
 	parseStreamOptions,
@@ -26,7 +26,7 @@ export type Preset = Partial<Pick<UpOptions, (typeof PRESET_OPTIONS)[number]>>
 
 /** Each built-in preset: only knobs, one line of data, its rationale beside it. A `presets` entry of the same name replaces it whole. */
 export const BUILT_IN_PRESETS: Record<string, Preset> = {
-	// A viewer sees smoothness first: a 30 fps floor under OBS's rate, and the highest rate that holds when it must lower.
+	// A viewer sees smoothness first: a 30 fps floor, and the highest rate that holds when it must lower.
 	streamer: { prefer: 'quality', fps: '30..' },
 	// Always on, rarely watched: at most 15 fps and 2 Mbit/s keep heat, battery and Wi-Fi low.
 	security: { prefer: 'durable', fps: '..15', bitrate: '..2M' },
@@ -68,10 +68,10 @@ export const checkFlags = (flags: Partial<UpOptions>): Partial<UpOptions> => {
 	throw new Error(checked.error.issues.map(describe).join('\n'))
 }
 
-/** Why `spec` can't be a failover feed, if it can't: a picture feed as the file spells it, `<phone>:<stream>`; audio has no tile to cover. */
+/** Why `spec` can't be a failover feed, if it can't: a picture feed as the file spells it, `<phone>:<stream>`; a sound has no backup. */
 const feedFault = (spec: string) => {
 	try {
-		return isAudio(parseFeed(spec).stream) ? `"${spec}" is audio: failover covers a picture's tile` : undefined
+		return isAudio(parseFeed(spec).stream) ? `"${spec}" is audio: failover covers pictures` : undefined
 	} catch (error) {
 		return messageOf(error)
 	}
@@ -79,34 +79,34 @@ const feedFault = (spec: string) => {
 
 const nameOf = (spec: string) => feedName(parseFeed(spec))
 
-/** Each tile's backups in order, no tile its own backup: what `hwio up` shows while the tile's feed isn't live. */
+/** Each feed's backups in order, none its own: what its readers get while it isn't live. */
 const Failover = z
 	.record(z.string(), z.array(z.string()).min(1, { error: 'at least one backup feed' }))
 	.superRefine((chains, context) => {
-		for (const [tile, backups] of Object.entries(chains)) {
-			const faults = [tile, ...backups].map(feedFault)
+		for (const [feed, backups] of Object.entries(chains)) {
+			const faults = [feed, ...backups].map(feedFault)
 			for (const [index, message] of faults.entries())
-				if (message) context.addIssue({ code: 'custom', path: index === 0 ? [tile] : [tile, index - 1], message })
-			if (faults.every((fault) => !fault) && backups.some((backup) => nameOf(backup) === nameOf(tile)))
-				context.addIssue({ code: 'custom', path: [tile], message: `"${tile}" is its own backup: name another feed` })
+				if (message) context.addIssue({ code: 'custom', path: index === 0 ? [feed] : [feed, index - 1], message })
+			if (faults.every((fault) => !fault) && backups.some((backup) => nameOf(backup) === nameOf(feed)))
+				context.addIssue({ code: 'custom', path: [feed], message: `"${feed}" is its own backup: name another feed` })
 		}
-		const tiles = new Set(
+		const chained = new Set(
 			Object.keys(chains)
-				.filter((tile) => !feedFault(tile))
+				.filter((feed) => !feedFault(feed))
 				.map(nameOf),
 		)
-		for (const [tile, backups] of Object.entries(chains))
+		for (const [feed, backups] of Object.entries(chains))
 			for (const [index, backup] of backups.entries())
-				if (!feedFault(backup) && !feedFault(tile) && nameOf(backup) !== nameOf(tile) && tiles.has(nameOf(backup)))
+				if (!feedFault(backup) && !feedFault(feed) && nameOf(backup) !== nameOf(feed) && chained.has(nameOf(backup)))
 					context.addIssue({
 						code: 'custom',
-						path: [tile, index],
-						message: `backup "${backup}" has its own failover chain, which is never followed: list its backups under "${tile}" instead, or drop its chain`,
+						path: [feed, index],
+						message: `backup "${backup}" has its own failover chain, which is never followed: list its backups under "${feed}" instead, or drop its chain`,
 					})
 	})
 	.meta({
 		description:
-			'opt-in: `<phone>:<stream>` -> backups, first live one in order. While that feed is not live its tile shows the first live backup, labeled `failover: <backup>`, and the feed returns once live again. A backup off the wall starts only while needed. A backup cannot have a chain of its own: list its backups under the tile instead.',
+			'opt-in: `<phone>:<stream>` -> backups, first live one in order. While that feed is not live its readers get the first live backup, and the feed returns once live again. A backup nothing else wants streams only while needed. A backup cannot have a chain of its own: list its backups under the feed instead.',
 	})
 
 /**
@@ -146,7 +146,7 @@ const expectedAt = (path: readonly PropertyKey[], expected: string) => {
 	if (path.length === 0) return 'the file: expected an object of option -> value'
 	const at = `"${keyPath(path)}"`
 	if (path[0] === 'failover') {
-		if (path.length === 1) return `${at}: expected an object of tile feed -> its backup feeds`
+		if (path.length === 1) return `${at}: expected an object of feed -> its backup feeds`
 		if (path.length === 2) return `${at}: expected a list of backup feeds, each \`<phone>:<stream>\``
 		return `${at}: expected a string, a feed as \`<phone>:<stream>\``
 	}
@@ -195,7 +195,7 @@ export const loadConfig = (path: string): ConfigFile => {
 	const phones = [undefined, ...R.keys(checked.data.phones ?? {})]
 	for (const phone of phones)
 		try {
-			parseStreamOptions(resolveOptions(checked.data, {}, phone), HEADLESS_CANVAS)
+			parseStreamOptions(resolveOptions(checked.data, {}, phone), AUTO)
 		} catch (error) {
 			const where = phone === undefined ? 'the file' : `phone ${phone}`
 			throw new Error(`bad config ${path}: ${where}: ${messageOf(error)}\n${repair}`, { cause: error })
@@ -232,10 +232,10 @@ export const resolveOptions = (config: ConfigFile, flags: Partial<UpOptions>, ph
 	}
 }
 
-/** The file's `failover` as feeds: each tile's feed name -> its backups in order. */
+/** The file's `failover` as feeds: each feed's name -> its backups in order. */
 export const failoverChains = (config: ConfigFile): Map<string, Feed[]> =>
 	new Map(
-		Object.entries(config.failover ?? {}).map(([tile, backups]) => [feedName(parseFeed(tile)), backups.map(parseFeed)]),
+		Object.entries(config.failover ?? {}).map(([feed, backups]) => [feedName(parseFeed(feed)), backups.map(parseFeed)]),
 	)
 
 /** What `hwio config` prints: the file, the session-wide options, and each phone's server options (`phones`, else every phone the file names). */
@@ -253,7 +253,7 @@ export const configReport = ({
 	const resolved = (phone?: string) => {
 		const options = resolveOptions(config, flags, phone)
 		try {
-			parseStreamOptions(options, HEADLESS_CANVAS)
+			parseStreamOptions(options, AUTO)
 		} catch (error) {
 			throw new Error(`${phone === undefined ? 'every phone' : `phone ${phone}`}: ${messageOf(error)}`, {
 				cause: error,

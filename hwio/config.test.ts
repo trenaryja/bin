@@ -15,7 +15,7 @@ import {
 	resolveOptions,
 	type ConfigFile,
 } from './config'
-import { HEADLESS_CANVAS, parseStreamOptions, PHONE_OPTIONS, PRESET_OPTIONS, SERVER, UP_OPTIONS } from './core'
+import { AUTO, parseStreamOptions, PHONE_OPTIONS, PRESET_OPTIONS, SERVER, UP_OPTIONS } from './core'
 
 const dir = mkdtempSync(join(tmpdir(), 'hwio-config-'))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
@@ -28,7 +28,7 @@ const load = (contents: unknown) => {
 }
 /** The arguments `phone`'s camera server would start with under `config`. */
 const serverArgs = (config: ConfigFile, phone: string) =>
-	SERVER.streamArgs('0123abcd', parseStreamOptions(resolveOptions(config, {}, phone), HEADLESS_CANVAS), ['back'])
+	SERVER.streamArgs('0123abcd', parseStreamOptions(resolveOptions(config, {}, phone), AUTO), ['back'])
 /** `hwio config`'s first line for a file at `path`, with home at /a/b. */
 const pathLine = (path: string) => formatConfig(configReport({ path, config: {}, flags: {} }), '/a/b').split('\n', 1)[0]
 const defaults = R.mapValues(UP_OPTIONS, ({ default: value }) => value)
@@ -43,7 +43,7 @@ describe('configPath', () => {
 describe('loadConfig', () => {
 	test('a missing file is no settings', () => expect(loadConfig(join(dir, 'absent.json'))).toEqual({}))
 	test('top level, phones and $schema load', () => {
-		const file = { $schema: './schema.json', scene: 'desk', phones: { 'desk-phone': { relay: 'off', fps: '30' } } }
+		const file = { $schema: './schema.json', port: '4947', phones: { 'desk-phone': { relay: 'off', fps: '30' } } }
 		expect(load(file)()).toEqual(file)
 	})
 	test('an unknown top-level key names itself and the choices', () =>
@@ -55,7 +55,7 @@ describe('loadConfig', () => {
 			`unknown key "phones.my-phone.fsp": expected one of ${PHONE_OPTIONS.join(', ')}`,
 		))
 	test('a session-wide option under a phone is refused', () =>
-		expect(load({ phones: { 'my-phone': { scene: 'x' } } })).toThrow('unknown key "phones.my-phone.scene"'))
+		expect(load({ phones: { 'my-phone': { port: '1' } } })).toThrow('unknown key "phones.my-phone.port"'))
 	test('a closed option names its choices', () =>
 		expect(load({ phones: { p: { relay: 'gpu' } } })).toThrow('"phones.p.relay": expected one of auto, on, off'))
 	test("an open option names its grammar and the value it got, once: the flag's own", () => {
@@ -81,7 +81,7 @@ describe('loadConfig', () => {
 		])
 	})
 	test('a failover of the wrong type says what belongs there', () => {
-		expect(load({ failover: [] })).toThrow('"failover": expected an object of tile feed -> its backup feeds')
+		expect(load({ failover: [] })).toThrow('"failover": expected an object of feed -> its backup feeds')
 		expect(load({ failover: { a: 'b' } })).toThrow('"failover.a": expected a list of backup feeds')
 		expect(load({ failover: { a: [1] } })).toThrow('"failover.a.0": expected a string, a feed as')
 	})
@@ -121,13 +121,15 @@ describe('checkFlags', () => {
 		expect(() => checkFlags({ fps: '' })).toThrow(/^bad --fps "": expected [^\n]+\)$/))
 	test('a floor names its grammar', () =>
 		expect(() => checkFlags({ size: '720p..' })).toThrow('bad --size "720p..": expected WxH (e.g. 1280x720)'))
-	test('a log format and a decoder refuse by choices', () => {
-		expect(() => checkFlags({ 'log-format': 'xml' })).toThrow('bad --log-format "xml": expected one of text, json')
-		expect(() => checkFlags({ decode: 'gpu' })).toThrow('bad --decode "gpu": expected one of browser, obs')
+	test('a log format refuses by its choices', () =>
+		expect(() => checkFlags({ 'log-format': 'xml' })).toThrow('bad --log-format "xml": expected one of text, json'))
+	test('a port stays within what a computer has', () => {
+		expect(checkFlags({ port: '65535' })).toEqual({ port: '65535' })
+		for (const port of ['0', '65536', 'http']) expect(() => checkFlags({ port })).toThrow('expected a port, 1 to 65535')
 	})
 	test('each bad flag is its own line', () =>
-		expect(() => checkFlags({ fps: 'abc', labels: 'maybe' })).toThrow(
-			'bad --fps "abc": expected a whole number, auto or max, or a range auto is held within (e.g. 30..60, 30.. or ..15)\nbad --labels "maybe": expected one of on, off',
+		expect(() => checkFlags({ fps: 'abc', relay: 'maybe' })).toThrow(
+			'bad --fps "abc": expected a whole number, auto or max, or a range auto is held within (e.g. 30..60, 30.. or ..15)\nbad --relay "maybe": expected one of auto, on, off',
 		))
 })
 
@@ -188,7 +190,7 @@ describe('presets', () => {
 	})
 	test('a preset names no other preset and takes only phone options', () => {
 		expect(load({ presets: { x: { preset: 'streamer' } } })).toThrow('unknown key "presets.x.preset"')
-		expect(load({ presets: { x: { scene: 'a' } } })).toThrow('unknown key "presets.x.scene"')
+		expect(load({ presets: { x: { port: '1' } } })).toThrow('unknown key "presets.x.port"')
 	})
 	test('a floor above the value it floors refuses at load, naming the phone', () =>
 		expect(load({ phones: { a: { fps: '60..30' } } })).toThrow(
@@ -202,10 +204,10 @@ describe('presets', () => {
 		expect(resolveOptions({ phones: { a: { preset: 'streamer' } } }, { fps: '15' }, 'a')).toMatchObject({ fps: '15' }))
 	test('every built-in resolves to options the engine accepts', () => {
 		for (const name of R.keys(BUILT_IN_PRESETS))
-			expect(() => parseStreamOptions(resolveOptions({}, { preset: name }), HEADLESS_CANVAS)).not.toThrow()
+			expect(() => parseStreamOptions(resolveOptions({}, { preset: name }), AUTO)).not.toThrow()
 	})
 	test('no preset, no change: the defaults steer nothing', () =>
-		expect(parseStreamOptions(resolveOptions({}, {}), HEADLESS_CANVAS)).toMatchObject({
+		expect(parseStreamOptions(resolveOptions({}, {}), AUTO)).toMatchObject({
 			width: 1920,
 			height: 1080,
 			fps: 60,
@@ -271,7 +273,7 @@ describe('configSchema', () => {
 describe('failover', () => {
 	const chains = { 'my-phone:wide': ['desk-phone:wide', 'spare-phone'] }
 	test('opt-in: no key, no chains', () => expect(failoverChains(load({})())).toEqual(new Map()))
-	test('chains load as feeds keyed by the tile feed name, a bare phone being its back camera', () =>
+	test('chains load as feeds keyed by the feed name, a bare phone being its back camera', () =>
 		expect(failoverChains(load({ failover: chains })())).toEqual(
 			new Map([
 				[
@@ -287,7 +289,7 @@ describe('failover', () => {
 		expect(resolveOptions(load({ failover: chains })(), {})).toEqual(defaults))
 	test('a bad feed names the key and the repair', () =>
 		expect(load({ failover: { 'my-phone:wide': ['desk-phone:'] } })).toThrow(/failover\.my-phone:wide\.0.*bad feed/s))
-	test('audio has no tile to cover, as tile or backup', () => {
+	test('audio has no backup and is none', () => {
 		expect(load({ failover: { 'my-phone:mic': ['desk-phone:wide'] } })).toThrow(/is audio/)
 		expect(load({ failover: { 'my-phone:wide': ['desk-phone:mic'] } })).toThrow(/is audio/)
 	})
@@ -297,7 +299,7 @@ describe('failover', () => {
 		expect(load({ failover: { 'my-phone:wide': ['desk-phone:wide'], 'desk-phone:wide': ['spare:wide'] } })).toThrow(
 			/failover\.my-phone:wide\.0.*"desk-phone:wide" has its own failover chain.*list its backups under "my-phone:wide"/s,
 		))
-	test('a backup that is no tile is accepted', () =>
+	test('a backup of its own needs no chain', () =>
 		expect(failoverChains(load({ failover: { 'my-phone:wide': ['desk-phone:wide'] } })()).size).toBe(1))
 	test('an empty chain is refused', () => expect(load({ failover: { 'my-phone:wide': [] } })).toThrow(/failover/))
 	test('the schema lists failover at the top level', () => expect(configSchema().properties?.failover).toBeDefined())

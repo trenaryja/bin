@@ -100,6 +100,9 @@ const autoBitrate = ({ width, height, fps }: Bound) =>
 /** Keyframes come this often, as a phone's do. */
 const KEYFRAME_S = 2
 
+/** A device silent this long is started over; none tested took over 3.2 s to its first frame. macOS gives a screen to one reader at a time: the next gets silence, not a refusal. */
+const SILENT_MS = 8000
+
 /** MPEG-TS as hwio reads a phone's (`mpegts.ts`): a PAT only where a reader can join, every frame's length known, nothing held back. */
 const muxer = (stream: Stream) => [
 	...ffmpegArgs({
@@ -219,20 +222,27 @@ const runCommand = async (command: string[], signal: AbortSignal, onLive: (port:
 		const timer = setTimeout(() => child.kill('SIGKILL'), STOP_GRACE_MS)
 		void child.exited.finally(() => clearTimeout(timer))
 	}
-	signal.addEventListener('abort', stop, { once: true })
-	if (signal.aborted) stop()
+	const silent = new AbortController()
+	const silence = setTimeout(() => silent.abort(), SILENT_MS)
+	const ending = AbortSignal.any([signal, silent.signal])
+	ending.addEventListener('abort', stop, { once: true })
+	if (ending.aborted) stop()
 	const errors = new Response(child.stderr).text()
 	try {
 		let live = false
 		for await (const chunk of child.stdout) {
+			silence.refresh()
 			if (!live) onLive(served.port)
 			live = true
 			served.write(chunk)
 		}
+		if (silent.signal.aborted)
+			throw new Error(`sent nothing for ${SILENT_MS / 1000} s: another program may be holding it`)
 		const said = /\[(?:error|fatal)\] (.+)/.exec(await errors)?.[1]
 		throw new Error(said ?? `ffmpeg exited ${await child.exited}`)
 	} finally {
-		signal.removeEventListener('abort', stop)
+		clearTimeout(silence)
+		ending.removeEventListener('abort', stop)
 		served.close()
 		await child.exited
 	}

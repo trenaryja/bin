@@ -1,0 +1,174 @@
+import * as R from 'remeda'
+import { alignment, holdClock, holdOf, isAligned, isHeld, latencyBook, oncePerFrame } from './clock'
+import { type Feed, feedName, feedSpec, groupOf, isAudio, soundOf } from './core'
+import type { DeviceGroup } from './driver'
+import { type FeedHub, feedHub, type FeedSource, rawStream } from './hub'
+import { lateness } from './late'
+import type { Log } from './log'
+import { groupKey, markFeed, wanted } from './recover'
+import type { FeedStatus } from './status'
+import { SHORTFALL_MS } from './watchFeeds'
+
+const feedSourceOf =
+	(feeds: ReadonlyMap<string, FeedStatus>, portOf: (feed: Feed) => number | undefined): FeedSource =>
+	(name) => {
+		const status = feeds.get(name)
+		const port = status && wanted(status) ? portOf(status.feed) : undefined
+		return status && port !== undefined ? { port, stream: status.feed.stream } : undefined
+	}
+
+/** Whether a frame came out of what queued before its feed was read (up to a keyframe interval of it): from each fresh connection until one lands no faster than it was captured. Counted as latency, those held a feed read again at a 0.8 s delay for 10 s (measured). */
+const queuedBefore = () => {
+	const last = new Map<string, { ptsUs: number; atMs: number }>()
+	return (name: string, frame: { ptsUs: number; atMs: number; first: boolean }) => {
+		const was = last.get(name)
+		const live = !frame.first && (!was || (frame.atMs - was.atMs) * 1000 >= (frame.ptsUs - was.ptsUs) / 2)
+		if (live) last.delete(name)
+		else last.set(name, frame)
+		return !live
+	}
+}
+
+/** Where a session's feeds are read from: each feed's port on its device's group and the hub that shares it; each frame read lands in the `latencies` returned, against its device's clock (each fresh connection `restarted`, as a restart may change it), and `hold` says how long a picture frame of an `aligned` feed (`syncOf`) waits to land at the delay the feeds share (`alignment`, one frame of `frameMs`). */
+export const feedReading = ({
+	feeds,
+	groups,
+	syncOf,
+	frameMs,
+	log,
+}: {
+	feeds: ReadonlyMap<string, FeedStatus>
+	groups: ReadonlyMap<string, { runner: DeviceGroup }>
+	syncOf: (phone: string) => 'aligned' | 'fastest'
+	frameMs: number
+	log: Log
+}) => {
+	const latencies = latencyBook()
+	const runnerOf = ({ phone, stream }: Feed) => groups.get(groupKey(phone, groupOf(stream)))?.runner
+	const late = lateness()
+	const queued = queuedBefore()
+	const hub = feedHub(
+		feedSourceOf(feeds, (feed) => runnerOf(feed)?.port(feed.stream)),
+		(name, { ptsUs }, atMs, first) => {
+			const status = feeds.get(name)
+			const runner = status && runnerOf(status.feed)
+			if (first) {
+				latencies.restarted(name)
+				late.forget(name)
+			}
+			if (queued(name, { ptsUs, atMs, first })) return
+			latencies.heard(name, ptsUs, atMs, runner?.clock())
+			const age = status && !isAudio(status.feed.stream) ? latencies.age(name, ptsUs, atMs, runner?.clock()) : undefined
+			if (age !== undefined && late.heard(name, age, atMs)) runner?.control(`late ${status?.feed.stream}`)
+		},
+	)
+	const aligned = (status: FeedStatus) =>
+		isAligned({
+			audio: isAudio(status.feed.stream),
+			sync: syncOf(status.feed.phone),
+			rate: hub.rate(feedName(status.feed)),
+		})
+	const shared = alignment({
+		frameMs,
+		log: (line) => log(line),
+		p95s: (nowMs) =>
+			feeds
+				.values()
+				.filter(aligned)
+				.map((status) => latencies.of(feedName(status.feed), nowMs)?.p95)
+				.filter(R.isDefined)
+				.toArray(),
+	})
+	return {
+		hub,
+		latencies,
+		/** What recovery reads of each feed's frames: how fast they arrive, and whether they came late lately (`lateness`): a shortfall then is its link's, which its device's bitrate answers, not its camera's. */
+		links: {
+			rate: hub.rate,
+			congested: (name: string) => late.congested(name, performance.now(), SHORTFALL_MS),
+		},
+		hold: oncePerFrame((name: string, ptsUs: number, atMs: number) => {
+			const status = feeds.get(name)
+			const clock =
+				status &&
+				holdClock(isHeld({ sync: syncOf(status.feed.phone), rate: hub.rate(name) }), runnerOf(status.feed)?.clock())
+			return clock ? holdOf(latencies, shared, { name, ptsUs, atMs, clock }) : 0
+		}),
+	}
+}
+
+/** One access unit for a page: `holdMs`, how long it waits before it is decoded. */
+export type ViewFrame = { data: Uint8Array; key: boolean; ptsUs: number; holdMs: number }
+
+/** The verbs that read a session's feeds: each reader keeps its feed streaming, on or not, until `lingerMs` after it leaves. */
+export const readVerbs = ({
+	feeds,
+	hold,
+	follow,
+	chains,
+	lingerMs,
+	enqueue,
+	reconcile,
+}: {
+	feeds: Map<string, FeedStatus>
+	hold: ReturnType<typeof feedReading>['hold']
+	/** A feed's tap, moved to its backup while it is down (`failover`). */
+	follow: FeedHub['tap']
+	chains: ReadonlyMap<string, readonly Feed[]>
+	lingerMs: number
+	enqueue: (label: string, work: () => Promise<void>) => Promise<void>
+	reconcile: () => Promise<void>
+}) => {
+	const lingering = new Set<Timer>()
+	const count = (read: readonly Feed[], delta: number) =>
+		enqueue('opening or closing a reader', async () => {
+			for (const feed of read)
+				markFeed(feeds, feed, (status) => {
+					status.readers = Math.max(0, (status.readers ?? 0) + delta) || undefined
+				})
+			await reconcile()
+		})
+	const leave = (read: readonly Feed[]) => {
+		const timer = setTimeout(() => {
+			lingering.delete(timer)
+			void count(read, -1)
+		}, lingerMs)
+		lingering.add(timer)
+	}
+	return {
+		/** `feed` as MPEG-TS from its first byte, until cancelled. With `sound`, a picture carries its sound too, in sync (`soundOf`). */
+		stream: async (feed: Feed, { sound: wantSound = false }: { sound?: boolean } = {}) => {
+			const name = feedName(feed)
+			// A failed feed nothing stands in for stays down (`wantedFeeds`): a player would wait on silence forever.
+			const down = feeds.get(name)
+			if (down?.state === 'failed' && !chains.has(name))
+				throw new Error(`${feedSpec(feed)} failed: ${down.error} — \`hwio on\` it to retry`)
+			const heard = wantSound ? soundOf(feed) : undefined
+			const sound = heard && { phone: feed.phone, stream: heard }
+			const read = sound ? [feed, sound] : [feed]
+			await count(read, 1)
+			return rawStream(follow, name, { mic: sound && feedName(sound), onCancel: () => leave(read) })
+		},
+		/** Shows `feed` frame by frame until the function returned is called; `reset` hears that a new stream starts. `passive` watches without keeping it streaming. */
+		view: (
+			feed: Feed,
+			{ frame, reset }: { frame: (frame: ViewFrame) => void; reset: () => void },
+			{ passive = false }: { passive?: boolean } = {},
+		) => {
+			if (!passive) void count([feed], 1)
+			const untap = follow(feedName(feed), {
+				frame: ({ data, key, ptsUs }, from) =>
+					frame({ data, key, ptsUs, holdMs: hold(from, ptsUs, performance.now()) }),
+				drop: reset,
+			})
+			return () => {
+				untap()
+				if (!passive) leave([feed])
+			}
+		},
+		/** Lets no departed reader's `lingerMs` outlive the session. */
+		forget: () => {
+			for (const timer of lingering) clearTimeout(timer)
+		},
+	}
+}

@@ -7,7 +7,7 @@ import type { Log } from './log'
 /** Where a feed stands in a session. `retrying` keeps trying with backoff until it's turned off: a phone asleep, rebooting or off Wi-Fi comes back by itself. `failed` is a request the phone can never meet (a lens it lacks, cameras it can't stream together); turning the feed off and on tries again. `learned` is what the session found best for the feed's set and applies itself (a relay path), until its entry in the learned file is removed. */
 export const FeedStatus = z.object({
 	feed: z.object({ phone: z.string(), stream: z.string().regex(STREAM) }),
-	/** Wanted on: `hwio on`, or toggled in `hwio up`. */
+	/** Kept streaming whether or not anything reads it: `hwio on`, or toggled in `hwio up`. */
 	on: z.boolean(),
 	state: z.enum(['off', 'starting', 'live', 'retrying', 'failed']),
 	/** Why the last start failed, while retrying or failed. */
@@ -24,13 +24,15 @@ export const FeedStatus = z.object({
 			path: z.enum(['direct', 'relay']).optional(),
 		})
 		.optional(),
-	/** Frames per second arriving on this Mac, while anything reads it: below `chosen.fps` means Wi-Fi or the phone can't keep up. */
+	/** Frames per second arriving here, while anything reads it: below `chosen.fps` means Wi-Fi or the phone can't keep up. */
 	arriving: z.number().optional(),
 	latency: Latency.optional(),
-	/** Pipes reading it (`hwio cat`, `hwio snap`): each keeps it streaming, even while it's off in OBS. */
-	piped: z.number().int().positive().optional(),
-	/** Tiles it stands in for (failover): each keeps it streaming while its own feed is down. */
+	/** What reads it (a page, `hwio cat`, `hwio snap`, a player): each keeps it streaming, on or not. */
+	readers: z.number().int().positive().optional(),
+	/** Feeds it stands in for (failover): each keeps it streaming while that one is down. */
 	standby: z.number().int().positive().optional(),
+	/** The backup its readers get while it is down (failover), as `<device>:<stream>`. */
+	showing: z.string().optional(),
 	/** A camera's settings from `hwio set`, as typed: kept across restarts. */
 	settings: z.record(z.string(), z.string()).optional(),
 	/** The floors (`--fps 30..`, `--size 1280x720..`) a live camera holds below, soft: it streams the best it holds, and the floor is retried. */
@@ -114,16 +116,17 @@ export const describeFeed = ({
 	error = 'unknown error',
 	chosen,
 	arriving,
-	piped,
+	readers,
 	standby,
+	showing,
 	settings = {},
 	below = [],
 	learned = [],
 	latency,
 	displayOff,
 }: FeedStatus) => {
-	const marks = `${latency ? ` · ${describeLatency(latency)}` : ''}${displayOff ? ' · display off' : ''}${standby ? ' · failover backup' : ''}`
-	const extra = `${piped ? ` · ${piped} pipe${piped === 1 ? '' : 's'}` : ''}${marks}${R.entries(settings)
+	const marks = `${latency ? ` · ${describeLatency(latency)}` : ''}${displayOff ? ' · display off' : ''}${standby ? ' · failover backup' : ''}${showing ? ` · showing ${showing}` : ''}`
+	const extra = `${readers ? ` · ${readers} reader${readers === 1 ? '' : 's'}` : ''}${marks}${R.entries(settings)
 		.map(([key, value]) => ` ${key}=${value}`)
 		.join('')}${below.map((miss) => ` ⚠ ${miss}`).join('')}${learned.map((item) => ` · learned ${item}`).join('')}`
 	if (state === 'live' && chosen)
@@ -170,7 +173,7 @@ export const formatEvent = (event: SessionEvent) => {
 }
 
 export const formatSession = ({ feeds, phones }: SessionStatus) => {
-	if (feeds.length === 0) return 'no feeds yet — `hwio on <phone>[:<stream>]`'
+	if (feeds.length === 0) return 'no feeds yet — `hwio on <device>[:<stream>]`'
 	const width = Math.max(
 		...feeds.map(({ feed }) => feedName(feed).length),
 		...R.keys(phones).map((phone) => phone.length),

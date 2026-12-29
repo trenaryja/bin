@@ -7,6 +7,11 @@ const TOOLS = {
 		linux: 'apt install adb',
 	},
 	scrcpy: { darwin: 'brew install scrcpy', win32: 'winget install Genymobile.scrcpy', linux: 'apt install scrcpy' },
+	obs: {
+		darwin: 'brew install --cask obs',
+		win32: 'winget install OBSProject.OBSStudio',
+		linux: 'apt install obs-studio',
+	},
 	xrandr: { linux: 'apt install x11-xserver-utils' },
 } as const satisfies Record<string, Partial<Record<NodeJS.Platform, string>>>
 type Tool = keyof typeof TOOLS
@@ -15,7 +20,7 @@ type Tool = keyof typeof TOOLS
 export const installHint = (tool: Tool) => {
 	const commands: Partial<Record<NodeJS.Platform, string>> = TOOLS[tool]
 	const command = commands[process.platform]
-	return `${tool} is not on PATH: install it${command ? ` (${command})` : ''}`
+	return `${tool} isn't installed, or isn't on PATH${command ? `: ${command}` : ''}`
 }
 
 /** The owner's own copy of `tool`. */

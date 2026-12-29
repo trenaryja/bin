@@ -25,7 +25,7 @@ export const isStream = (value: string | undefined): value is Stream => value !=
 /**
  * The streams hwio names, in the menu's and completion's order; any other name is a lens (a camera that shares the camera server and carries the mic).
  * - `basic`: every phone has it, so the menu always shows it.
- * - `audio`: heard, not seen: AAC on the audio PID, a Browser Source that shows nothing, no picture to snap.
+ * - `audio`: heard, not seen: AAC on the audio PID, no picture to snap.
  * - `solo`: runs in a phone server process of its own, named after it, so toggling it never restarts another.
  * - `sound`: the stream a picture carries in a pipe.
  */
@@ -113,9 +113,7 @@ export const RELAYS = ['auto', 'on', 'off'] as const
 export const CODECS = ['auto', 'h264', 'hevc'] as const
 /** The server's `DynamicRange` names: `standard` is 8-bit SDR; the rest are 10-bit BT.2020 HEVC. */
 export const DYNAMIC_RANGES = ['sdr', 'auto', 'hlg', 'hdr10', 'hdr10+'] as const
-export const DECODERS = ['browser', 'obs'] as const
-export type Decoder = (typeof DECODERS)[number]
-export const LABELS = ['on', 'off'] as const
+
 export const SYNCS = ['aligned', 'fastest'] as const
 
 /** Every input `hwio up` takes besides its feeds, defined once: the CLI derives its flags, defaults and help from this, and the config file its keys (`choices`, where closed, become its JSON Schema's enums). */
@@ -123,11 +121,11 @@ export const UP_OPTIONS = {
 	size: {
 		default: 'auto',
 		...ranged('size'),
-		help: "each camera's largest size within WxH; auto = OBS's canvas, max = all the camera has (`hwio status --json` lists them). A range (1280x720.., ..1920x1080) holds auto within it, its floor soft as --fps's",
+		help: "each camera's largest size within WxH; auto = 1920x1080, max = all the camera has (`hwio status --json` lists them). A range (1280x720.., ..1920x1080) holds auto within it, its floor soft as --fps's",
 	},
 	fps: {
 		default: 'auto',
-		help: "each camera's highest frame rate up to this; auto = OBS's, max = the camera's best. A range (30..60, 30.., ..15) holds auto within it; its floor is soft: a phone that can't hold it streams the best it holds, warns in the log and `hwio ls`, and retries the floor with growing waits. Above its ordinary rates a lone back, front or wide runs its high-speed mode (other lenses can't: Camera2 offers it only through the default camera, at the wide's glass) (every Pixel tested: 120 and 240 at 1080p and 720p; `hwio status --json` lists them), with automatic exposure, focus and white balance",
+		help: "each camera's highest frame rate up to this; auto = 60, max = the camera's best. A range (30..60, 30.., ..15) holds auto within it; its floor is soft: a phone that can't hold it streams the best it holds, warns in the log and `hwio ls`, and retries the floor with growing waits. Above its ordinary rates a lone back, front or wide runs its high-speed mode (other lenses can't: Camera2 offers it only through the default camera, at the wide's glass) (every Pixel tested: 120 and 240 at 1080p and 720p; `hwio status --json` lists them), with automatic exposure, focus and white balance",
 		...ranged('fps'),
 	},
 	bitrate: {
@@ -155,24 +153,23 @@ export const UP_OPTIONS = {
 		help: 'path from camera to encoder. on: through a GPU pass, which turns frames upright (a Pixel 4 XL camera service grows ~245 kB/s per stream on it); off: straight into the encoder wherever no turn is needed (Pixel 4 XL: two lenses hold 30 fps, 2.5 at 60); auto: straight only for a lone, unturned stream',
 		choices: RELAYS,
 	},
-	decode: {
-		default: 'browser',
-		help: "browser: an OBS Browser Source decodes with WebCodecs (0.2–0.3 s glass-to-OBS, measured); obs: a Media Source decodes (0.6–1 s, OBS's own buffering)",
-		choices: DECODERS,
-	},
+
 	sync: {
 		default: 'aligned',
-		help: "aligned: every feed on the wall plays at one shared delay (the slowest feed's p95 latency plus a frame), so feeds from different phones land within a frame of each other; fastest: each frame shows as soon as it is decoded, lowest latency. Applies to --decode browser: a Media Source reads the phone itself, so its latency is not measured",
+		help: "aligned: every feed a page shows plays at one shared delay (the slowest feed's p95 latency plus a frame), so feeds from different devices land within a frame of each other; fastest: each frame shows as soon as it is decoded, lowest latency. A player reading `hwio cat` or `hwio url` keeps its own buffer instead",
 		choices: SYNCS,
 	},
-	scene: {
-		default: 'hwio',
-		help: 'OBS scene (created if missing) holding the nested "<scene> tiles" scene the feeds land in; also names the session `hwio on|off|ls` control',
+	port: {
+		default: '4946',
+		pattern: /^(?:[1-9]\d{0,3}|[1-5]\d{4}|6[0-4]\d{3}|65[0-4]\d{2}|655[0-2]\d|6553[0-5])$/,
+		expected: 'a port, 1 to 65535',
+		help: 'the port `hwio up` answers on, this computer alone: its page of every feed, and every address `hwio url` prints; `hwio on|off|ls` and the rest find it there. 4946 spells HWIO on a phone keypad',
 	},
-	labels: {
-		default: 'off',
-		help: 'on: an OBS text label naming each feed (phone:stream) over its tile, to tell tiles apart; off',
-		choices: LABELS,
+	linger: {
+		default: '5',
+		pattern: /^\d+(?:\.\d+)?$/,
+		expected: 'seconds, 0 or more',
+		help: 'seconds a feed keeps streaming after its last reader leaves, so a page reloaded or a scene switched back finds it live; 5 = the longest cold start measured (2–5 s), so waiting never costs more than starting again',
 	},
 	resolve: {
 		default: '',
@@ -208,8 +205,8 @@ export const PRESET_OPTIONS = [...SERVER_OPTIONS, ...STEER_KEYS, 'sync'] as cons
 export const PHONE_OPTIONS = [...PRESET_OPTIONS, 'preset'] as const satisfies readonly UpOption[]
 export type PhoneOptions = Pick<UpOptions, (typeof PHONE_OPTIONS)[number]>
 
-/** What `auto` means with no OBS canvas to match (`hwio cat`, `hwio snap` without `hwio up`): 1080p60, the most every phone measured (Pixel 4 XL, 5a, 7 Pro, 10 Pro XL) held per camera. */
-export const HEADLESS_CANVAS: Canvas = { width: 1920, height: 1080, fps: 60 }
+/** What `auto` asks for: 1080p60, the most every phone measured (Pixel 4 XL, 5a, 7 Pro, 10 Pro XL) held per camera. */
+export const AUTO: Picture = { width: 1920, height: 1080, fps: 60 }
 
 export const SNAP_OPTIONS = {
 	format: { default: 'jpg', help: 'jpg or png' },
@@ -222,18 +219,18 @@ export const SNAP_OPTIONS = {
 /** Each command and the flags it reads, defined once: the CLI dispatches on these keys and completion offers them. Value flags take the next word. */
 export const COMMANDS = {
 	up: { values: R.keys(UP_OPTIONS), switches: [] },
-	on: { values: ['scene'], switches: [] },
-	off: { values: ['scene'], switches: [] },
-	ls: { values: ['scene'], switches: ['json'] },
-	watch: { values: ['scene'], switches: ['json'] },
-	cat: { values: [...PHONE_OPTIONS, 'scene', 'resolve'], switches: ['mute'] },
-	url: { values: ['scene'], switches: ['mute'] },
-	snap: { values: [...PHONE_OPTIONS, 'scene', 'resolve', ...R.keys(SNAP_OPTIONS)], switches: [] },
-	orient: { values: ['scene'], switches: [] },
-	set: { values: ['scene', ...R.keys(SET_OPTIONS)], switches: R.keys(SET_SWITCHES) },
+	on: { values: ['port'], switches: [] },
+	off: { values: ['port'], switches: [] },
+	ls: { values: ['port'], switches: ['json'] },
+	watch: { values: ['port'], switches: ['json'] },
+	cat: { values: [...PHONE_OPTIONS, 'port', 'resolve'], switches: ['mute'] },
+	url: { values: ['port'], switches: ['mute'] },
+	snap: { values: [...PHONE_OPTIONS, 'port', 'resolve', ...R.keys(SNAP_OPTIONS)], switches: [] },
+	orient: { values: ['port'], switches: [] },
+	set: { values: ['port', ...R.keys(SET_OPTIONS)], switches: R.keys(SET_SWITCHES) },
 	status: { values: [], switches: ['json'] },
 	config: { values: R.keys(UP_OPTIONS), switches: ['json', 'schema'] },
-	obs: { values: [], switches: [] },
+	obs: { values: R.keys(UP_OPTIONS), switches: [] },
 	completions: { values: [], switches: [] },
 } as const satisfies Record<string, { values: readonly string[]; switches: readonly string[] }>
 export type Command = keyof typeof COMMANDS
@@ -292,15 +289,12 @@ export const parseFeed = (spec: string): Feed => {
 
 export const feedName = ({ phone, stream }: Feed) => `${phone} ${stream}`
 export const feedSpec = ({ phone, stream }: Feed) => `${phone}:${stream}`
-/** Whether an OBS source name is an audio feed's: heard, not seen, so kept out of the grid. */
-export const isAudioName = (name: string) => isAudio(/ (\S+)$/.exec(name)?.[1] ?? '')
 
 export const uniqueFeeds = (feeds: Feed[]) => R.uniqueBy(feeds, feedName)
 
-/** OBS's output canvas: what `auto` sizes and frame rates match. */
-export type Canvas = { width: number; height: number; fps: number }
+export type Picture = { width: number; height: number; fps: number }
 
-/** What `max` sends as a size side, rate or bitrate: the server's largest int, no bound at all, so each camera's and encoder's own best wins; a size of it both ways also lifts the server's preference for the canvas's shape (`chooseSizes`), so a 4:3 sensor streams whole. */
+/** What `max` sends as a size side, rate or bitrate: the server's largest int, no bound at all, so each camera's and encoder's own best wins; a size of it both ways also lifts the server's preference for `auto`'s shape (`chooseSizes`), so a 4:3 sensor streams whole. */
 export const NO_BOUND = 2 ** 31 - 1
 
 /** The `hwio up` options a phone's camera server takes, checked and converted: size and fps become upper bounds each camera fits itself within, and a bitrate of 0 asks the server to scale it with the size it picks. */
@@ -309,7 +303,7 @@ export const parseStreamOptions = (
 		UpOptions,
 		'size' | 'fps' | 'bitrate' | 'orient' | 'relay' | 'codec' | 'dynamic-range' | 'sync' | keyof typeof STEER_OPTIONS
 	>,
-	canvas: Canvas,
+	auto: Picture,
 ) => {
 	const { orient, relay, codec, sync } = options
 	const asked = options['dynamic-range']
@@ -319,12 +313,8 @@ export const parseStreamOptions = (
 	const bitrate = rangeOf(options.bitrate).ask
 	// parseSteer checked each spelling, so a WxH, a number and bits/s read whole.
 	const [width = 0, height = 0] =
-		size === 'auto'
-			? [canvas.width, canvas.height]
-			: size === 'max'
-				? [NO_BOUND, NO_BOUND]
-				: size.split('x').map(Number)
-	const rate = fps === 'auto' ? canvas.fps : fps === 'max' ? NO_BOUND : Number(fps)
+		size === 'auto' ? [auto.width, auto.height] : size === 'max' ? [NO_BOUND, NO_BOUND] : size.split('x').map(Number)
+	const rate = fps === 'auto' ? auto.fps : fps === 'max' ? NO_BOUND : Number(fps)
 	const bits = bitrate === 'auto' ? 0 : bitrate === 'max' ? NO_BOUND : (bitsOf(bitrate) ?? 0)
 	const path = RELAYS.find((name) => name === relay)
 	if (!path) throw new Error(`bad --relay "${relay}": expected ${RELAYS.join(', ')}`)

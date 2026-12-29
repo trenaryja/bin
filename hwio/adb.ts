@@ -1,6 +1,7 @@
 import { $ } from 'bun'
 import { existsSync } from 'node:fs'
 import { connect } from 'node:net'
+import * as R from 'remeda'
 
 /**
  * Where hwio's adb commands go: its own adb server, so another tool's `adb kill-server` on the shared one (tcp:5037) no
@@ -145,4 +146,11 @@ export const releaseAdb = async () => {
 		.split('\n')
 		.filter((pid) => pid && Number(pid) !== process.pid)
 	if (others.length === 0) await adb$`adb kill-server`.nothrow().quiet()
+}
+
+/** Every phone by the name its feeds use: the fleet; only without one, whatever adb has connected (a fleet phone's serial would be a second name for it), one on Wi-Fi by its address alone, as its port changes each boot. */
+export const phoneNames = async (resolve: string) => {
+	const fleet = await fleetNames(resolve)
+	if (fleet.length > 0) return fleet
+	return R.unique((await connectedPhones()).map(({ serial }) => serial.replace(/^([^:][^.:]*\.[^:]+):\d+$/, '$1')))
 }

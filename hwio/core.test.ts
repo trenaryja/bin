@@ -7,7 +7,7 @@ import {
 	formatStatus,
 	type Group,
 	groupOf,
-	isAudioName,
+	isAudio,
 	nextOrient,
 	parseFeed,
 	parseOrient,
@@ -22,7 +22,6 @@ import {
 } from './core'
 import { displayOf } from './display'
 import { menuKeys, menuLines } from './menu'
-import { gridCells } from './obs'
 
 // `HwioServer list` on a Pixel 7 Pro (trimmed) and a Pixel 4 XL, whose HAL streams one camera at a time.
 const PIXEL_7_PRO: PhoneCameras = {
@@ -204,7 +203,7 @@ describe('screen streams', () => {
 	test('the table names each stream once: completion, the refusal and the audio names follow it', () => {
 		expect(STREAM_NAMES).toEqual(['back', 'front', 'mic', 'screen', 'screen-audio'])
 		expect(() => parseFeed('my-phone:Bad')).toThrow(`being ${STREAM_NAMES.join(', ')} or another`)
-		expect(STREAM_NAMES.filter((stream) => isAudioName(`my-phone ${stream}`))).toEqual(['mic', 'screen-audio'])
+		expect(STREAM_NAMES.filter(isAudio)).toEqual(['mic', 'screen-audio'])
 		expect(BASIC_STREAMS).toEqual(['back', 'front', 'mic'])
 	})
 	test('the screen reports what it chose like a camera; its audio does not', () => {
@@ -222,11 +221,6 @@ describe('screen streams', () => {
 		expect(displayOf('screen display off')).toEqual({ stream: 'screen', off: true })
 		expect(displayOf('screen display on')).toEqual({ stream: 'screen', off: false })
 		expect(displayOf('screen 880x1920 60fps 4Mbps')).toBeUndefined()
-	})
-	test('its audio stays out of the OBS grid; the screen is in it', () => {
-		expect(isAudioName('my-phone screen-audio')).toBe(true)
-		expect(isAudioName('my-phone mic')).toBe(true)
-		expect(isAudioName('my-phone screen')).toBe(false)
 	})
 })
 
@@ -330,7 +324,7 @@ describe('complete', () => {
 		]))
 	test('config offers its switches and every up option', () => {
 		const offered = complete(['config', '--'], phones)
-		for (const flag of ['--schema', '--json', '--relay', '--scene']) expect(offered).toContain(flag)
+		for (const flag of ['--schema', '--json', '--relay', '--port']) expect(offered).toContain(flag)
 	})
 	test('set offers feeds, then settings', () => {
 		expect(complete(['set', 'spare'], phones)).toContain('spare-phone:front')
@@ -352,16 +346,6 @@ describe('complete', () => {
 		expect(complete(['orient', 'my-phone', ''], phones)).toContain('landscape')
 	})
 	test('completions offers the shells', () => expect(complete(['completions', ''], phones)).toEqual(['zsh']))
-})
-
-describe('gridCells', () => {
-	test('two cameras sit side by side', () =>
-		expect(gridCells(2, 1920, 1080).map(({ positionX, positionY }) => [positionX, positionY])).toEqual([
-			[0, 0],
-			[960, 0],
-		]))
-	test('three cameras fill a 2×2 grid row by row', () =>
-		expect(gridCells(3, 1920, 1080)[2]).toEqual({ boundsWidth: 960, boundsHeight: 540, positionX: 0, positionY: 540 }))
 })
 
 describe('fallbackStreams', () => {

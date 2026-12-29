@@ -3,7 +3,7 @@ import { runCLI } from '@/lib'
 import { messageOf } from '@trenaryja/config'
 import { parseArgs } from 'node:util'
 import * as R from 'remeda'
-import { adb$, connectedPhones, fleetNames, releaseAdb } from './adb'
+import { adb$, connectedPhones, fleetNames, phoneNames, releaseAdb } from './adb'
 import { listCameras } from './android'
 import { listSources } from './computer'
 import { COMPUTER } from './computerName'
@@ -18,13 +18,13 @@ import {
 	loadConfig,
 	resolveOptions,
 } from './config'
-import { adjustSession, controlSession, orientSession, serveControl, urlFromSession } from './control'
+import { adjustSession, controlSession, orientSession, sessionRunning, tsUrl } from './control'
 import { CONTROLS, parseSettings, RAW_HELP, SET_OPTIONS, SET_SWITCHES } from './controls'
 import {
+	AUTO,
 	type Command,
 	complete,
 	COMPUTER_STREAMS,
-	DECODERS,
 	deviceOf,
 	type Feed,
 	FEED_COMMANDS,
@@ -45,11 +45,13 @@ import {
 	type UpOptions,
 	ZSH_COMPLETION,
 } from './core'
+import { listOffers } from './devices'
 import { formatLog, type Log, LOG_FORMATS } from './log'
 import { runMenu } from './menu'
-import { obsCanvas, obsLauncher, obsRequest, obsRunning, withObs } from './obs'
+import { obsRequest, offerFeeds } from './obs'
 import { becomeApp } from './ownApp'
-import { catFeed, snapFeed, watchEvents } from './pipes'
+import { catFeed, snapFeed, stopSignal, watchEvents } from './pipes'
+import { serveSession } from './serve'
 import { startSession } from './session'
 import { formatSession, type SessionStatus } from './status'
 import { installHint } from './tools'
@@ -65,33 +67,34 @@ const flagHelp = (options: Record<string, { default: string; help: string }>) =>
 const FEED = '<device>[:<stream>]'
 
 const USAGE = `Usage: hwio up [${FEED}...] [options]
-       hwio on ${FEED}... [--scene <name>]
-       hwio off [${FEED}...] [--scene <name>]
-       hwio ls [--json] [--scene <name>]
-       hwio watch [--json] [--scene <name>]
+       hwio on ${FEED}... [--port <n>]
+       hwio off [${FEED}...] [--port <n>]
+       hwio ls [--json] [--port <n>]
+       hwio watch [--json] [--port <n>]
        hwio cat ${FEED} [--mute] [options] | <player>
-       hwio url ${FEED} [--mute] [--scene <name>]
+       hwio url ${FEED} [--mute] [--port <n>]
        hwio snap ${FEED} [options] > frame.jpg
-       hwio orient <phone> [auto|follow|portrait|landscape|0|90|180|270] [--scene <name>]
-       hwio set ${FEED} [<setting>=<value>...] [--over <ms>] [--scene <name>]
+       hwio orient <phone> [auto|follow|portrait|landscape|0|90|180|270] [--port <n>]
+       hwio set ${FEED} [<setting>=<value>...] [--over <ms>] [--port <n>]
        hwio status [--json]
        hwio config [<phone>...] [--json] [--schema] [options]
-       hwio obs [<Request> [<json>]]
+       hwio obs [options]
+       hwio obs <Request> [<json>]
        hwio completions zsh
 
-up      Streams feeds into one OBS scene, no phone app and no window, until Ctrl+C (or q). A feed is
-        one thing a device streams. A phone: ${STREAM_NAMES.join(', ')} (screen-audio is what it plays,
+up      Runs feeds for anything on this computer to read, no phone app and no window, until Ctrl+C (or q).
+        A feed is one thing a device streams. A phone: ${STREAM_NAMES.join(', ')} (screen-audio is what it plays,
         Android 12+; its speaker goes quiet meanwhile), or a lens (ultrawide, tele, front-wide…); named by its
         adb serial, ip:port, or a name --resolve knows; back unless named. This computer, by its name or \`${LOCAL}\`:
         ${COMPUTER_STREAMS.join(', ')} (the system's default camera and mic, the main screen), or another by name;
         camera unless named. \`hwio status\` lists every device's.
+        A feed streams while it is on or something reads it; naming one here turns it on. It answers at
+        http://127.0.0.1:${UP_OPTIONS.port.default}: open that for a page of every feed, any other path lists the addresses.
         Feeds go on and off at any time while the rest keep streaming: on a TTY with a menu of every fleet
-        phone, anywhere with \`hwio on|off\`. A feed that drops (phone asleep, rebooting, off Wi-Fi) keeps
-        retrying until it's back or turned off.
-        No feeds and no TTY -> starts empty, waiting for \`hwio on\`. OBS starts in the background if
-        needed; Start Virtual Camera in OBS (or \`hwio obs StartVirtualCam\`) to use the scene as a webcam.
+        phone, on that page, anywhere with \`hwio on|off\`. A feed that drops (phone asleep, rebooting, off
+        Wi-Fi) keeps retrying until it's back or nothing wants it.
 on      Turns feeds on in the running \`hwio up\`; answers once they're live or failing.
-off     Turns feeds off (none named: all); each keeps its OBS source, hidden, for when it's back on.
+off     Turns feeds off (none named: all); one something still reads streams until its reader leaves.
         on|off - reads feeds from stdin, e.g. \`echo my-phone:mic | hwio on -\`.
 ls      The running session's feeds and their state. --json for scripts.
 watch   The running session's feeds and phone health as they change, from the current state on, until
@@ -99,10 +102,9 @@ watch   The running session's feeds and phone health as they change, from the cu
 cat     A feed as MPEG-TS on stdout, playable from its first byte, until the reader closes or Ctrl+C:
         \`| ffplay -\`, \`| iina --stdin\`, \`> door.ts\`, \`| ffmpeg -i - -c copy -f segment …\`. A camera
         carries its phone's mic in sync, a screen its screen-audio (--mute: picture only). Shares the running
-        \`hwio up\`'s stream (OBS keeps its view; an off feed streams just for the pipe), else runs one of its
-        own with no OBS (auto = 1080p60). It survives phone restarts, resuming at the next keyframe.
+        \`hwio up\`'s stream, else runs one of its own. It survives phone restarts, resuming at the next keyframe.
 url     The address the running \`hwio up\` serves a feed at, as cat gives it, for players that open URLs:
-        \`iina "$(hwio url spare-phone)"\`, VLC, an OBS Media Source.
+        \`iina "$(hwio url spare-phone)"\`, VLC.
 snap    One frame of a camera or screen feed on stdout, decoded by ffmpeg; same sources as cat.
 orient  Points a phone's cameras another way in the running \`hwio up\`, live (~1.5 s gap, the mic
         untouched); no value prints each phone's. See --orient. The menu's r key cycles it.
@@ -115,12 +117,16 @@ status  This computer's cameras, mics and screens; connected phones, their lense
 config  The options each phone runs with: the flag typed, else the phone's entry in the config file, else
         the file's top level, else the default. Phones named, else every phone the file names. --schema
         prints the file's JSON Schema: save it beside the file and set "$schema" to it for editor completion.
-obs     Sends any obs-websocket v5 request and prints the JSON reply. No request -> list them all.
-        e.g. hwio obs SetCurrentProgramScene '{"sceneName":"hwio"}'
+obs     Gives OBS every feed as a source of its own, hidden in a scene called hwio, for your scenes to take as
+        existing Browser sources; which show, where and how big is OBS's to say. Each streams while a scene shows
+        it. For an instant cut to one: \`hwio on\` it, and untick its "Shutdown source when not visible".
+        Starts OBS in the background if needed, and a \`hwio up\` (same options) unless one runs; ends with OBS.
+        With a request, sends that instead, any of obs-websocket v5, and prints the JSON reply:
+        hwio obs StartVirtualCam, hwio obs SetCurrentProgramScene '{"sceneName":"desk"}'
 completions  Prints the shell hook that tab-completes commands, flags and fleet phone names (from
         --resolve's --list); add \`eval "$(hwio completions zsh)"\` to ~/.zshrc after compinit.
 
-Options (up, cat, snap, config; orient changes live with \`hwio orient\`; this computer's streams take size, fps,
+Options (up, obs, cat, snap, config; orient changes live with \`hwio orient\`; this computer's streams take size, fps,
 bitrate and codec):
 ${flagHelp(UP_OPTIONS)}
 
@@ -184,23 +190,24 @@ const warnNoBurst = async (feeds: readonly Feed[], log: Log) => {
 		)
 }
 
-/** The menu's rows: the fleet by name; only without one, whatever adb has connected (a fleet phone's serial would be a second row for it). */
-const menuPhones = async (resolve: string) => {
-	const fleet = await fleetNames(resolve)
-	return fleet.length > 0 ? fleet : (await connectedPhones()).map(({ serial }) => serial)
-}
-
 const stdinWords = async () => (await Bun.stdin.text()).split(/\s+/).filter(Boolean)
 
 const parseFeeds = (specs: string[]) =>
 	Promise.try(() => uniqueFeeds(specs.map(parseFeed))).catch((error: unknown) => usageError(messageOf(error)))
 
-/** `hwio up`: `options` the session's, `phoneOptions` one phone's (config `phones`, under the flags typed). */
+type UpSetup = {
+	/** The session's options. */
+	options: UpOptions
+	/** One phone's (config `phones`, under the flags typed). */
+	phoneOptions: (phone: string) => UpOptions
+	chains: ReturnType<typeof failoverChains>
+}
+
+/** `hwio up`, until told to stop or `beside`, what it runs for, ends. */
 const up = async (
 	specs: string[],
-	options: UpOptions,
-	phoneOptions: (phone: string) => UpOptions,
-	failover: ReturnType<typeof failoverChains>,
+	{ options, phoneOptions, chains }: UpSetup,
+	beside: (signal: AbortSignal, log: Log) => Promise<void> = () => new Promise(R.doNothing()),
 ) => {
 	const feeds = await parseFeeds(specs)
 	// Flags and config were checked against the choices (`checkFlags`, `loadConfig`).
@@ -208,42 +215,35 @@ const up = async (
 	let print = warn
 	const log: Log = (msg, fields) => print(formatLog(format, msg, fields))
 	askAsHwio(log)
-	const warnObs = (line: string) => log(line, { level: 'warning' })
-	const link = { open: obsLauncher(warnObs), running: obsRunning }
-	const canvas = await withObs(obsCanvas, warnObs, link.open)
-	await Promise.try(() => parseStreamOptions(options, canvas)).catch((error: unknown) => usageError(messageOf(error)))
+	await Promise.try(() => parseStreamOptions(options, AUTO)).catch((error: unknown) => usageError(messageOf(error)))
 	await warnNoBurst(feeds, log)
 	const session = startSession({
-		obs: {
-			scene: options.scene,
-			canvas,
-			labels: options.labels === 'on',
-			decode: DECODERS.find((name) => name === options.decode) ?? UP_OPTIONS.decode.default,
-			link,
-		},
 		resolve: options.resolve,
-		options: (phone) => parseStreamOptions(phoneOptions(phone), canvas),
-		failover,
+		options: (phone) => parseStreamOptions(phoneOptions(phone), AUTO),
+		chains,
+		lingerMs: Number(options.linger) * 1000,
 		log,
 	})
-	const control = await serveControl(options.scene, session)
+	const devices = () => listOffers(options.resolve)
+	const server = await serveSession({ session, port: Number(options.port), devices, log })
+	const over = new AbortController()
 	try {
 		const tty = process.stdin.isTTY && process.stderr.isTTY
-		const menu = tty ? runMenu(await menuPhones(options.resolve), session) : undefined
+		const menu = tty ? runMenu(await phoneNames(options.resolve), session) : undefined
 		if (menu) print = menu.log
-		else
-			log(
-				`Streaming into OBS scene "${options.scene}". \`hwio on|off ${FEED}\` changes feeds, \`hwio ls\` shows them; Ctrl+C stops.`,
-			)
-		const stopped = new Promise<void>((resolve) => {
-			// SIGHUP: the terminal closed. Each still cleans up: phone servers off, OBS sources gone.
-			for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, resolve)
+		log(
+			`Every feed is at ${server.url}: open it to see them. \`hwio on|off ${FEED}\` changes them, \`hwio ls\` lists them; Ctrl+C stops.`,
+		)
+		const signal = stopSignal()
+		const stopped = new Promise((resolve) => {
+			signal.addEventListener('abort', resolve, { once: true })
 		})
 		if (feeds.length > 0) void session.set(feeds, true)
-		await Promise.race([stopped, ...(menu ? [menu.done] : [])])
+		await Promise.race([stopped, beside(over.signal, log), ...(menu ? [menu.done] : [])])
 		print = warn
 	} finally {
-		await control.stop()
+		over.abort()
+		await server.stop()
 		log('stopping…')
 		await session.close()
 		await releaseAdb()
@@ -285,12 +285,12 @@ const completeWords = async (words: string[]) => {
 	for (const candidate of complete(words, phones)) console.log(candidate)
 }
 
-const switchFeeds = async (command: 'on' | 'off', words: string[], values: { scene: string; json: boolean }) => {
+const switchFeeds = async (command: 'on' | 'off', words: string[], values: { port: number; json: boolean }) => {
 	const specs = words.includes('-') ? [...words.filter((word) => word !== '-'), ...(await stdinWords())] : words
 	if (command === 'on' && specs.length === 0) return usageError(`hwio on needs feeds: ${FEED}...`)
 	const feeds = await parseFeeds(specs)
 	const to = command === 'on'
-	printSession(await controlSession(values.scene, { feeds: feeds.map(feedSpec), to }), values.json)
+	printSession(await controlSession(values.port, { feeds: feeds.map(feedSpec), to }), values.json)
 }
 
 const pipeFeed = async (
@@ -304,45 +304,55 @@ const pipeFeed = async (
 	const [feed, ...extra] = words.length === 1 ? await parseFeeds(words) : []
 	if (!feed || extra.length > 0) return usageError(`hwio ${command} takes one feed: ${FEED}`)
 	const options = { ...phoneOptions(feed.phone), ...values }
-	if (command === 'url') return void console.log(await urlFromSession(options.scene, feedSpec(feed), !options.mute))
+	if (command === 'url') {
+		const port = Number(options.port)
+		await controlSession(port)
+		return void console.log(tsUrl(port, feed, !options.mute))
+	}
 	if (feed.phone === COMPUTER) askAsHwio(textLog)
 	await warnNoBurst([feed], textLog)
 	return command === 'cat' ? catFeed(feed, options, textLog) : snapFeed(feed, options, textLog)
 }
 
-const orient = async ([name, value, ...extra]: string[], scene: string) => {
+const orient = async ([name, value, ...extra]: string[], port: number) => {
 	if (extra.length > 0) return usageError('hwio orient takes a phone and an orientation')
 	const phone = name && deviceOf(name)
 	if (phone && value) {
 		const turn = await Promise.try(() => parseOrient(value)).catch((error: unknown) => usageError(messageOf(error)))
-		await orientSession(scene, phone, turn)
+		await orientSession(port, phone, turn)
 	}
-	const { orient: orients } = await controlSession(scene)
+	const { orient: orients } = await controlSession(port)
 	for (const [device, turn] of R.entries(orients)) if (!phone || device === phone) console.log(`${device}  ${turn}`)
 }
 
-const set = async ([spec, ...typed]: string[], values: { scene: string; over: string; reset: boolean }) => {
+const set = async ([spec, ...typed]: string[], values: { port: number; over: string; reset: boolean }) => {
 	if (!spec) return usageError(`hwio set takes a feed, then settings: ${FEED} zoom=2x focus=2m, or --reset`)
 	const [feed] = await parseFeeds([spec])
 	const ms = Number(values.over)
 	if (!(ms >= 0)) return usageError(`--over takes milliseconds, 0 or more: ${values.over}`)
-	const remembered = values.reset ? await controlSession(values.scene) : undefined
+	const remembered = values.reset ? await controlSession(values.port) : undefined
 	const before = remembered?.feeds.find((candidate) => feedSpec(candidate.feed) === (feed && feedSpec(feed)))
 	const words = [...R.keys(before?.settings ?? {}).map((key) => `${key}=default`), ...typed]
 	await Promise.try(() => parseSettings(words)).catch((error: unknown) => usageError(messageOf(error)))
 	if (!feed) return
 	const { feeds } =
-		words.length > 0 ? await adjustSession(values.scene, feedSpec(feed), words, ms) : await controlSession(values.scene)
+		words.length > 0 ? await adjustSession(values.port, feedSpec(feed), words, ms) : await controlSession(values.port)
 	const own = feeds.find((candidate) => feedSpec(candidate.feed) === feedSpec(feed))
 	for (const [key, value] of R.entries(own?.settings ?? {})) console.log(`${key}=${value}`)
 }
 
-const obs = async ([request, json]: string[]) => {
+const askObs = async ([request = '', json]: string[]) => {
 	const data =
 		json === undefined
 			? undefined
 			: await Promise.try((): unknown => JSON.parse(json)).catch(() => usageError(`not JSON: ${json}`))
-	console.log(JSON.stringify(await obsRequest(request, data, warn), undefined, 2))
+	console.log(JSON.stringify(await obsRequest(request, data), undefined, 2))
+}
+
+const obs = async (setup: UpSetup) => {
+	const port = Number(setup.options.port)
+	if (await sessionRunning(port)) return offerFeeds(port, stopSignal(), textLog)
+	return up([], setup, (signal, log) => offerFeeds(port, signal, log))
 }
 
 const completions = ([shell]: string[]) => {
@@ -383,7 +393,7 @@ const run = async (
 	},
 ) => {
 	if (command === 'status') return status(values.json)
-	if (command === 'obs') return obs(rest)
+	if (command === 'obs' && rest.length > 0) return askObs(rest)
 	if (command === 'completions') return void completions(rest)
 	const typed = R.pickBy(R.pick(values, R.keys(UP_OPTIONS)), R.isDefined)
 	const flags = await Promise.try(() => checkFlags(typed)).catch((error: unknown) => usageError(messageOf(error)))
@@ -391,15 +401,18 @@ const run = async (
 	const file = loadConfig(path)
 	const options = resolveOptions(file, flags)
 	const phoneOptions = (phone: string) => resolveOptions(file, flags, phone)
-	const { scene } = options
-	if (command === 'up') return up(rest, options, phoneOptions, failoverChains(file))
-	if (command === 'on' || command === 'off') return switchFeeds(command, rest, { scene, json: values.json })
-	if (command === 'ls') return void printSession(await controlSession(scene), values.json)
-	if (command === 'watch') return watchEvents(scene, values.json)
+	if (command === 'up' || command === 'obs') {
+		const setup = { options, phoneOptions, chains: failoverChains(file) }
+		return command === 'up' ? up(rest, setup) : obs(setup)
+	}
+	const port = Number(options.port)
+	if (command === 'on' || command === 'off') return switchFeeds(command, rest, { port, json: values.json })
+	if (command === 'ls') return void printSession(await controlSession(port), values.json)
+	if (command === 'watch') return watchEvents(port, values.json)
 	if (command === 'cat' || command === 'url' || command === 'snap')
 		return pipeFeed(command, rest, { ...values, phoneOptions })
-	if (command === 'orient') return orient(rest, scene)
-	if (command === 'set') return set(rest, { scene, over: values.over, reset: values.reset })
+	if (command === 'orient') return orient(rest, port)
+	if (command === 'set') return set(rest, { port, over: values.over, reset: values.reset })
 	return config(rest, { path, config: file, flags, json: values.json })
 }
 

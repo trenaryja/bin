@@ -41,10 +41,11 @@ export const pickRate = (prefer: Prefer, rates: readonly number[], fps: number, 
 /** What a set learned to run straight to the encoder does once it falls short: durable and quality go back through the relay, which held 60 fps where two direct lenses sent 2.5 (Pixel 4 XL, measured) at the cost of the memory growth; sync and latency lean toward headroom, so they slow down (`pickRate`) and stay direct, where 30 fps held. */
 export const afterDirectCollapse = (prefer: Prefer) => (prefer === 'sync' || prefer === 'latency' ? 'slower' : 'relay')
 
-/** Whether a feed should stream: on in OBS, read by a pipe, or standing by as a backup. */
-export const wanted = ({ on, piped = 0, standby = 0 }: FeedStatus) => on || piped > 0 || standby > 0
+/** Whether a feed should stream: on, read, or standing by as a backup. */
+export const wanted = ({ on, readers = 0, standby = 0 }: Pick<FeedStatus, 'on' | 'readers' | 'standby'>) =>
+	on || readers > 0 || standby > 0
 
-/** The feeds that should stream: on in OBS, or read by a pipe. */
+/** The feeds to stream: each wanted one that hasn't failed. */
 export const wantedFeeds = (feeds: ReadonlyMap<string, FeedStatus>) =>
 	feeds
 		.values()
@@ -55,18 +56,20 @@ export const wantedFeeds = (feeds: ReadonlyMap<string, FeedStatus>) =>
 
 export const groupKey = (phone: string, group: Group) => `${phone}\0${group}`
 
+/** A failed feed as if it never started. Its failure goes with it: `hwio ls --json` would otherwise show an off feed, and once on a starting one, still refused beside streams. */
+export const clearFailure = (status: FeedStatus) => {
+	status.state = 'off'
+	delete status.error
+	delete status.beside
+}
+
 /** Sets `feed`'s status in `feeds` through `change`, marking it starting once it is wanted, and off with its failure (`error`, `beside`) dropped once a failed feed is no longer wanted. */
 export const markFeed = (feeds: Map<string, FeedStatus>, feed: Feed, change: (status: FeedStatus) => void) => {
 	const name = feedName(feed)
 	const status = feeds.get(name) ?? { feed, on: false, state: 'off' }
 	change(status)
 	if (wanted(status) && status.state === 'off') status.state = 'starting'
-	if (!wanted(status) && status.state === 'failed') {
-		// Its failure goes with it: `hwio ls --json` would otherwise show an off feed, and once on a starting one, still refused beside streams.
-		status.state = 'off'
-		delete status.error
-		delete status.beside
-	}
+	if (!wanted(status) && status.state === 'failed') clearFailure(status)
 	feeds.set(name, status)
 }
 

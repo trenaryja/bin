@@ -56,7 +56,7 @@ const ensureServer = async (serial: string, id: string, owned: readonly string[]
 	pushed.add(serial)
 }
 
-/** Removes the jars a killed session left behind, never one a running server (this Mac's or another's) holds, nor one of `owned` (this process's runs, whose server may be down at this instant). */
+/** Removes the jars a killed session left behind, never one a running server (this computer's or another's) holds, nor one of `owned` (this process's runs, whose server may be down at this instant). */
 const sweepJars = async (serial: string, owned: readonly string[]) => {
 	const [listing, ps] = await Promise.all([
 		adb$`adb -s ${serial} shell ls /data/local/tmp`.nothrow().quiet(),
@@ -86,7 +86,7 @@ const sweepJars = async (serial: string, owned: readonly string[]) => {
 const removeServer = (serial: string, id: string) =>
 	adb$`adb -s ${serial} shell rm -f ${deviceJars(id)}`.nothrow().quiet()
 
-/** Refuses a phone where another server (another `hwio up`, this Mac or another) already streams any of `streams`: two servers evict each other's cameras in a loop (measured: both runs restart every few seconds and neither streams). `own` is this runner's id, whose dying predecessor may still be exiting. */
+/** Refuses a phone where another server (another `hwio up`, this computer or another) already streams any of `streams`: two servers evict each other's cameras in a loop (measured: both runs restart every few seconds and neither streams). `own` is this runner's id, whose dying predecessor may still be exiting. */
 const assertFree = async (serial: string, streams: readonly Stream[], own: string) => {
 	const ps = await adb$`adb -s ${serial} shell ps -A -o PID,STIME,ARGS`.nothrow().quiet()
 	for (const line of ps.text().split('\n')) {
@@ -96,7 +96,7 @@ const assertFree = async (serial: string, streams: readonly Stream[], own: strin
 		const clash = running?.streams.filter((stream) => streams.includes(stream))
 		if (running && running.scid !== own && clash && clash.length > 0)
 			throw new Error(
-				`${clash.join(' + ')} already streaming from another \`hwio up\` (since ${match[2]}, this Mac or another) — stop that one first; if it's gone, \`adb -s ${serial} shell kill ${match[1]}\``,
+				`${clash.join(' + ')} already streaming from another \`hwio up\` (since ${match[2]}, this computer or another) — stop that one first; if it's gone, \`adb -s ${serial} shell kill ${match[1]}\``,
 			)
 	}
 }
@@ -285,7 +285,7 @@ const afterRefusal = (
 	return kept
 }
 
-/** One phone's server process for one group (its cameras, its mic, its screen or the sound it plays), re-targetable while it runs: `set` restarts it with other streams, or stops it on none. Its id stays fixed for the runner's life, so OBS sources and viewers keep their address; each attempt resolves the phone anew, so a phone back on a new ip:port is found again. */
+/** One phone's server process for one group (its cameras, its mic, its screen or the sound it plays), re-targetable while it runs: `set` restarts it with other streams, or stops it on none. Its id stays fixed for the runner's life, so its readers stay put; each attempt resolves the phone anew, so a phone back on a new ip:port is found again. */
 export const phoneGroup = ({
 	phone,
 	resolve,

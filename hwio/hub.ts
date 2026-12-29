@@ -13,8 +13,12 @@ const REDIAL_MS = 500
 /** The window a feed's arriving frame rate is counted over: long enough to smooth Wi-Fi bursts, short enough to show a stall. */
 const RATE_WINDOW_MS = 2000
 
-/** One reader of a feed. `frame` gets each access unit, demuxed; `packets` gets the raw MPEG-TS as it arrives; `drop` hears that the phone connection ended (a restart, a stall), after which a new one starts a fresh stream. */
-export type Tap = { frame?: (frame: Frame) => void; packets?: (packets: Uint8Array) => void; drop?: () => void }
+/** One reader of a feed. `frame` gets each access unit, demuxed; `packets` gets the raw MPEG-TS as it arrives; each also hears which feed it came from, a backup's while failover stands in; `drop` hears that the phone connection ended (a restart, a stall) or the feed changed, after which a fresh stream starts. */
+export type Tap = {
+	frame?: (frame: Frame, from: string) => void
+	packets?: (packets: Uint8Array, from: string) => void
+	drop?: () => void
+}
 
 /** `arrivals` cut to the last `RATE_WINDOW_MS`, in place. */
 const recent = (arrivals: number[]) => {
@@ -48,10 +52,10 @@ export const feedHub = (
 			recent(entry.arrivals).push(atMs)
 			landed?.(name, frame, atMs, first)
 			first = false
-			for (const tap of entry.taps) tap.frame?.(frame)
+			for (const tap of entry.taps) tap.frame?.(frame, name)
 		})
 		const split = tsPackets((packets) => {
-			for (const tap of entry.taps) tap.packets?.(packets)
+			for (const tap of entry.taps) tap.packets?.(packets, name)
 		})
 		socket.on('data', (chunk: Buffer) => {
 			demux(chunk)
@@ -113,7 +117,7 @@ export const recentBytes = (windowMs: number) => {
 
 /** Feed `name` as MPEG-TS that plays from its first byte, rejoining at a join point after each phone reconnect or once the reader falls `BACKLOG_MS` behind; with `mic`, the camera's picture and that mic's sound come as one program (`avMuxer`) and the picture never waits on the mic. */
 export const rawStream = (
-	hub: FeedHub,
+	tap: FeedHub['tap'],
 	name: string,
 	{ mic, onCancel = R.doNothing() }: { mic?: string; onCancel?: () => void } = {},
 ) => {
@@ -122,6 +126,7 @@ export const rawStream = (
 		{
 			start: (controller) => {
 				let joined = false
+				let own = true
 				const backlog = recentBytes(BACKLOG_MS)
 				const muxer = mic ? avMuxer({ video: SERVER.pid('back'), audio: SERVER.pid(MIC) }) : undefined
 				const leave = () => {
@@ -129,8 +134,9 @@ export const rawStream = (
 					muxer?.rejoin()
 				}
 				untaps.push(
-					hub.tap(name, {
-						packets: (packets) => {
+					tap(name, {
+						packets: (packets, from) => {
+							own = from === name
 							if ((controller.desiredSize ?? 0) < -backlog(performance.now(), packets.byteLength)) leave()
 							const run = muxer ? muxer.video(packets) : packets
 							const at = joined ? 0 : joinOffset(run)
@@ -143,9 +149,10 @@ export const rawStream = (
 				)
 				if (mic && muxer)
 					untaps.push(
-						hub.tap(mic, {
+						tap(mic, {
 							packets: (packets) => {
-								const run = joined ? muxer.audio(packets) : undefined
+								// A backup's picture is on another device's clock, so this mic would play out of step beside it.
+								const run = joined && own ? muxer.audio(packets) : undefined
 								if (run?.length) controller.enqueue(run)
 							},
 							drop: muxer.rejoin,

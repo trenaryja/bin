@@ -1,4 +1,4 @@
-import { type Canvas, type Feed, type Group, groupOf, HEADLESS_CANVAS, type Held, isAudio, type Stream } from './core'
+import { AUTO, type Feed, type Group, groupOf, type Held, isAudio, type Picture, type Stream } from './core'
 import { groupKey, wanted } from './recover'
 import type { FeedState, FeedStatus } from './status'
 
@@ -8,26 +8,26 @@ const HOLDING: ReadonlySet<FeedState> = new Set(['live', 'retrying'])
 type Encoding = Pick<FeedStatus, 'state' | 'chosen'> & { feed: Feed }
 const pictureOn = (phone: string, feeds: Iterable<Encoding>) =>
 	[...feeds].filter(({ feed }) => feed.phone === phone && !isAudio(feed.stream))
-const longShort = ({ width, height }: Pick<Canvas, 'width' | 'height'>) =>
+const longShort = ({ width, height }: Pick<Picture, 'width' | 'height'>) =>
 	[Math.max(width, height), Math.min(width, height)] as const
 /**
  * The encoder a starting feed counts as: the most its group's next start may ask for (`ceiling`, its size and fps bounds), since its last choice is from a run it left (a turn, a changed set, a step up) and its next may be larger.
- * - An axis past the most every phone was measured holding per camera (`HEADLESS_CANVAS`) counts at that, or at its last choice where larger: `max` asks 4x the canvas at 1000 fps, which no encoder takes, so the server would count it as all of one and refuse.
+ * - An axis past the most every phone was measured holding per camera (`AUTO`) counts at that, or at its last choice where larger: `max` asks 4x that at 1000 fps, which no encoder takes, so the server would count it as all of one and refuse.
  * - Upright like its last choice (a screen held portrait), else like the ceiling.
  */
 export const requestedHeld = (
 	stream: Stream,
-	ceiling: Canvas,
-	chosen?: Pick<Canvas, 'width' | 'height' | 'fps'>,
+	ceiling: Picture,
+	chosen?: Pick<Picture, 'width' | 'height' | 'fps'>,
 ): Held => {
 	const [long, short] = longShort(ceiling)
 	const [lastLong, lastShort] = chosen ? longShort(chosen) : [0, 0]
-	const [measuredLong, measuredShort] = longShort(HEADLESS_CANVAS)
+	const [measuredLong, measuredShort] = longShort(AUTO)
 	const side = {
 		long: Math.min(long, Math.max(lastLong, measuredLong)),
 		short: Math.min(short, Math.max(lastShort, measuredShort)),
 	}
-	const fps = Math.min(ceiling.fps, Math.max(chosen?.fps ?? 0, HEADLESS_CANVAS.fps))
+	const fps = Math.min(ceiling.fps, Math.max(chosen?.fps ?? 0, AUTO.fps))
 	const upright = (chosen ?? ceiling).height > (chosen ?? ceiling).width
 	const [width, height] = upright ? [side.short, side.long] : [side.long, side.short]
 	return { stream, width, height, fps, starting: true }
@@ -36,7 +36,7 @@ export const requestedHeld = (
 export const heldBeside = (
 	{ phone, group }: { phone: string; group: Group },
 	feeds: Iterable<Encoding>,
-	ceiling: (group: Group) => Canvas,
+	ceiling: (group: Group) => Picture,
 ): Held[] =>
 	pictureOn(phone, feeds)
 		.filter(({ feed }) => groupOf(feed.stream) !== group)
@@ -107,7 +107,7 @@ export const encoderSeam = (
 		returns,
 	}: {
 		feeds: ReadonlyMap<string, FeedStatus>
-		ceiling: (phone: string, group: Group) => Canvas
+		ceiling: (phone: string, group: Group) => Picture
 		returns: (feed: Feed) => boolean
 	},
 	restart: (phone: string, group: Group, due: () => Due) => void,

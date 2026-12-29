@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { type Canvas, type Feed, feedName, type Group } from './core'
+import { type Feed, feedName, type Group, type Picture } from './core'
 import { comesBack, type Due, encoderSeam, heldBeside, requestedHeld, stepsUp } from './encoderSeam'
 import type { FeedState, FeedStatus } from './status'
 
@@ -13,16 +13,16 @@ const onPhone = (stream: string, state: FeedState, chosen?: FeedStatus['chosen']
 	state,
 	...(chosen && { chosen }),
 })
-/** `auto` on a 1080p60 OBS canvas: what each group asks for. */
-const canvas = (): Canvas => fhd
+/** `auto` for every group. */
+const auto = (): Picture => fhd
 const heldNames = (group: Group, feeds: FeedStatus[]) =>
-	heldBeside({ phone: 'a', group }, feeds, canvas).map(({ stream }) => stream)
+	heldBeside({ phone: 'a', group }, feeds, auto).map(({ stream }) => stream)
 
 describe('the encoder budget', () => {
 	test("a starting screen counts the phone's cameras, and the cameras the screen; a sound counts toward none", () => {
 		const cameras = [onPhone('back', 'live', fhd), onPhone('tele', 'live', fhd)]
 		const live = [...cameras, onPhone('screen', 'live', tall), onPhone('mic', 'live'), onPhone('screen-audio', 'live')]
-		expect(heldBeside({ phone: 'a', group: 'screen' }, live, canvas)).toEqual(
+		expect(heldBeside({ phone: 'a', group: 'screen' }, live, auto)).toEqual(
 			['back', 'tele'].map((stream) => ({ stream, ...fhd })),
 		)
 		expect(heldNames('camera', live)).toEqual(['screen'])
@@ -31,10 +31,10 @@ describe('the encoder budget', () => {
 		const stale = { width: 1280, height: 720, fps: 30 }
 		const cameras = [onPhone('back', 'starting', stale), onPhone('tele', 'starting', stale)]
 		expect(
-			heldBeside({ phone: 'a', group: 'screen' }, [...cameras, onPhone('screen', 'starting', tall)], canvas),
+			heldBeside({ phone: 'a', group: 'screen' }, [...cameras, onPhone('screen', 'starting', tall)], auto),
 		).toEqual(['back', 'tele'].map((stream) => ({ stream, ...fhd, starting: true })))
 		expect(
-			heldBeside({ phone: 'a', group: 'camera' }, [...cameras, onPhone('screen', 'starting', tall)], canvas),
+			heldBeside({ phone: 'a', group: 'camera' }, [...cameras, onPhone('screen', 'starting', tall)], auto),
 		).toEqual([{ stream: 'screen', ...tallWithin, starting: true }])
 		expect(heldNames('screen', [onPhone('back', 'starting')])).toEqual(['back'])
 		expect(heldNames('camera', [onPhone('screen', 'retrying', tall)])).toEqual(['screen'])
@@ -110,7 +110,7 @@ describe('stepping back up', () => {
 const refused = (stream: string, beside: string[]): FeedStatus => ({ ...onPhone(stream, 'failed'), error: '', beside })
 const refusedScreen = (beside = ['back', 'tele']) => refused('screen', beside)
 const hd = { width: 1280, height: 720, fps: 30 }
-const settledCameras = (chosen: Canvas) => ['back', 'tele'].map((stream) => onPhone(stream, 'live', chosen))
+const settledCameras = (chosen: Picture) => ['back', 'tele'].map((stream) => onPhone(stream, 'live', chosen))
 
 describe('a feed refused beside other encoders', () => {
 	test('comes back once every stream its refusal names stopped, and nothing else there is starting', () => {
@@ -151,7 +151,7 @@ describe('a feed refused beside other encoders', () => {
 const seamOver = (statuses: FeedStatus[]) => {
 	const feeds = new Map(statuses.map((status) => [feedName(status.feed), status]))
 	const queue: { group: string; due: () => Due }[] = []
-	const seam = encoderSeam({ feeds, ceiling: canvas, returns: none }, (phone, group, due) => {
+	const seam = encoderSeam({ feeds, ceiling: auto, returns: none }, (phone, group, due) => {
 		queue.push({ group: `${phone} ${group}`, due })
 	})
 	/** Each due restart, as its group and the refused streams that come back with it. */
