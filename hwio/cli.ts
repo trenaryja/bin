@@ -242,7 +242,9 @@ const completeWords = async (words: string[]) => {
 	// A broken config file must not break Tab: it refuses once the command runs.
 	const config = await Promise.try(() => loadConfig(configPath())).catch((): ConfigFile => ({}))
 	const resolve = (flag === -1 ? undefined : words[flag + 1]) ?? resolveOptions(config, {}).resolve
-	const phones = isCommand(words[0]) && FEED_COMMANDS.has(words[0]) ? await fleetNames(resolve) : []
+	const [command] = words
+	const takesPhones = isCommand(command) && (command === 'orient' || FEED_COMMANDS.has(command))
+	const phones = takesPhones ? await fleetNames(resolve) : []
 	for (const candidate of complete(words, phones)) console.log(candidate)
 }
 
