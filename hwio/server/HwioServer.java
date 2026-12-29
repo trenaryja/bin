@@ -108,7 +108,7 @@ public final class HwioServer {
     String relay = options.getOrDefault("relay", "auto");
     String codecName = options.getOrDefault("codec", "auto");
     if (!Arrays.asList("auto", "h264", "hevc").contains(codecName)) fail(EXIT_UNSUPPORTED, "codec is auto, h264 or hevc, not " + codecName + "; " + usage);
-    if (codecName.equals("hevc") || codecName.equals("auto") && hasEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC)) mime = MediaFormat.MIMETYPE_VIDEO_HEVC;
+    if (codecName.equals("hevc") || codecName.equals("auto") && hasEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC, true)) mime = MediaFormat.MIMETYPE_VIDEO_HEVC;
     dynamicRangeAsked = options.getOrDefault("dynamic-range", "sdr");
     if (!dynamicRangeAsked.equals("auto") && DynamicRange.named(dynamicRangeAsked) == null)
       fail(EXIT_UNSUPPORTED, "dynamic-range is sdr, auto, hlg, hdr10 or hdr10+, not " + dynamicRangeAsked + "; " + usage);
@@ -192,7 +192,7 @@ public final class HwioServer {
   static final double MAX_LOAD =
       System.getenv("HWIO_MAX_LOAD") != null ? Double.parseDouble(System.getenv("HWIO_MAX_LOAD")) : Double.POSITIVE_INFINITY;
 
-  /** The format every picture stream is encoded in, {@code codec=}: H.264 ({@code h264}) or HEVC ({@code hevc}); {@code auto}, the default, is HEVC where the phone has an encoder for it. */
+  /** The format every picture stream is encoded in, {@code codec=}: H.264 ({@code h264}) or HEVC ({@code hevc}); {@code auto}, the default, is HEVC where the phone encodes it in hardware. */
   static volatile String mime = MediaFormat.MIMETYPE_VIDEO_AVC;
 
   /** The dynamic range every camera is asked to stream in, {@code dynamic-range=}: {@code sdr} (8-bit), a 10-bit profile by name, or {@code auto}, the first of {@link DynamicRange#TEN_BIT} the camera and encoder carry, else standard. */
@@ -268,9 +268,9 @@ public final class HwioServer {
     }
   }
 
-  private static boolean hasEncoder(String type) {
+  private static boolean hasEncoder(String type, boolean hardware) {
     for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos())
-      if (info.isEncoder() && Arrays.asList(info.getSupportedTypes()).contains(type)) return true;
+      if (info.isEncoder() && (!hardware || info.isHardwareAccelerated()) && Arrays.asList(info.getSupportedTypes()).contains(type)) return true;
     return false;
   }
 
@@ -508,7 +508,7 @@ public final class HwioServer {
           .put("facing", lens.facing).put("equivalentMm", Math.round(lens.equivalentMm)).put("zoom", Math.round(lens.zoom * 100) / 100.0));
     JSONObject encoders = new JSONObject();
     for (String[] codec : new String[][] {{"h264", MediaFormat.MIMETYPE_VIDEO_AVC, "AVCProfile"}, {"hevc", MediaFormat.MIMETYPE_VIDEO_HEVC, "HEVCProfile"}}) {
-      if (!hasEncoder(codec[1])) continue;
+      if (!hasEncoder(codec[1], false)) continue;
       MediaCodec probe = MediaCodec.createEncoderByType(codec[1]);
       Set<String> names = new TreeSet<>();
       for (MediaCodecInfo.CodecProfileLevel level : probe.getCodecInfo().getCapabilitiesForType(codec[1]).profileLevels)
