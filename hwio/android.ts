@@ -155,7 +155,11 @@ const launch = async (
 	command: string[],
 	log: Log,
 	signal: AbortSignal,
-	on: { refused: (refusal: Refusal) => void; display: (stream: string, off: boolean) => void },
+	on: {
+		refused: (refusal: Refusal) => void
+		display: (stream: string, off: boolean) => void
+		settled: (stream: string) => void
+	},
 ) => {
 	// An abort that landed during the awaits before this never reaches a listener added after it: the server would run with nothing left to stop it, and the next run would wait on it forever (seen: `hwio on` hung behind a quick off/on).
 	signal.throwIfAborted()
@@ -210,6 +214,8 @@ const launch = async (
 			else if (!clock.heard(line)) {
 				const display = displayOf(line)
 				if (display) on.display(display.stream, display.off)
+				const settled = SERVER.settled(line)
+				if (settled) on.settled(settled)
 				const camera = SERVER.chosen(line)
 				if (camera) chosen.set(camera.stream, camera)
 				const route = SERVER.path(line)
@@ -337,6 +343,7 @@ const phoneGroup = ({
 				const server = await launch(command(serial), once, signal, {
 					refused: (refusal) => onRefused(running, refusal),
 					display: (stream, off) => onState([stream], { state: 'display', off }),
+					settled: (stream) => onState([stream], { state: 'settled' }),
 				})
 				for (const stream of streams) live.add(stream)
 				send = server.send

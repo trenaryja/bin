@@ -379,6 +379,8 @@ export const SERVER = {
 		const needs = match[3] === 'turn' ? 'turn' : match[3] === 'clock' ? 'clock' : undefined
 		return { stream: match[1], path, needs } as const
 	},
+	/** A camera's `<stream> settled` line, printed once its exposure has settled -> the stream. */
+	settled: (line: string) => /^([a-z][a-z0-9-]*) settled$/.exec(line)?.[1],
 	/** Exit codes: the request can never work on this phone, a screen or its sound the phone can't provide included (don't retry; the feed fails naming the cause); `orient=follow` saw a turn, or the screen's display turned or changed size (restart now); another app took a camera (restart now: the next run waits for it to let go); the hardware took the request but couldn't run it, an encoder failing or a session the camera wouldn't configure (step down a notch and restart). */
 	exit: { unsupported: 3, turned: 4, taken: 5, overloaded: 6 },
 	/** Printed on its own line just before an `unsupported` exit that the phone's other groups' encoders (`Held`) left no room for: `<beside> <stream>,…`, the streams it was refused beside (`HwioServer.Held.refusal`). */

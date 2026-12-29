@@ -14,6 +14,8 @@ export type GroupState =
 	| { state: 'starting' | 'stopped' }
 	| { state: 'live'; serial: string; chosen: ReadonlyMap<Stream, Chosen> }
 	| { state: 'display'; off: boolean }
+	/** A camera's exposure settled, possibly before its group is live. */
+	| { state: 'settled' }
 	| { state: 'retrying'; error: string; retryInMs: number }
 	| { state: 'failed'; error: string; beside?: Stream[] }
 

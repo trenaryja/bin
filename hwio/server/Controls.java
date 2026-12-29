@@ -463,6 +463,13 @@ final class Controls {
     return kept;
   }
 
+  /** Whether the frame {@code result} is of has the exposure its camera was after: set by hand, or found by the camera itself. */
+  static boolean exposed(CaptureResult result) {
+    Integer mode = result.get(CaptureResult.CONTROL_AE_MODE), state = result.get(CaptureResult.CONTROL_AE_STATE);
+    return mode != null && mode == CaptureResult.CONTROL_AE_MODE_OFF || state == null
+        || state != CaptureResult.CONTROL_AE_STATE_INACTIVE && state != CaptureResult.CONTROL_AE_STATE_SEARCHING;
+  }
+
   /** Takes in a frame's result: the camera's own exposure and focus. True when a waiting manual exposure can now apply. */
   boolean observe(CaptureResult result) {
     seenIso = result.get(CaptureResult.SENSOR_SENSITIVITY);

@@ -16,6 +16,10 @@ export const applyGroupState = (
 			status.displayOff = state.off || undefined
 			continue
 		}
+		if (state.state === 'settled') {
+			status.settled = true
+			continue
+		}
 		// A run stopping leaves a feed it gave up on failed: the failure is the news, not the stop.
 		if (state.state === 'stopped' && status.state === 'failed') continue
 		status.state = state.state === 'stopped' ? (wanted(status) ? 'starting' : 'off') : state.state
@@ -24,6 +28,6 @@ export const applyGroupState = (
 		const camera = state.state === 'live' ? state.chosen.get(status.feed.stream) : undefined
 		if (camera) chosen.set(feedName(status.feed), camera)
 		status.chosen = chosen.get(feedName(status.feed))
-		if (state.state !== 'live') status.displayOff = undefined
+		if (state.state !== 'live') status.displayOff = status.settled = undefined
 	}
 }

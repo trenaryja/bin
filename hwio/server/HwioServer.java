@@ -879,10 +879,11 @@ public final class HwioServer {
     /** The picture settings every request carries; set once the session is configured. */
     private Controls controls;
     private String glass;
+    private boolean settled;
     /** Whether the one {@code wide} output streams through its default camera at 1× rather than its physical id, for the high-speed session only that reaches; each frame is checked to come from its glass. */
     private boolean throughDefault;
 
-    /** Moves the settings' eases on once per frame, so motion is locked to the frames, and logs each change of glass. */
+    /** Moves the settings' eases on once per frame, so motion is locked to the frames, logs each change of glass, and says {@code <name> settled} ({@code SERVER.settled} in core.ts) once the first exposure is found. */
     private final CameraCaptureSession.CaptureCallback frames = new CameraCaptureSession.CaptureCallback() {
       @Override
       public void onCaptureCompleted(CameraCaptureSession session, CaptureRequest request, TotalCaptureResult result) {
@@ -893,6 +894,10 @@ public final class HwioServer {
         if (now != null && !now.equals(glass)) {
           if (glass != null) System.err.printf("camera %s now on %s glass at %.2fx%n", id, now, controls.zoomNow());
           glass = now;
+        }
+        if (!settled && Controls.exposed(result)) {
+          settled = true;
+          for (Output output : outputs) System.out.println(output.name + " settled");
         }
         if (controls.observe(result) | controls.step()) send();
       }

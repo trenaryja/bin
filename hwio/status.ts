@@ -24,6 +24,8 @@ export const FeedStatus = z.object({
 			path: z.enum(['direct', 'relay']).optional(),
 		})
 		.optional(),
+	/** A camera's exposure has settled since it started: a picture from before it can be dark. */
+	settled: z.boolean().optional(),
 	/** Frames per second arriving here, while anything reads it: below `chosen.fps` means Wi-Fi or the phone can't keep up. */
 	arriving: z.number().optional(),
 	latency: Latency.optional(),

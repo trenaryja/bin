@@ -5,9 +5,21 @@ import { CLOCK } from './clock'
 import { computerClock } from './computer'
 import { COMPUTER } from './computerName'
 import { controlSession, sessionEventsFrom, sessionRunning, streamFromSession } from './control'
-import { AUTO, type Feed, feedSpec, groupOf, isAudio, LOCAL, parseStreamOptions, type UpOptions } from './core'
+import {
+	AUTO,
+	type Feed,
+	feedSpec,
+	groupOf,
+	isAudio,
+	LOCAL,
+	parseStreamOptions,
+	SERVER,
+	type Stream,
+	type UpOptions,
+} from './core'
 import type { Devices } from './devices'
 import type { Log } from './log'
+import { tsDemuxer } from './mpegts'
 import { startSession } from './session'
 import { formatEvent, type SessionStatus } from './status'
 import { toolPath } from './tools'
@@ -25,16 +37,22 @@ export const stopSignal = () => {
 /** What a pipe verb reads its feed with: the feed's device's options, every device, and where to log. */
 export type PipeSetup = { options: UpOptions; devices: Devices; log: Log }
 
-/** Says of a feed being opened what another hwio reading it needs: the size it streams at (`SERVER.chosen`), or why it doesn't. */
+/** Says of a feed being opened what another hwio reading it needs: the size it streams at (`SERVER.chosen`) and that its camera's exposure settled (`SERVER.settled`), or why it doesn't stream. */
 const tellReader = async (
 	feed: Feed,
 	status: () => SessionStatus | Promise<SessionStatus>,
 	{ log, signal }: { log: Log; signal: AbortSignal },
 ) => {
+	let told = false
 	while (!signal.aborted) {
-		const { state, error, chosen } = statusIn(await status(), feed) ?? {}
+		const { state, error, chosen, settled } = statusIn(await status(), feed) ?? {}
 		if (error) return void log(error, { level: 'error' })
-		if (state === 'live') return chosen && void log(`${feed.stream} ${chosen.width}x${chosen.height} ${chosen.fps}fps`)
+		if (state === 'live' && !told) {
+			told = true
+			if (chosen) log(`${feed.stream} ${chosen.width}x${chosen.height} ${chosen.fps}fps`)
+		}
+		if (told && settled) return void log(`${feed.stream} settled`)
+		if (told && groupOf(feed.stream) !== 'camera') return
 		await Bun.sleep(100)
 	}
 }
@@ -47,31 +65,54 @@ const openFeed = async (
 ) => {
 	const port = Number(options.port)
 	if (await sessionRunning(port)) {
-		if (tell) void tellReader(feed, () => controlSession(port), { log, signal }).catch(() => {})
-		const body = await streamFromSession(port, feed, sound, signal)
-		return { body, close: () => body.cancel().catch(() => {}) }
+		const status = () => controlSession(port)
+		if (tell) void tellReader(feed, status, { log, signal }).catch(() => {})
+		const body = streamFromSession(port, feed, sound, signal)
+		return { body, status, close: () => body.then((video) => video.cancel()).catch(() => {}) }
 	}
 	const stream = parseStreamOptions(options, AUTO)
 	const session = startSession({ devices, options: () => stream, log })
-	const body = await session.stream(feed, { sound })
+	const body = session.stream(feed, { sound })
 	if (tell) void tellReader(feed, session.status, { log, signal })
 	return {
 		body,
+		status: session.status,
 		close: async () => {
-			await body.cancel().catch(() => {})
+			await body.then((video) => video.cancel()).catch(() => {})
 			await session.close()
 		},
 	}
 }
 
-/** Seconds into a camera's first run that its picture is worth keeping: a Mac's opens near black and reaches 90% of its brightness in 0.25 s (measured). */
-const SETTLE_S = 0.5
+/** Whether `feed`'s picture is worth keeping yet: its camera's exposure settled, or a backup's shows in its place. Throws why it never will be. */
+const isSettled = async (feed: Feed, status: () => SessionStatus | Promise<SessionStatus>) => {
+	const { state, error, settled, showing } = statusIn(await status(), feed) ?? {}
+	if (state === 'failed') throw new Error(error)
+	return Boolean(settled ?? showing) || (state === 'live' && groupOf(feed.stream) !== 'camera')
+}
 
-/** Whether `feed` already streams in a `hwio up` running on `port`. */
-const isLive = (feed: Feed, port: number) =>
-	controlSession(port)
-		.then((status) => statusIn(status, feed)?.state === 'live')
-		.catch(() => false)
+/** `opening`'s picture whole, once `ready`, and how many seconds into it the newest frame is: frames can arrive in a burst, so the clock here doesn't say. */
+const heldUntil = async (
+	opening: Promise<ReadableStream<Uint8Array>>,
+	{ stream, ready, signal }: { stream: Stream; ready: () => Promise<boolean>; signal: AbortSignal },
+) => {
+	const seenUs: number[] = []
+	const write = tsDemuxer(SERVER.pid(stream), true, ({ ptsUs }) => void seenUs.push(ptsUs))
+	const holding = opening.then((body) => {
+		const [held, flowing] = body.tee()
+		void flowing.pipeTo(new WritableStream({ write }), { signal }).catch(() => {})
+		return held
+	})
+	const waiting = async () => {
+		while (!(await ready()) || seenUs.length === 0) {
+			await Bun.sleep(50)
+			signal.throwIfAborted()
+		}
+	}
+	const [held] = await Promise.all([holding, waiting()])
+	const [firstUs = 0] = seenUs
+	return { held, earlyS: Math.max(0, (seenUs.at(-1) ?? 0) - firstUs) / 1e6 }
+}
 
 /** Whether `error` is the reader of stdout going away (`| head`, a closed player): the pipe's normal end, not a failure. */
 const isClosedPipe = (error: unknown) =>
@@ -99,7 +140,7 @@ export const catFeed = async (feed: Feed, { mute, clock }: { mute: boolean; cloc
 	if (clock) void answerClock(over.signal).finally(() => over.abort())
 	try {
 		const { body, close } = await openFeed(feed, setup, { sound: !mute, tell: clock, signal })
-		await pipeline(Readable.fromWeb(body), process.stdout, { signal }).finally(close)
+		await body.then((video) => pipeline(Readable.fromWeb(video), process.stdout, { signal })).finally(close)
 	} catch (error) {
 		if (!signal.aborted && !isClosedPipe(error)) throw error
 	} finally {
@@ -107,10 +148,10 @@ export const catFeed = async (feed: Feed, { mute, clock }: { mute: boolean; cloc
 	}
 }
 
-/** The first picture of `body`, MPEG-TS, `settle` seconds in, as ffmpeg writes a `format`; fails once `signal` aborts. */
+/** The first picture of `body`, MPEG-TS, `earlyS` seconds in, as ffmpeg writes a `format`; fails once `signal` aborts. */
 const decodeFrame = async (
 	body: ReadableStream<Uint8Array>,
-	{ format, settle, signal }: { format: 'jpg' | 'png'; settle: number; signal: AbortSignal },
+	{ format, earlyS, signal }: { format: 'jpg' | 'png'; earlyS: number; signal: AbortSignal },
 ) => {
 	const decoder = Bun.spawn(
 		[
@@ -126,7 +167,7 @@ const decodeFrame = async (
 			'-i',
 			'pipe:0',
 			'-ss',
-			String(settle),
+			String(earlyS),
 			'-frames:v',
 			'1',
 			'-f',
@@ -166,10 +207,20 @@ export const snapFeed = async (
 	const stopped = stopSignal()
 	const late = AbortSignal.timeout(timeoutS * 1000)
 	const signal = AbortSignal.any([stopped, late])
-	const settle = groupOf(feed.stream) === 'camera' && !(await isLive(feed, Number(setup.options.port))) ? SETTLE_S : 0
+	// Under a flickering light an exposure may never settle: a picture beats none.
+	const patience = AbortSignal.timeout(timeoutS * 500)
+	const done = new AbortController()
+	const reading = AbortSignal.any([signal, done.signal])
 	try {
-		const { body, close } = await openFeed(feed, setup, { signal })
-		process.stdout.write(await decodeFrame(body, { format, settle, signal }).finally(close))
+		const { body, status, close } = await openFeed(feed, setup, { signal: reading })
+		const ready = async () => (await isSettled(feed, status)) || patience.aborted
+		const picture = await heldUntil(body, { stream: feed.stream, ready, signal: reading })
+			.then(({ held, earlyS }) => decodeFrame(held, { format, earlyS, signal }))
+			.finally(() => {
+				done.abort()
+				return close()
+			})
+		process.stdout.write(picture)
 	} catch (error) {
 		if (stopped.aborted) return
 		if (!late.aborted) throw error

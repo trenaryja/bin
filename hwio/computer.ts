@@ -1,6 +1,6 @@
 import * as R from 'remeda'
 import type { ClockOffset } from './clock'
-import { isAudio, MIC, SCREEN, SERVER, type Stream, type StreamOptions } from './core'
+import { groupOf, isAudio, MIC, SCREEN, SERVER, type Stream, type StreamOptions } from './core'
 import type { Chosen, Driver, GroupArgs } from './driver'
 import type { Encoder } from './encoders'
 import { ffmpegArgs, PACKED } from './ffmpeg'
@@ -178,20 +178,27 @@ const planStream = async (system: Platform, stream: Stream, options: StreamOptio
 	}
 }
 
+/** A computer's camera doesn't say when its exposure settled: a Mac's opens near black and reaches 90% of its brightness in 250 ms (measured). */
+const SETTLE_MS = 500
+
 /** One of this computer's streams, from an ffmpeg of its own. */
 const runStream =
 	(system: () => Platform): StreamRun =>
-	async ({ stream, options, log, signal, onLive }) => {
+	async ({ stream, options, log, signal, onLive, onSettled }) => {
 		const { command, chosen } = await planStream(system(), stream, options, log)
 		const child = Bun.spawn(command, { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
 		const errors = new Response(child.stderr).text()
+		let settling: Timer | undefined
 		await streamFrom(child, {
 			signal,
 			silentMs: SILENT_MS,
 			stop: () => child.kill(),
-			onLive: (port) => onLive(port, chosen),
+			onLive: (port) => {
+				onLive(port, chosen)
+				if (groupOf(stream) === 'camera') settling = setTimeout(onSettled, SETTLE_MS)
+			},
 			why: async () => /\[(?:error|fatal)\] (.+)/.exec(await errors)?.[1] ?? `ffmpeg exited ${await child.exited}`,
-		})
+		}).finally(() => clearTimeout(settling))
 	}
 
 /** This computer: its own hardware, through ffmpeg. */

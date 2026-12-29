@@ -87,7 +87,7 @@ export const streamFrom = async (
 	}
 }
 
-/** One stream's run: streams until it ends, throwing why, or until `signal` aborts. `onLive` takes the local port it is on, and again whenever what its picture `chosen` is known or changes. */
+/** One stream's run: streams until it ends, throwing why, or until `signal` aborts. `onLive` takes the local port it is on, and again whenever what its picture `chosen` is known or changes; `onSettled`, that a camera's exposure settled. */
 export type StreamRun = (args: {
 	stream: Stream
 	options: StreamOptions
@@ -95,6 +95,7 @@ export type StreamRun = (args: {
 	log: GroupArgs['log']
 	signal: AbortSignal
 	onLive: (port: number, chosen?: Chosen) => void
+	onSettled: () => void
 }) => Promise<void>
 
 /** A computer's group: a process per stream (`run`), each started again when it ends, so turning one on or off never touches another. `clock` is asked only while one streams. */
@@ -122,10 +123,11 @@ export const processGroup = (
 			said.clear()
 			onState([stream], { state: 'live', serial: phone, chosen: new Map(chosen && [[stream, chosen]]) })
 		}
+		const onSettled = () => onState([stream], { state: 'settled' })
 		onState([stream], { state: 'starting' })
 		while (!signal.aborted) {
 			try {
-				await run({ stream, options: asked, log: logOnce, signal, onLive })
+				await run({ stream, options: asked, log: logOnce, signal, onLive, onSettled })
 			} catch (error) {
 				if (stopped()) break
 				logOnce(messageOf(error), { level: 'error' })

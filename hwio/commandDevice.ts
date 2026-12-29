@@ -37,7 +37,7 @@ const catWords = (stream: Stream, { width, height, fps, bitrate, codec }: Stream
 /** One of the other computer's streams, from a `hwio cat --clock` there: its stderr is its log, its size and its clock; closing its stdin ends it. */
 const runStream =
 	(command: string, clocks: Map<Stream, () => ClockOffset | undefined>): StreamRun =>
-	async ({ stream, options, log, signal, onLive }) => {
+	async ({ stream, options, log, signal, onLive, onSettled }) => {
 		// Detached: ssh would ask for a password over the menu, and a Ctrl+C would cut it before the other computer let go of its hardware.
 		const child = Bun.spawn([...wordsOf(command), ...catWords(stream, options)], {
 			stdin: 'pipe',
@@ -62,6 +62,10 @@ const runStream =
 		const heard = (async () => {
 			for await (const line of lines(child.stderr)) {
 				if (!line || clock.heard(line)) continue
+				if (SERVER.settled(line)) {
+					onSettled()
+					continue
+				}
 				const picture = SERVER.chosen(line)
 				if (picture) {
 					chosen = picture
