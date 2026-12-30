@@ -4,8 +4,8 @@ What [vision.md](vision.md) describes and hwio doesn't do yet. An item leaves wh
 
 ## Next
 
-- **The computer's own sound**, each app a feed of its own, beside the whole mix.
-  - macOS: Core Audio taps, by process. Windows: loopback capture, by process. Linux: PipeWire, by app.
+- **The computer's own sound, the rest:** macOS gives each app a feed of its own, Linux the whole mix.
+  - Windows: loopback capture, by process. Linux: PipeWire, by app.
   - One browser tab is out of the system's reach: it takes a browser extension.
 - **Every reading a device gives**, temperatures first, without admin rights where the system allows.
   - Computers: temperatures, fans, battery health, power drawn, load, memory, light, network.
@@ -88,8 +88,9 @@ What scrcpy does and hwio doesn't.
 ## Sound
 
 - Knobs: mic source, channels, sample rate and bitrate.
-- Which sound: one app's audio while the phone still plays it, calls, the mic's other modes. Stereo.
+- Which sound: one app's audio while the phone still plays it, calls, the mic's other modes. Stereo mics.
 - Sound level as a `watch` event.
+- A feed's live bitrate in `status` and `watch`: one stuck low after a bad link shows nowhere today.
 
 ## Quality and config
 

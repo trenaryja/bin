@@ -2,8 +2,9 @@ import { messageOf } from '@trenaryja/config'
 import type { ServerWebSocket } from 'bun'
 import * as R from 'remeda'
 import { z } from 'zod'
+import { COMPUTER } from './computerName'
 import { sessionRunning } from './control'
-import { type Feed, feedSpec, isAudio, parseFeed, parseOrient } from './core'
+import { type Feed, feedSpec, groupOf, isAudio, parseFeed, parseOrient, SOUND } from './core'
 import type { Devices } from './devices'
 import { BACKLOG_MS, recentBytes } from './hub'
 import type { Log } from './log'
@@ -92,7 +93,11 @@ const feedReader =
 const routesOf = ({ session, devices, log }: Served, feedIn: ReturnType<typeof feedReader>): Record<string, Route> => ({
 	'GET /': {
 		help: 'a page of every feed, live; ?feed=<feed>: that feed alone, for a browser or an OBS Browser Source',
-		answer: (_, query) => html(query.has('feed') ? feedPage({ sound: isAudio(feedIn(query).stream) }) : WALL_PAGE),
+		answer: (_, query) => {
+			if (!query.has('feed')) return html(WALL_PAGE)
+			const { phone, stream } = feedIn(query)
+			return html(feedPage({ sound: isAudio(stream), echoes: phone === COMPUTER && groupOf(stream) === SOUND }))
+		},
 	},
 	'GET /ts': {
 		help: '?feed=<feed>[&mic]: that feed as MPEG-TS for any player, `mic` with its sound',

@@ -1,6 +1,6 @@
 import * as R from 'remeda'
 import type { ClockOffset } from './clock'
-import { groupOf, isAudio, MIC, SCREEN, SERVER, type Stream, type StreamOptions } from './core'
+import { groupOf, isAudio, MIC, SCREEN, SERVER, SOUND, type Stream, type StreamOptions } from './core'
 import type { Chosen, Driver, GroupArgs } from './driver'
 import type { Encoder } from './encoders'
 import { ffmpegArgs, PACKED } from './ffmpeg'
@@ -10,8 +10,8 @@ import { processGroup, streamFrom, type StreamRun } from './processGroup'
 import { toolPath } from './tools'
 import { windows } from './windows'
 
-/** One camera, mic or screen of this computer, as its system lists it; `input` is what ffmpeg opens it by, `id` the one the system knows it by for good. */
-export type Source = { kind: 'camera' | 'mic' | 'screen'; input: string; label: string; id?: string }
+/** One camera, mic or screen of this computer, or the sound it plays, whole or one app's, as its system lists it; `input` is what ffmpeg opens it by, `id` the one the system knows it by for good. */
+export type Source = { kind: 'camera' | 'mic' | 'screen' | 'sound'; input: string; label: string; id?: string }
 /** A size a camera or screen streams at, the rates it does there, and how a camera packs it, by ffmpeg's name. */
 export type Mode = { width: number; height: number; minFps?: number; maxFps: number; format?: string }
 
@@ -22,11 +22,11 @@ export type Platform = {
 	sources: () => Promise<Source[]>
 	/** What a camera or screen offers. */
 	modes: (source: Source) => Promise<Mode[]>
-	/** The ffmpeg arguments that open `source`, a picture in `mode`, whether its frames come as RGB, and the filters they need first: each stage of those runs in a thread of its own, which takes ffmpeg 7.1. */
+	/** The ffmpeg arguments that open `source`, a picture in `mode`, whether its frames come as RGB, and the filters they need first: each stage of those runs in a thread of its own, which takes ffmpeg 7.1. `stdin` is what ffmpeg reads where the system reads the source itself. `close` undoes what opening it took, once ffmpeg ended. */
 	input: (
 		source: Source,
 		mode: (Omit<Mode, 'minFps' | 'maxFps'> & { fps: number }) | undefined,
-	) => { args: string[]; isRgb?: boolean; stages?: string[] }
+	) => { args: string[]; isRgb?: boolean; stages?: string[]; stdin?: ReadableStream<Uint8Array>; close?: () => void }
 	encoder: (codec: StreamOptions['codec'], bitrate: number) => Promise<Encoder>
 	clock: () => ClockOffset
 	/** Whether the system lets this app use `source`; `why` says what the person must do. */
@@ -49,11 +49,12 @@ const slug = (label: string) =>
 		.replaceAll(/[^a-z0-9]+/g, '-')
 		.replaceAll(/^-|-$/g, '')
 
-/** Each source under the stream name hwio gives it: screens by number, the main one plain `screen`; a camera or mic by its own name (`mic-macbook-pro`), a second of the same name numbered. */
+/** Each source under the stream name hwio gives it: screens by number, the main one plain `screen`; the whole sound, listed first, plain `sound`; any other by its own name (`mic-macbook-pro`, `sound-music`), a second of the same name numbered. */
 export const nameSources = (sources: readonly Source[]) => {
 	const taken = new Map<Stream, number>()
 	return sources.map((source) => {
-		const base = source.kind === 'screen' ? SCREEN : [source.kind, slug(source.label)].filter(Boolean).join('-')
+		const isPlain = source.kind === SCREEN || (source.kind === SOUND && !taken.has(SOUND))
+		const base = isPlain ? source.kind : [source.kind, slug(source.label)].filter(Boolean).join('-')
 		const count = (taken.get(base) ?? 0) + 1
 		taken.set(base, count)
 		return { ...source, name: count === 1 ? base : `${base}-${count}` }
@@ -131,9 +132,14 @@ const planStream = async (system: Platform, stream: Stream, options: StreamOptio
 	if (!access.allowed) throw new Error(access.why)
 	if (access.why) log(access.why, { level: 'warning' })
 	const start = [toolPath('ffmpeg'), '-hide_banner', '-nostdin', '-nostats', '-loglevel', 'level+error', '-copyts']
-	if (source.kind === 'mic') {
-		const sound = ffmpegArgs({ 'c:a': 'aac', ac: 1, ar: 48_000, 'b:a': '128k' })
-		return { command: [...start, ...system.input(source, undefined).args, ...sound, ...muxer(stream)] }
+	if (isAudio(stream)) {
+		const { args, stdin, close } = system.input(source, undefined)
+		const sound = ffmpegArgs({
+			'c:a': 'aac',
+			ar: 48_000,
+			...(source.kind === MIC ? { ac: 1, 'b:a': '128k' } : { ac: 2, 'b:a': '256k' }),
+		})
+		return { command: [...start, ...args, ...sound, ...muxer(stream)], stdin, close }
 	}
 	const mode = pickMode(await system.modes(source), options)
 	if (!mode) throw new Error(`${stream} offers no size to stream`)
@@ -144,7 +150,7 @@ const planStream = async (system: Platform, stream: Stream, options: StreamOptio
 		sizes: [{ long: Math.max(size.width, size.height), short: Math.min(size.width, size.height) }],
 	}
 	const encoder = await system.encoder(options.codec, options.bitrate || autoBitrate(size))
-	const { args, isRgb, stages = [] } = system.input(source, opened)
+	const { args, isRgb, stages = [], close } = system.input(source, opened)
 	const isScaled = size.width !== opened.width || size.height !== opened.height
 	const scale = [isScaled && `${size.width}:${size.height}`, isRgb && 'out_color_matrix=bt709:out_range=tv']
 	const last = [
@@ -156,6 +162,7 @@ const planStream = async (system: Platform, stream: Stream, options: StreamOptio
 	const graphs = [...stages.slice(0, -1), last.filter(R.isTruthy).join(',')]
 	return {
 		chosen,
+		close,
 		command: [
 			...start,
 			...args,
@@ -185,8 +192,8 @@ const SETTLE_MS = 500
 const runStream =
 	(system: () => Platform): StreamRun =>
 	async ({ stream, options, log, signal, onLive, onSettled }) => {
-		const { command, chosen } = await planStream(system(), stream, options, log)
-		const child = Bun.spawn(command, { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
+		const { command, chosen, stdin = 'ignore', close } = await planStream(system(), stream, options, log)
+		const child = Bun.spawn(command, { stdin, stdout: 'pipe', stderr: 'pipe' })
 		const errors = new Response(child.stderr).text()
 		let settling: Timer | undefined
 		await streamFrom(child, {
@@ -198,7 +205,10 @@ const runStream =
 				if (groupOf(stream) === 'camera') settling = setTimeout(onSettled, SETTLE_MS)
 			},
 			why: async () => /\[(?:error|fatal)\] (.+)/.exec(await errors)?.[1] ?? `ffmpeg exited ${await child.exited}`,
-		}).finally(() => clearTimeout(settling))
+		}).finally(() => {
+			clearTimeout(settling)
+			close?.()
+		})
 	}
 
 /** This computer: its own hardware, through ffmpeg. */

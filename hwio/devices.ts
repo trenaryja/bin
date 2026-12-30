@@ -1,5 +1,4 @@
 import { messageOf } from '@trenaryja/config'
-import * as R from 'remeda'
 import { z } from 'zod'
 import { phoneNames } from './adb'
 import { phoneDriver } from './android'
@@ -7,10 +6,10 @@ import { commandDriver } from './commandDevice'
 import { computerDriver } from './computer'
 import { COMPUTER } from './computerName'
 import { computersIn, type ConfigFile, isPhoneIn } from './config'
-import { COMPUTER_STREAMS, type DeviceStatus, STREAM_NAMES } from './core'
+import { COMPUTER_STREAMS, computerStreams, type DeviceStatus, STREAM_NAMES } from './core'
 
 /** A device and the streams it offers, by the names its feeds go by. */
-export const Offer = z.object({ device: z.string(), streams: z.array(z.string()) })
+export const Offer = z.object({ device: z.string(), streams: z.array(z.string()).readonly() })
 export type Offer = z.infer<typeof Offer>
 
 /** Every device `config` lets hwio reach: this computer, those it gives a `command`, and any other name, a phone over adb that `resolve` finds. */
@@ -38,13 +37,10 @@ export const openDevices = (config: Pick<ConfigFile, 'devices'>, resolve: string
 				computerDriver.hardware().catch(() => undefined),
 				phoneNames(resolve).then((names) => names.filter(isPhone)),
 			])
-			const listed = own && 'streams' in own ? own.streams.map(({ name }) => name) : []
+			const listed = own && 'streams' in own ? computerStreams(own.streams.map(({ name }) => name)) : COMPUTER_STREAMS
 			return [
-				...computers.map((device) => ({
-					device,
-					streams: R.unique([...COMPUTER_STREAMS, ...(device === COMPUTER ? listed : [])]),
-				})),
-				...phones.map((device) => ({ device, streams: [...STREAM_NAMES] })),
+				...computers.map((device) => ({ device, streams: device === COMPUTER ? listed : COMPUTER_STREAMS })),
+				...phones.map((device) => ({ device, streams: STREAM_NAMES })),
 			]
 		},
 	}

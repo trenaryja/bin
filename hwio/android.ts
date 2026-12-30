@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 // Built by build.ts from server/ (`bun run build`); embedded in the compiled binary.
 import serverJar from '../target/android/hwio-server.jar' with { type: 'file' }
-import { adb$, adbEnv, resolvePhone } from './adb'
+import { adb$, adbEnv, resolvePhone, staleJars } from './adb'
 import { CLOCK_EVERY_MS, type ClockOffset, clockPings } from './clock'
 import { type Refusal, refusedSetting } from './controls'
-import { fallbackStreams, PhoneCameras, SERVER, staleJars, type Stream } from './core'
+import { fallbackStreams, PhoneCameras, SERVER, type Stream } from './core'
 import { displayOf } from './display'
 import {
 	type Chosen,

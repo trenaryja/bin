@@ -62,8 +62,9 @@ const codecOf = (unit) => {
  *   as the source's audio (`reroute_audio`). A chunk landing late restarts the schedule; queued audio past what the last
  *   second's jitter needed is shed a chunk a second (a burst had left 70–110 ms queued against the 30 ms aim, measured), and
  *   past `AHEAD` s at once, so a Wi-Fi stall never becomes lasting delay. A browser plays none before a click.
+ * - `echoes`: what this computer plays; a browser on it playing that again would be heard again, and so on. OBS takes it unheard.
  */
-export const feedPage = ({ sound }: { sound: boolean }) => `<!doctype html>
+export const feedPage = ({ sound, echoes }: { sound: boolean; echoes: boolean }) => `<!doctype html>
 <html>
 <head>
 <meta charset="utf-8"><meta name="color-scheme" content="dark"><title>hwio</title><link rel="icon" href="data:,">
@@ -78,7 +79,7 @@ button { position: fixed; inset: 0; border: 0; background: none; font: 14px syst
 <canvas hidden></canvas>
 <button hidden>click to hear</button>
 <script>
-const SOUND = ${sound}, LEAD = 0.03, AHEAD = 0.15, GONE_MS = 3000
+const SOUND = ${sound}, ECHOES = ${echoes} && !('obsstudio' in window), LEAD = 0.03, AHEAD = 0.15, GONE_MS = 3000
 document.title = new URLSearchParams(location.search).get('feed')
 const canvas = document.querySelector('canvas'), button = document.querySelector('button')
 const context = canvas.getContext('2d', { alpha: false })
@@ -100,7 +101,11 @@ const hear = () => {
   audio.onstatechange = () => { button.hidden = audio.state === 'running' }
   audio.onstatechange()
 }
-if (SOUND) hear()
+if (ECHOES) {
+  button.textContent = 'this computer already plays it: playing it here too would echo'
+  button.disabled = true
+  button.hidden = false
+} else if (SOUND) hear()
 button.onclick = () => audio.resume()
 const play = (data) => {
   const now = audio.currentTime
@@ -157,7 +162,8 @@ const reset = () => {
 }
 const decode = (key, timestamp, unit) => {
   if (SOUND) {
-    if (!codec) decoder.configure({ codec: codec = 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 1 })
+    // An ADTS header's channel count.
+    if (!codec) decoder.configure({ codec: codec = 'mp4a.40.2', sampleRate: 48000, numberOfChannels: (unit[2] & 1) << 2 | unit[3] >> 6 })
     return decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp, data: unit }))
   }
   if (waitKey && !key) return
@@ -174,7 +180,7 @@ const decode = (key, timestamp, unit) => {
 }
 let socket
 // Off show, in any of its owner's scenes, a page reads nothing: its device stops, and no copy of a feed is decoded unseen. A browser's hidden tab still plays its sound.
-const away = () => document.hidden && (!SOUND || 'obsstudio' in window)
+const away = () => ECHOES || (document.hidden && (!SOUND || 'obsstudio' in window))
 const open = () => {
   if (socket || away()) return
   socket = new WebSocket('ws://' + location.host + '/ws' + location.search)

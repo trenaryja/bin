@@ -14,10 +14,10 @@ export const deviceOf = (name: string) => (name === LOCAL ? COMPUTER : name)
 export const MIC = 'mic'
 /** The phone's display, streamed like a lens (`server/Screen.java`). */
 export const SCREEN = 'screen'
-/** Everything the phone plays, Android 12+; its speaker goes quiet while captured (`server/PlaybackAudio.java`). */
-export const SCREEN_AUDIO = 'screen-audio'
+/** Everything a device plays. A phone's takes Android 12, and its speaker goes quiet meanwhile (`server/PlaybackAudio.java`). */
+export const SOUND = 'sound'
 
-/** Something a device streams. A computer: `camera` and `mic` (its system's defaults), `screen` (the main one), or one `hwio status` lists, its kind first (`camera-<name>`, `mic-<name>`, `screen-2`). A phone: `mic`, `screen`, `screen-audio`, `back`/`front` (each side's default camera), or a lens named by `HwioServer list` from its focal length against the default's (`wide`, `tele2`, `front-ultrawide`…), so no per-model table. */
+/** Something a device streams. A computer: `camera` and `mic` (its system's defaults), `screen` (the main one), `sound` (all it plays), or one `hwio status` lists, its kind first (`camera-<name>`, `mic-<name>`, `screen-2`, `sound-<app>`). A phone: `mic`, `screen`, `sound`, `back`/`front` (each side's default camera), or a lens named by `HwioServer list` from its focal length against the default's (`wide`, `tele2`, `front-ultrawide`…), so no per-model table. */
 export type Stream = string
 export const STREAM = /^[a-z][a-z0-9-]*$/
 export const isStream = (value: string | undefined): value is Stream => value !== undefined && STREAM.test(value)
@@ -34,8 +34,8 @@ const NAMED = {
 	back: { basic: true, sound: MIC },
 	front: { basic: true, sound: MIC },
 	[MIC]: { basic: true, audio: true, solo: true },
-	[SCREEN]: { solo: true, sound: SCREEN_AUDIO },
-	[SCREEN_AUDIO]: { audio: true, solo: true },
+	[SCREEN]: { solo: true, sound: SOUND },
+	[SOUND]: { audio: true, solo: true },
 } as const satisfies Record<string, StreamKind>
 type Named = keyof typeof NAMED
 const KINDS: ReadonlyMap<Stream, StreamKind> = new Map(Object.entries(NAMED))
@@ -49,7 +49,13 @@ export const STREAM_NAMES: readonly Stream[] = KINDS.keys().toArray()
 export const BASIC_STREAMS: readonly Stream[] = STREAM_NAMES.filter((stream) => KINDS.get(stream)?.basic)
 
 /** The streams every computer names; `hwio status` lists its others. */
-export const COMPUTER_STREAMS: readonly Stream[] = ['camera', MIC, SCREEN]
+export const COMPUTER_STREAMS: readonly Stream[] = ['camera', MIC, SCREEN, SOUND]
+/** Every name a computer's streams go by: those it `listed`, and the ones every computer names of the kinds it has. */
+export const computerStreams = (listed: readonly Stream[]) =>
+	R.unique([
+		...COMPUTER_STREAMS.filter((stream) => listed.some((name) => name === stream || name.startsWith(`${stream}-`))),
+		...listed,
+	])
 /** Whether a device is a phone rather than a computer, which the config file says (`computersIn`). */
 export type IsPhone = (device: string) => boolean
 const namedStreams = (isPhone: boolean) => (isPhone ? STREAM_NAMES : COMPUTER_STREAMS)
@@ -74,19 +80,13 @@ export type Held = { stream: Stream; width: number; height: number; fps: number;
 export const startsAfter = (group: Group): Group | undefined =>
 	group === 'camera' || isAudio(group) ? undefined : 'camera'
 
-/** The sound a picture feed carries in a pipe: a screen its playback audio, where its device streams that; a camera its device's mic; a sound itself has none. */
+/** The sound a picture feed carries in a pipe: a screen what its device plays; a camera its device's mic; a sound itself has none. */
 export const soundOf = ({ phone, stream }: Feed, isPhone: IsPhone): Stream | undefined => {
 	if (isAudio(stream)) return
 	const sound = kindIn(stream)?.sound ?? MIC
 	return namedStreams(isPhone(phone)).includes(sound) ? sound : undefined
 }
 
-/** The jars in a phone's `/data/local/tmp` listing that no running server (`running` ids) holds and no live run of this process (`owned` ids) is about to launch, left by a killed session (measured: 4 pairs on one phone after a night of restarts; a sibling runner's sweep removed a mid-restart runner's jars). */
-export const staleJars = (files: readonly string[], running: readonly string[], owned: readonly string[]) =>
-	files.filter((file) => {
-		const id = /^hwio-([0-9a-f]{8})(?:-scrcpy)?\.jar$/.exec(file)?.[1]
-		return id !== undefined && !running.includes(id) && !owned.includes(id)
-	})
 /** What to stream when a phone refuses `requested` together: the set that last went live, when it's a smaller part of `requested`, so turning on one stream too many leaves the others running; otherwise `requested` less its last stream. */
 export const fallbackStreams = (requested: readonly Stream[], lastLive: readonly Stream[]) =>
 	lastLive.length > 0 && lastLive.length < requested.length && lastLive.every((stream) => requested.includes(stream))
@@ -487,7 +487,7 @@ export const formatStatus = (phones: DeviceStatus[]) =>
 						: phone.serial
 			if ('error' in phone) return `${label}: ${phone.error}`
 			if ('streams' in phone)
-				return `${label}: ${R.unique([...COMPUTER_STREAMS, ...phone.streams.map((x) => x.name)])
+				return `${label}: ${computerStreams(phone.streams.map((x) => x.name))
 					.toSorted()
 					.join(', ')}`
 			const lenses = phone.cameras.lenses.map(({ name, zoom }) => `${name} ${zoom}×`)

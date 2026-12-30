@@ -15,7 +15,6 @@ import {
 	SERVER,
 	SERVER_OPTIONS,
 	soundOf,
-	staleJars,
 	startsAfter,
 	STREAM_NAMES,
 	uniqueFeeds,
@@ -182,34 +181,34 @@ describe('SERVER.parseArgs', () => {
 
 describe('screen streams', () => {
 	test('the screen and what it plays are feeds like a lens', () =>
-		expect(['my-phone:screen', 'my-phone:screen-audio'].map(feedOf)).toEqual([
+		expect(['my-phone:screen', 'my-phone:sound'].map(feedOf)).toEqual([
 			{ phone: 'my-phone', stream: 'screen' },
-			{ phone: 'my-phone', stream: 'screen-audio' },
+			{ phone: 'my-phone', stream: 'sound' },
 		]))
 	test('each runs alone, so toggling one never restarts the cameras or the other', () =>
-		expect(['screen', 'screen-audio', 'mic', 'back', 'tele'].map(groupOf)).toEqual([
+		expect(['screen', 'sound', 'mic', 'back', 'tele'].map(groupOf)).toEqual([
 			'screen',
-			'screen-audio',
+			'sound',
 			'mic',
 			'camera',
 			'camera',
 		]))
 	test('the screen muxes as video, its audio as audio', () => {
 		expect(SERVER.pid('screen')).toBe(SERVER.pid('back'))
-		expect(SERVER.pid('screen-audio')).toBe(SERVER.pid('mic'))
+		expect(SERVER.pid('sound')).toBe(SERVER.pid('mic'))
 	})
 	test('a pipe of the screen carries what it plays; a camera, the mic', () => {
-		expect(soundOf(feedOf('my-phone:screen'), isPhone)).toBe('screen-audio')
+		expect(soundOf(feedOf('my-phone:screen'), isPhone)).toBe('sound')
 		expect(soundOf(feedOf('my-phone:tele'), isPhone)).toBe('mic')
 	})
 	test('a sound has no sound of its own', () => {
-		expect(soundOf(feedOf('my-phone:screen-audio'), isPhone)).toBeUndefined()
+		expect(soundOf(feedOf('my-phone:sound'), isPhone)).toBeUndefined()
 		expect(soundOf(feedOf('my-phone:mic'), isPhone)).toBeUndefined()
 	})
 	test('the table names each stream once: completion, the refusal and the audio names follow it', () => {
-		expect(STREAM_NAMES).toEqual(['back', 'front', 'mic', 'screen', 'screen-audio'])
+		expect(STREAM_NAMES).toEqual(['back', 'front', 'mic', 'screen', 'sound'])
 		expect(() => feedOf('my-phone:Bad')).toThrow(`being ${STREAM_NAMES.join(', ')} or another`)
-		expect(STREAM_NAMES.filter(isAudio)).toEqual(['mic', 'screen-audio'])
+		expect(STREAM_NAMES.filter(isAudio)).toEqual(['mic', 'sound'])
 		expect(BASIC_STREAMS).toEqual(['back', 'front', 'mic'])
 	})
 	test('the screen reports what it chose like a camera; its audio does not', () => {
@@ -221,7 +220,7 @@ describe('screen streams', () => {
 			rates: [60, 30, 20, 15, 12, 10, 6, 5, 4, 3, 2, 1],
 			sizes: [{ long: 1920, short: 880 }],
 		})
-		expect(SERVER.chosen('screen-audio 48000Hz 128kbps')).toBeUndefined()
+		expect(SERVER.chosen('sound 48000Hz 256kbps')).toBeUndefined()
 	})
 	test('the screen says its display went off or on; nothing else reads as that', () => {
 		expect(displayOf('screen display off')).toEqual({ stream: 'screen', off: true })
@@ -346,7 +345,7 @@ describe('complete', () => {
 	test('on offers mics too', () => expect(complete(['on', 'my'], devices)).toContain('my-phone:mic'))
 	test('on offers screens and what they play', () => {
 		expect(complete(['on', 'my'], devices)).toContain('my-phone:screen')
-		expect(complete(['on', 'my'], devices)).toContain('my-phone:screen-audio')
+		expect(complete(['on', 'my'], devices)).toContain('my-phone:sound')
 	})
 	test('orient offers phones, then orientations', () => {
 		expect(complete(['orient', ''], devices)).toEqual(devices.phones)
@@ -368,32 +367,9 @@ describe('fallbackStreams', () => {
 	})
 })
 
-describe('staleJars', () => {
-	const files = [
-		'hwio-0000000a.jar',
-		'hwio-0000000a-scrcpy.jar',
-		'hwio-0000000b.jar',
-		'hwio-0000000b-scrcpy.jar',
-		'scrcpy-server.jar',
-		'hwio-demo.jar',
-	]
-	test("keeps a running server's pair and anything not an hwio run jar", () => {
-		expect(staleJars(files, ['0000000a'], [])).toEqual(['hwio-0000000b.jar', 'hwio-0000000b-scrcpy.jar'])
-	})
-	test('nothing running: every run jar is stale', () => {
-		expect(staleJars(files, [], [])).toHaveLength(4)
-	})
-	test("a sibling runner's restart spares the camera runner's jars while its server is down", () => {
-		// The camera server exited (nothing running holds 0a); the mic runner (0b) sweeps.
-		expect(staleJars(files, [], ['0000000a', '0000000b'])).toEqual([])
-		expect(staleJars(files, ['0000000b'], ['0000000a', '0000000b'])).toEqual([])
-		expect(staleJars(files, [], ['0000000b'])).toEqual(['hwio-0000000a.jar', 'hwio-0000000a-scrcpy.jar'])
-	})
-})
-
 describe('the encoder budget', () => {
 	test('a screen starts after the cameras, which take the encoder first; nothing else waits', () => {
 		expect(startsAfter('screen')).toBe('camera')
-		for (const group of ['camera', 'mic', 'screen-audio'] satisfies Group[]) expect(startsAfter(group)).toBeUndefined()
+		for (const group of ['camera', 'mic', 'sound'] satisfies Group[]) expect(startsAfter(group)).toBeUndefined()
 	})
 })

@@ -42,8 +42,13 @@ const USUAL_SIZES = [
 ] as const
 
 const ALSA = 'plughw:'
-/** Mono samples as hwio sends them, 20 ms of 16-bit ones at a time: PulseAudio's own choice arrives in far larger lumps. */
-const SOUND = { sample_rate: 48_000, channels: 1, fragment_size: (48_000 * 2 * 20) / 1000 }
+/** Samples as hwio sends them, 20 ms of 16-bit ones at a time: PulseAudio's own choice arrives in far larger lumps. */
+const pulse = (channels: number) => ({
+	f: 'pulse',
+	sample_rate: 48_000,
+	channels,
+	fragment_size: (48_000 * 2 * channels * 20) / 1000,
+})
 
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes).split('\0', 1)[0] ?? ''
 
@@ -120,13 +125,17 @@ const v4l2 = () => {
 }
 
 /** What `ffmpeg -sources pulse` prints of PulseAudio or PipeWire, the default first; a `.monitor` is what a speaker plays, not a mic. */
-export const parsePulse = (listed: string) =>
-	R.sortBy(
-		listed.matchAll(/^(?<star>[* ]) (?<input>\S+) \[(?<label>.+)\] \(.*\)$/gm).toArray(),
-		({ groups }) => groups?.star !== '*',
-	).flatMap(({ groups: { input = '', label = '' } = {} }): Source[] =>
-		input.endsWith('.monitor') ? [] : [{ kind: 'mic', input, label, id: input }],
+export const parsePulse = (listed: string) => {
+	const [monitors, mics] = R.partition(
+		R.sortBy(
+			listed.matchAll(/^(?<star>[* ]) (?<input>\S+) \[(?<label>.+)\] \(.*\)$/gm).toArray(),
+			({ groups }) => groups?.star !== '*',
+		).map(({ groups: { input = '', label = '' } = {} }) => ({ input, label, id: input })),
+		({ input }) => input.endsWith('.monitor'),
 	)
+	const heard = { kind: 'sound', input: '@DEFAULT_MONITOR@', label: 'everything it plays' } as const
+	return [...mics.map((mic): Source => ({ kind: 'mic', ...mic })), ...(monitors.length > 0 ? [heard] : [])]
+}
 
 /** The mics of a system with no sound server, such as a headless Raspberry Pi, from `/proc/asound/cards` and `/proc/asound/pcm`. */
 export const parseAlsa = (cards: string, pcm: string) => {
@@ -181,7 +190,7 @@ const mayOpen = (path: string) => {
 
 const soundCards = (file: 'cards' | 'pcm') => readFile(`/proc/asound/${file}`, 'utf8').catch(() => '')
 
-const listMics = async () => {
+const listSound = async () => {
 	const served = parsePulse(await ffmpegOutput(['-sources', 'pulse']))
 	return served.length > 0 ? served : parseAlsa(await soundCards('cards'), await soundCards('pcm'))
 }
@@ -213,7 +222,7 @@ export const linux = (): Platform => {
 	}
 
 	return {
-		sources: async () => (await Promise.all([listCameras(), listScreens(), listMics()])).flat(),
+		sources: async () => (await Promise.all([listCameras(), listScreens(), listSound()])).flat(),
 		modes: async ({ kind, input }) =>
 			kind === 'screen'
 				? (await screens(display)).filter((screen) => screen.input === input).map(({ mode }) => mode)
@@ -221,7 +230,7 @@ export const linux = (): Platform => {
 		input: ({ kind, input }, mode) => {
 			if (!mode)
 				return {
-					args: ffmpegArgs({ ...(input.startsWith(ALSA) ? { f: 'alsa' } : { f: 'pulse', ...SOUND }), i: input }),
+					args: ffmpegArgs({ ...(input.startsWith(ALSA) ? { f: 'alsa' } : pulse(kind === 'mic' ? 1 : 2)), i: input }),
 				}
 			const { width, height, fps, format = '' } = mode
 			const opened = { framerate: fps, video_size: `${width}x${height}`, i: input }

@@ -1,8 +1,11 @@
 import { dlopen, FFIType, ptr } from 'bun:ffi'
 import type { Mode, Platform, Source } from './computer'
 import { ffmpegArgs, ffmpegOutput } from './ffmpeg'
+import { macSound } from './macSound'
+import { type Objc, objc } from './objc'
 
 const NS_PER_MS = 1_000_000
+const MS_PER_S = 1000
 /** `<mach clock ids>`' `CLOCK_UPTIME_RAW`: the host clock AVFoundation stamps every frame and sample on. */
 const CLOCK_UPTIME_RAW = 8
 /** More displays than any Mac drives: `CGGetActiveDisplayList` fills at most this many. */
@@ -11,13 +14,10 @@ const MAX_DISPLAYS = 32
 /** The most bits/s the encoders start at in low-delay mode, the same from 360p to 4K60 (measured, Apple silicon): above it they encode nothing. */
 const MAX_BITRATE = { h264: 300_000_000, hevc: 2_000_000_000 }
 
-const cstring = (text: string) => ptr(Buffer.from(`${text}\0`))
-
 /** The few macOS calls ffmpeg has no answer for: the host clock, each display's size and rate, and what macOS lets this app use. */
-const system = () => {
+const system = ({ send, classOf, nsString }: Objc) => {
 	const { symbols: libc } = dlopen('/usr/lib/libSystem.B.dylib', {
 		clock_gettime_nsec_np: { args: [FFIType.i32], returns: FFIType.u64 },
-		dlopen: { args: [FFIType.ptr, FFIType.i32], returns: FFIType.ptr },
 	})
 	const { symbols: graphics } = dlopen('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics', {
 		CGGetActiveDisplayList: { args: [FFIType.u32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
@@ -29,14 +29,6 @@ const system = () => {
 		CGPreflightScreenCaptureAccess: { args: [], returns: FFIType.bool },
 		CGRequestScreenCaptureAccess: { args: [], returns: FFIType.bool },
 	})
-	const { symbols: objc } = dlopen('/usr/lib/libobjc.A.dylib', {
-		objc_getClass: { args: [FFIType.ptr], returns: FFIType.ptr },
-		sel_registerName: { args: [FFIType.ptr], returns: FFIType.ptr },
-		objc_msgSend: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.ptr },
-	})
-	libc.dlopen(cstring('/System/Library/Frameworks/AVFoundation.framework/AVFoundation'), 1)
-	const send = (type: string, selector: string, arg: Parameters<typeof objc.objc_msgSend>[2]) =>
-		objc.objc_msgSend(objc.objc_getClass(cstring(type)), objc.sel_registerName(cstring(selector)), arg)
 	return {
 		uptimeMs: () => Number(libc.clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / NS_PER_MS,
 		/** In ffmpeg's order, the main display first. */
@@ -58,13 +50,7 @@ const system = () => {
 		},
 		/** `AVAuthorizationStatus`: 0 not asked yet, 1 restricted, 2 denied, 3 allowed. */
 		mediaAccess: (media: 'vide' | 'soun') =>
-			Number(
-				send(
-					'AVCaptureDevice',
-					'authorizationStatusForMediaType:',
-					send('NSString', 'stringWithUTF8String:', cstring(media)),
-				),
-			),
+			Number(send(classOf('AVCaptureDevice'), 'authorizationStatusForMediaType:', nsString(media))),
 		/** Asks for it, once ever, when it isn't allowed. */
 		screenAccess: () => graphics.CGPreflightScreenCaptureAccess() || graphics.CGRequestScreenCaptureAccess(),
 	}
@@ -103,10 +89,15 @@ export const parseModes = (text: string): Mode[] =>
 const SETTINGS = 'System Settings → Privacy & Security'
 
 export const mac = (): Platform => {
-	const { uptimeMs, displays, mediaAccess, screenAccess } = system()
+	const foundation = objc(['AVFoundation', 'AppKit'])
+	const { uptimeMs, displays, mediaAccess, screenAccess } = system(foundation)
+	const sound = macSound(foundation)
 	return {
 		defaultInput: 'default',
-		sources: async () => parseDevices(await ffmpegOutput(['-f', 'avfoundation', '-list_devices', 'true', '-i', ''])),
+		sources: async () => [
+			...parseDevices(await ffmpegOutput(['-f', 'avfoundation', '-list_devices', 'true', '-i', ''])),
+			...sound.sources(),
+		],
 		// No camera runs at 999 fps, so ffmpeg answers with the modes it does run, without opening it.
 		modes: async ({ kind, input }) =>
 			kind === 'screen'
@@ -114,14 +105,25 @@ export const mac = (): Platform => {
 						.slice(Number(/\d+$/.exec(input)?.[0]))
 						.slice(0, 1)
 				: parseModes(await ffmpegOutput(['-f', 'avfoundation', '-framerate', '999', '-i', `${input}:none`])),
-		input: ({ kind, input }, mode) => ({
-			args: ffmpegArgs({
-				f: 'avfoundation',
-				...(mode && { framerate: mode.fps, pixel_format: 'nv12', capture_cursor: 1 }),
-				...(mode && kind === 'camera' && { video_size: `${mode.width}x${mode.height}` }),
-				i: kind === 'mic' ? `:${input}` : `${input}:none`,
-			}),
-		}),
+		input: ({ kind, input, id }, mode) => {
+			if (!mode) {
+				const start = uptimeMs() / MS_PER_S
+				const { rate, channels, ...heard } = kind === 'sound' ? sound.open(input, start) : sound.mic(id, start)
+				// The offset goes on the output: under `-copyts` ffmpeg takes no `-itsoffset`, and the sound started at 0 (measured).
+				const read = { f: 'f32le', ar: rate, ac: channels, i: 'pipe:0', output_ts_offset: start }
+				return { args: ffmpegArgs(read), ...heard }
+			}
+			return {
+				args: ffmpegArgs({
+					f: 'avfoundation',
+					framerate: mode.fps,
+					pixel_format: 'nv12',
+					capture_cursor: 1,
+					...(kind === 'camera' && { video_size: `${mode.width}x${mode.height}` }),
+					i: `${input}:none`,
+				}),
+			}
+		},
 		encoder: (asked, bitrate) => {
 			const codec = asked === 'auto' ? 'hevc' : asked
 			return Promise.resolve({
@@ -138,15 +140,15 @@ export const mac = (): Platform => {
 			const offsetMs = performance.now() - uptimeMs()
 			return { offsetMs, monotonicOffsetMs: offsetMs, errorMs: 0 }
 		},
+		// What the Mac plays takes both: the screen's for the sound itself, the mic's for any input a program hears. Tapped without the first, macOS holds every program's sound until a person answers its pop-up.
 		access: ({ kind }) => {
-			if (kind === 'screen')
-				return screenAccess()
-					? { allowed: true }
-					: {
-							allowed: false,
-							why: `macOS doesn't let hwio record the screen yet: turn hwio on in ${SETTINGS} → Screen & System Audio Recording, then run this again`,
-						}
-			const [name, media] = kind === 'mic' ? (['Microphone', 'soun'] as const) : (['Camera', 'vide'] as const)
+			if ((kind === 'screen' || kind === 'sound') && !screenAccess())
+				return {
+					allowed: false,
+					why: `macOS doesn't let hwio record the ${kind} yet: turn hwio on in ${SETTINGS} → Screen & System Audio Recording, then run this again`,
+				}
+			if (kind === 'screen') return { allowed: true }
+			const [name, media] = kind === 'camera' ? (['Camera', 'vide'] as const) : (['Microphone', 'soun'] as const)
 			const status = mediaAccess(media)
 			if (status === 1 || status === 2)
 				return {
@@ -156,7 +158,7 @@ export const mac = (): Platform => {
 			if (status === 3) return { allowed: true }
 			return {
 				allowed: true,
-				why: `macOS asks once if hwio may use the ${name.toLowerCase()}: click Allow; ${kind === 'mic' ? 'this feed is silent' : 'nothing comes'} until then`,
+				why: `macOS asks once if hwio may use the ${name.toLowerCase()}: click Allow; ${kind === 'camera' ? 'nothing comes' : 'this feed is silent'} until then`,
 			}
 		},
 	}

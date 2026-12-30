@@ -154,3 +154,10 @@ export const phoneNames = async (resolve: string) => {
 	if (fleet.length > 0) return fleet
 	return R.unique((await connectedPhones()).map(({ serial }) => serial.replace(/^([^:][^.:]*\.[^:]+):\d+$/, '$1')))
 }
+
+/** The jars in a phone's `/data/local/tmp` listing that no running server (`running` ids) holds and no live run of this process (`owned` ids) is about to launch, left by a killed session (measured: 4 pairs on one phone after a night of restarts; a sibling runner's sweep removed a mid-restart runner's jars). */
+export const staleJars = (files: readonly string[], running: readonly string[], owned: readonly string[]) =>
+	files.filter((file) => {
+		const id = /^hwio-([0-9a-f]{8})(?:-scrcpy)?\.jar$/.exec(file)?.[1]
+		return id !== undefined && !running.includes(id) && !owned.includes(id)
+	})

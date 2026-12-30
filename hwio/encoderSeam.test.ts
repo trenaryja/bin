@@ -21,7 +21,7 @@ const heldNames = (group: Group, feeds: FeedStatus[]) =>
 describe('the encoder budget', () => {
 	test("a starting screen counts the phone's cameras, and the cameras the screen; a sound counts toward none", () => {
 		const cameras = [onPhone('back', 'live', fhd), onPhone('tele', 'live', fhd)]
-		const live = [...cameras, onPhone('screen', 'live', tall), onPhone('mic', 'live'), onPhone('screen-audio', 'live')]
+		const live = [...cameras, onPhone('screen', 'live', tall), onPhone('mic', 'live'), onPhone('sound', 'live')]
 		expect(heldBeside({ phone: 'a', group: 'screen' }, live, auto)).toEqual(
 			['back', 'tele'].map((stream) => ({ stream, ...fhd })),
 		)

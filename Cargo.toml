@@ -12,5 +12,9 @@ jwalk = "0.9"
 name = "dux-scan"
 path = "dux/scanner.rs"
 
+[[bin]]
+name = "hwio-hear"
+path = "hwio/hear.rs"
+
 [workspace]
 members = ["photo/engine"]

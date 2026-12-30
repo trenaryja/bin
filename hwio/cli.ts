@@ -81,12 +81,13 @@ const USAGE = `Usage: hwio up [${FEED}...] [options]
        hwio completions zsh
 
 up      Runs feeds for anything on this computer to read, no phone app and no window, until Ctrl+C (or q).
-        A feed is one thing a device streams. A phone: ${STREAM_NAMES.join(', ')} (screen-audio is what it plays,
+        A feed is one thing a device streams. A phone: ${STREAM_NAMES.join(', ')} (sound is all it plays,
         Android 12+; its speaker goes quiet meanwhile), or a lens (ultrawide, tele, front-wide…); named by its
         adb serial, ip:port, or a name --resolve knows; back unless named. This computer, by its name or \`${LOCAL}\`:
-        ${COMPUTER_STREAMS.join(', ')} (the system's default camera and mic, the main screen), or another by name;
-        camera unless named. Another computer: the same, by its name in the config file. \`hwio status\` lists
-        every device's.
+        ${COMPUTER_STREAMS.join(', ')} (the system's default camera and mic, the main screen, all it plays),
+        or another by name, such as one app's sound (sound-music); camera unless named. Played on the computer
+        it comes from, its sound is heard twice: --mute, or read it elsewhere. Another computer: the same, by
+        its name in the config file. \`hwio status\` lists every device's.
         A feed streams while it is on or something reads it; naming one here turns it on. It answers at
         http://127.0.0.1:${UP_OPTIONS.port.default}: open that for a page of every feed, any other path lists the addresses.
         Feeds go on and off at any time while the rest keep streaming: on a TTY with a menu of every fleet
@@ -100,7 +101,7 @@ watch   The running session's feeds and phone health as they change, from the cu
         Ctrl+C. --json prints one JSON object per line (NDJSON), for jq or alerts.
 cat     A feed as MPEG-TS on stdout, playable from its first byte, until the reader closes or Ctrl+C:
         \`| ffplay -\`, \`| iina --stdin\`, \`> door.ts\`, \`| ffmpeg -i - -c copy -f segment …\`. A camera
-        carries its phone's mic in sync, a screen its screen-audio (--mute: picture only). Shares the running
+        carries its phone's mic in sync, a screen the sound it plays (--mute: picture only). Shares the running
         \`hwio up\`'s stream, else runs one of its own. It survives phone restarts, resuming at the next keyframe.
         --clock is for a program reading ${LOCAL} feeds from another computer, as hwio does: stderr says the size, and
         answers each \`clock <id>\` line on stdin with \`clock <id> <ns> <ns>\`, the clock the stream's times are on;

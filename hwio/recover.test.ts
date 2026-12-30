@@ -385,8 +385,8 @@ describe('a stall under thermal severe', () => {
 		expect(restarts).toEqual([['wide']])
 		expect(recovery.cap('p', ['wide'], options).fps).toBe(60)
 	})
-	test('a quiet screen-audio submix is not stall-checked like video', async () => {
-		const { restarts } = await run('durable', 'screen-audio')
+	test('a quiet sound submix is not stall-checked like video', async () => {
+		const { restarts } = await run('durable', 'sound')
 		expect(restarts).toEqual([])
 	})
 })

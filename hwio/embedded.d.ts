@@ -3,3 +3,8 @@ declare module '*.jar' {
 	const path: string
 	export default path
 }
+
+declare module '*/hwio-hear' {
+	const path: string
+	export default path
+}

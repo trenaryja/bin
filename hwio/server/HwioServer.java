@@ -126,7 +126,7 @@ public final class HwioServer {
     Looper.prepareMainLooper();
     applyWorkarounds();
     // VOICE_RECOGNITION skips the noise suppression and gain control MIC runs (Android's CDD keeps it unprocessed), and with them their delay: sound to OBS fell 0.30 -> 0.17 s on a Pixel 10 Pro XL and 0.16 -> 0.12 s on a Pixel 4 XL (beeps, against the Mac's own mic), ~8 dB quieter. CAMCORDER measured 312 ms from ADC to read on the 10.
-    if (withMic) new Audio(scid, "mic", MediaRecorder.AudioSource.VOICE_RECOGNITION).start();
+    if (withMic) new Audio(scid, "mic", MediaRecorder.AudioSource.VOICE_RECOGNITION, 1).start();
     if (withPlayback) PlaybackAudio.start(scid);
     if (withScreen) Screen.start(scid, maxLong, maxShort, maxFps, bitrate, held);
     if (streams.isEmpty()) {
@@ -1398,14 +1398,14 @@ public final class HwioServer {
     }
   }
 
-  /** One of the phone's sounds, an {@code AudioRecord} source, as AAC-LC in MPEG-TS on {@code hwio_<scid>_<name>}: 48 kHz mono, read 1024 samples (one AAC frame, 21 ms) at a time so nothing waits on a larger encoder buffer. A frame carrying PAT and PMT every half second is where a new viewer starts. */
+  /** One of the phone's sounds, an {@code AudioRecord} source, as AAC-LC in MPEG-TS on {@code hwio_<scid>_<name>}: 48 kHz at 128 kbps a channel, read 1024 samples (one AAC frame, 21 ms) at a time so nothing waits on a larger encoder buffer. A frame carrying PAT and PMT every half second is where a new viewer starts. */
   static final class Audio {
     private static final int RATE = 48_000;
-    private static final int FRAME_BYTES = 1024 * 2;
+    private static final int FRAME_SAMPLES = 1024;
     private static final int START_EVERY = 24;
     private final TsMuxer muxer = TsMuxer.audio();
     private final String name;
-    private final int source;
+    private final int source, channels, sampleBytes;
     private final Endpoint endpoint;
     private MediaCodec codec;
     private AudioRecord record;
@@ -1414,19 +1414,24 @@ public final class HwioServer {
     private long framesRead;
     private final AudioTimestamp stamp = new AudioTimestamp();
 
-    Audio(String scid, String name, int source) throws IOException {
+    Audio(String scid, String name, int source, int channels) throws IOException {
       this.name = name;
       this.source = source;
-      endpoint = new Endpoint("hwio_" + scid + "_" + name, name, RATE / (FRAME_BYTES / 2.0), () -> {}, () -> {});
+      this.channels = channels;
+      sampleBytes = 2 * channels;
+      endpoint = new Endpoint("hwio_" + scid + "_" + name, name, RATE / (double) FRAME_SAMPLES, () -> {}, () -> {});
     }
 
     void start() throws Exception {
+      int mask = channels == 1 ? AudioFormat.CHANNEL_IN_MONO : AudioFormat.CHANNEL_IN_STEREO;
+      int frameBytes = FRAME_SAMPLES * sampleBytes;
+      int bitrate = 128_000 * channels;
       AudioRecord.Builder builder = new AudioRecord.Builder()
           .setAudioSource(source)
           .setAudioFormat(new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(RATE)
-              .setChannelMask(AudioFormat.CHANNEL_IN_MONO).build())
-          .setBufferSizeInBytes(Math.max(8 * FRAME_BYTES,
-              AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)));
+              .setChannelMask(mask).build())
+          .setBufferSizeInBytes(Math.max(8 * frameBytes,
+              AudioRecord.getMinBufferSize(RATE, mask, AudioFormat.ENCODING_PCM_16BIT)));
       try {
         // Android 12+ attributes the recording to a context; scrcpy's stands in for the shell package.
         if (Build.VERSION.SDK_INT >= 31)
@@ -1437,16 +1442,16 @@ public final class HwioServer {
         fail(EXIT_UNSUPPORTED, name + " unavailable: this phone can't record it (" + e + ")");
       }
       if (record.getState() != AudioRecord.STATE_INITIALIZED) fail(EXIT_UNSUPPORTED, name + " unavailable: AudioRecord did not initialize");
-      MediaFormat format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, RATE, 1);
+      MediaFormat format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, RATE, channels);
       format.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
-      format.setInteger(MediaFormat.KEY_BIT_RATE, 128_000);
-      format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, FRAME_BYTES);
+      format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
+      format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, frameBytes);
       codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
       codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
       codec.start();
       record.startRecording();
       if (record.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) fail(1, name + " busy: another app holds it");
-      System.out.println(name + " " + RATE + "Hz 128kbps");
+      System.out.println(name + " " + RATE + "Hz " + bitrate / 1000 + "kbps");
       startThread("record-" + name, this::record);
       startThread("drain-" + name, this::drain);
     }
@@ -1456,10 +1461,10 @@ public final class HwioServer {
         int index = codec.dequeueInputBuffer(-1);
         if (index < 0) continue;
         ByteBuffer input = codec.getInputBuffer(index);
-        int read = record.read(input, Math.min(FRAME_BYTES, input.remaining()));
+        int read = record.read(input, Math.min(FRAME_SAMPLES * sampleBytes, input.remaining()));
         if (read < 0) fail(1, name + " read failed: " + read);
-        codec.queueInputBuffer(index, 0, read, heardUs(read / 2), 0);
-        framesRead += read / 2;
+        codec.queueInputBuffer(index, 0, read, heardUs(read / sampleBytes), 0);
+        framesRead += read / sampleBytes;
       }
     }
 
@@ -1484,14 +1489,14 @@ public final class HwioServer {
       }
     }
 
-    /** The 7-byte ADTS header that makes a raw AAC-LC frame self-describing: profile LC, 48 kHz, mono. */
-    private static byte[] adts(byte[] frame) {
+    /** The 7-byte ADTS header that makes a raw AAC-LC frame self-describing: profile LC, 48 kHz, its channels. */
+    private byte[] adts(byte[] frame) {
       int length = frame.length + 7;
       byte[] out = new byte[length];
       out[0] = (byte) 0xFF;
       out[1] = (byte) 0xF1;
       out[2] = (byte) ((1 << 6) | (3 << 2));
-      out[3] = (byte) ((1 << 6) | (length >> 11));
+      out[3] = (byte) ((channels << 6) | (length >> 11));
       out[4] = (byte) (length >> 3);
       out[5] = (byte) (((length & 7) << 5) | 0x1F);
       out[6] = (byte) 0xFC;
