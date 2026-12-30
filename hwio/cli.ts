@@ -52,6 +52,7 @@ import { catFeed, snapFeed, stopSignal, watchEvents } from './pipes'
 import { serveSession } from './serve'
 import { startSession } from './session'
 import { formatSession, type SessionStatus } from './status'
+import { checkTime, formatTime, systemMs } from './time'
 import { installHint } from './tools'
 
 const flagHelp = (options: Record<string, { default: string; help: string }>) =>
@@ -75,6 +76,7 @@ const USAGE = `Usage: hwio up [${FEED}...] [options]
        hwio orient <phone> [auto|follow|portrait|landscape|0|90|180|270] [--port <n>]
        hwio set ${FEED} [<setting>=<value>...] [--over <ms>] [--port <n>]
        hwio status [<device>...] [--json]
+       hwio time [--json] [--time <servers>]
        hwio config [<device>...] [--json] [--schema] [options]
        hwio obs [options]
        hwio obs <Request> [<json>]
@@ -118,6 +120,8 @@ set     Changes a camera feed's picture in the running \`hwio up\`, live, kept a
 status  Every computer's cameras, mics and screens; connected phones, their lenses with zoom, and whether
         back + front stream at once. Devices named: those alone. --json adds labels, ids, sizes, frame rates
         and focal lengths.
+time    True time (UTC) now, how far off it can be, and which server said so; this computer's own clock,
+        unchecked, when none answers. --json for scripts: utc, offsetMs, errorMs, source.
 config  The options each device runs with: the flag typed, else the device's entry in the config file, else
         the file's top level, else the default. Devices named, else every one the file names. --schema
         prints the file's JSON Schema: save it beside the file and set "$schema" to it for editor completion.
@@ -284,6 +288,13 @@ const status = async (names: string[], { json, resolve }: { json: boolean; resol
 	console.log(json ? JSON.stringify(found, undefined, 2) : formatStatus(found))
 }
 
+const time = async (servers: string, json: boolean) => {
+	const check = await checkTime(servers === 'none' ? [] : servers.split(','))
+	const nowMs = systemMs()
+	const utc = new Date(nowMs + (check?.offsetMs ?? 0)).toISOString()
+	console.log(json ? JSON.stringify({ utc, ...check }, undefined, 2) : formatTime(check, nowMs))
+}
+
 const completeWords = async (words: string[]) => {
 	const flag = words.indexOf('--resolve')
 	// Quiet: the command itself says what is wrong with the file.
@@ -430,6 +441,7 @@ const run = async (
 	if (command === 'watch') return watchEvents(port, values.json)
 	if (command === 'cat' || command === 'url' || command === 'snap')
 		return pipeFeed(command, rest, { optionsOf, devices }, values)
+	if (command === 'time') return time(options.time, values.json)
 	if (command === 'orient') return orient(rest, port)
 	if (command === 'set') return set(rest, { port, over: values.over, reset: values.reset, devices })
 	return config(rest, { path, config: file, flags, json: values.json })

@@ -7,6 +7,8 @@ What [vision.md](vision.md) describes and hwio doesn't do yet. An item leaves wh
 - **The computer's own sound, the rest:** macOS gives each app a feed of its own, Linux the whole mix.
   - Windows: loopback capture, by process. Linux: PipeWire, by app.
   - One browser tab is out of the system's reach: it takes a browser extension.
+- **Real-world time:** every frame, sample and reading dated in UTC, with how far off that can be.
+  - `hwio time` checks this computer's clock against time servers; each device's clock is already mapped onto it.
 - **Every reading a device gives**, temperatures first, without admin rights where the system allows.
   - Computers: temperatures, fans, battery health, power drawn, load, memory, light, network.
   - Phones: each named temperature (CPU, GPU, battery, skin), throttling, battery health and every sensor.

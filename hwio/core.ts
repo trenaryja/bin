@@ -5,6 +5,7 @@ import { COMPUTER } from './computerName'
 import { CONTROLS, SET_OPTIONS, SET_SWITCHES } from './controls'
 import { LOG_FORMATS } from './log'
 import { bitsOf, type OptionShape, parseSteer, ranged, rangeOf, STEER_KEYS, STEER_OPTIONS, steered } from './steer'
+import { TIME_OPTION } from './time'
 
 /** Whichever computer hwio runs on, as `localhost` is, so one script fits every computer; its feeds go by its own name (`deviceOf`). */
 export const LOCAL = 'local'
@@ -177,6 +178,7 @@ export const UP_OPTIONS = {
 		default: '',
 		help: 'your own command, by path, that finds phones by name: given a name it connects that phone and prints its serial, given --list it prints every name. None by default: a bare address (100.64.0.7, phone.lan) needs none, hwio finds its debug port',
 	},
+	time: TIME_OPTION,
 	'log-format': {
 		default: 'text',
 		help: 'text, or json: one object per line (_time, _msg, level, app, phone, stream), for VictoriaLogs, jq or any JSON-lines ingest',
@@ -231,6 +233,7 @@ export const COMMANDS = {
 	orient: { values: ['port'], switches: [] },
 	set: { values: ['port', ...R.keys(SET_OPTIONS)], switches: R.keys(SET_SWITCHES) },
 	status: { values: ['resolve'], switches: ['json'] },
+	time: { values: ['time'], switches: ['json'] },
 	config: { values: R.keys(UP_OPTIONS), switches: ['json', 'schema'] },
 	obs: { values: R.keys(UP_OPTIONS), switches: [] },
 	completions: { values: [], switches: [] },
