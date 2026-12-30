@@ -2,10 +2,10 @@ import * as R from 'remeda'
 import { z } from 'zod'
 import { CLOCK } from './clock'
 import { COMPUTER } from './computerName'
-import { CONTROLS, SET_OPTIONS, SET_SWITCHES } from './controls'
+import { SET_OPTIONS, SET_SWITCHES } from './controls'
 import { LOG_FORMATS } from './log'
+import { READ_OPTIONS } from './signals'
 import { bitsOf, type OptionShape, parseSteer, ranged, rangeOf, STEER_KEYS, STEER_OPTIONS, steered } from './steer'
-import { TIME_OPTION } from './time'
 
 /** Whichever computer hwio runs on, as `localhost` is, so one script fits every computer; its feeds go by its own name (`deviceOf`). */
 export const LOCAL = 'local'
@@ -98,7 +98,7 @@ export const fallbackStreams = (requested: readonly Stream[], lastLive: readonly
 export const ORIENTS = ['auto', 'follow', '0', '90', '180', '270'] as const
 export type Orient = (typeof ORIENTS)[number]
 /** Words for the pinned ones: `landscape` is the usual way, turned counterclockwise. */
-const ORIENT_ALIASES: Record<string, Orient> = { portrait: '0', landscape: '90' }
+export const ORIENT_ALIASES: Record<string, Orient> = { portrait: '0', landscape: '90' }
 /** Every word `parseOrient` takes, in the order help lists them. */
 export const ORIENT_WORDS = [...ORIENTS.slice(0, 2), ...R.keys(ORIENT_ALIASES), ...ORIENTS.slice(2)]
 
@@ -178,7 +178,7 @@ export const UP_OPTIONS = {
 		default: '',
 		help: 'your own command, by path, that finds phones by name: given a name it connects that phone and prints its serial, given --list it prints every name. None by default: a bare address (100.64.0.7, phone.lan) needs none, hwio finds its debug port',
 	},
-	time: TIME_OPTION,
+	...READ_OPTIONS,
 	'log-format': {
 		default: 'text',
 		help: 'text, or json: one object per line (_time, _msg, level, app, phone, stream), for VictoriaLogs, jq or any JSON-lines ingest',
@@ -220,6 +220,7 @@ export const SNAP_OPTIONS = {
 	},
 } as const
 
+const PIPE_OPTIONS = [...PHONE_OPTIONS, 'port', 'resolve', ...R.keys(READ_OPTIONS)] as const
 /** Each command and the flags it reads, defined once: the CLI dispatches on these keys and completion offers them. Value flags take the next word. */
 export const COMMANDS = {
 	up: { values: R.keys(UP_OPTIONS), switches: [] },
@@ -227,9 +228,9 @@ export const COMMANDS = {
 	off: { values: ['port'], switches: [] },
 	ls: { values: ['port'], switches: ['json'] },
 	watch: { values: ['port'], switches: ['json'] },
-	cat: { values: [...PHONE_OPTIONS, 'port', 'resolve'], switches: ['mute', 'clock'] },
+	cat: { values: PIPE_OPTIONS, switches: ['mute', 'clock'] },
 	url: { values: ['port'], switches: ['mute'] },
-	snap: { values: [...PHONE_OPTIONS, 'port', 'resolve', ...R.keys(SNAP_OPTIONS)], switches: [] },
+	snap: { values: [...PIPE_OPTIONS, ...R.keys(SNAP_OPTIONS)], switches: [] },
 	orient: { values: ['port'], switches: [] },
 	set: { values: ['port', ...R.keys(SET_OPTIONS)], switches: R.keys(SET_SWITCHES) },
 	status: { values: ['resolve'], switches: ['json'] },
@@ -242,46 +243,6 @@ export type Command = keyof typeof COMMANDS
 export const isCommand = (word?: string): word is Command => word !== undefined && Object.hasOwn(COMMANDS, word)
 
 export const FEED_COMMANDS: ReadonlySet<Command> = new Set(['up', 'on', 'off', 'cat', 'url', 'snap', 'set'])
-
-export const SHELLS = ['zsh'] as const
-
-const specsOf = (streams: readonly Stream[]) => (device: string) => [
-	device,
-	...streams.map((stream) => `${device}:${stream}`),
-]
-
-/** Completion candidates for the word being typed, the last of `words` (everything after `hwio`, possibly empty); the shell filters them by prefix. `phones` are names the resolve command knows, `computers` this one and those the config file names (`computersIn`); each device offers itself and each `:stream`, minus feeds already on the line. */
-export const complete = (
-	words: readonly string[],
-	{ phones, computers }: { phones: readonly string[]; computers: readonly string[] },
-): string[] => {
-	const [command, ...rest] = words
-	if (rest.length === 0) return R.keys(COMMANDS)
-	if (!isCommand(command)) return []
-	const { values, switches } = COMMANDS[command]
-	const current = rest.at(-1) ?? ''
-	const previous = rest.at(-2)
-	if (values.some((name) => previous === `--${name}`)) return []
-	if (current.startsWith('-')) return [...values, ...switches, 'help'].map((name) => `--${name}`)
-	if (command === 'completions') return rest.length === 1 ? [...SHELLS] : []
-	if (command === 'orient')
-		return rest.length === 1 ? [...phones] : rest.length === 2 ? [...ORIENTS, ...R.keys(ORIENT_ALIASES)] : []
-	if (command === 'set' && rest.length > 1) return R.keys(CONTROLS).map((key) => `${key}=`)
-	const taken = new Set(rest.slice(0, -1))
-	const untaken = (specs: string[]) => specs.filter((spec) => !taken.has(spec))
-	if (command === 'status' || command === 'config') return untaken([...computers, ...phones])
-	if (!FEED_COMMANDS.has(command)) return []
-	return untaken([...computers.flatMap(specsOf(COMPUTER_STREAMS)), ...phones.flatMap(specsOf(STREAM_NAMES))])
-}
-
-/** The zsh hook `eval "$(hwio completions zsh)"` installs: each Tab asks `hwio complete` for candidates. */
-export const ZSH_COMPLETION = `_hwio() {
-  local -a candidates
-  candidates=(\${(f)"$(hwio complete -- "\${(@)words[2,CURRENT]}" 2>/dev/null)"})
-  compadd -- $candidates
-}
-compdef _hwio hwio
-`
 
 export type Feed = { phone: string; stream: Stream }
 

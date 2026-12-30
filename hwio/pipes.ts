@@ -22,6 +22,7 @@ import type { Log } from './log'
 import { tsDemuxer } from './mpegts'
 import { startSession } from './session'
 import { formatEvent, type SessionStatus } from './status'
+import { trueClock } from './time'
 import { toolPath } from './tools'
 
 const statusIn = ({ feeds }: SessionStatus, feed: Feed) =>
@@ -124,6 +125,21 @@ const answerClock = async (signal: AbortSignal) => {
 	for await (const line of createInterface({ input: process.stdin, signal })) {
 		const reply = CLOCK.answer(line, clock(), performance.now())
 		if (reply) console.error(reply)
+	}
+}
+
+/** `hwio cat|snap <device>:sensors`: each reading a JSON line on stdout (`Reading`), pass after pass until Ctrl+C or the reader closes; `once`, one pass. */
+export const catReadings = async (device: string, once: boolean, { options, devices }: PipeSetup) => {
+	const signal = stopSignal()
+	const clock = await trueClock(options.time)
+	const args = { device, everyMs: Number(options.every) * 1000, once, clock, signal }
+	try {
+		for await (const pass of devices.driverOf(device).readings(args))
+			await Bun.write(Bun.stdout, pass.map((reading) => `${JSON.stringify(reading)}\n`).join(''))
+	} catch (error) {
+		if (!isClosedPipe(error)) throw error
+	} finally {
+		clock.close()
 	}
 }
 

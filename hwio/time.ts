@@ -86,6 +86,41 @@ const ask = async (server: string) => {
 export const checkTime = async (servers: readonly string[]) =>
 	R.firstBy((await Promise.all(servers.map(ask))).filter(R.isDefined), (check) => check.errorMs)
 
+/** `--time`'s value as the servers it names. */
+export const timeServers = (option: string) => (option === 'none' ? [] : option.split(','))
+
+/** How fast a clock may run off true time, 15 parts in a million: by that much an answer's error grows as it ages (RFC 5905, PHI). */
+const DRIFT = 15e-6
+/** The longest a clock goes unasked: NTP's own default ceiling between two questions (RFC 5905, 2^10 s). */
+const ASK_AGAIN_MS = 1_024_000
+
+/** True time for as long as a program runs: `--time`'s servers asked now and every `ASK_AGAIN_MS`, a silent round leaving the last answer to age. Until `close`. */
+export const trueClock = async (option: string) => {
+	const servers = timeServers(option)
+	const round = async () => ({ check: await checkTime(servers), askedMs: performance.now() })
+	let last = await round()
+	const asking = setInterval(() => {
+		void round().then((next) => {
+			if (next.check) last = next
+		})
+	}, ASK_AGAIN_MS)
+	return {
+		/** `--time`, for a program on another computer to ask the same. */
+		option,
+		/** `ms` on this computer's clock (`systemMs`), itself known within `withinMs`, as true time: `errorMs` is how far off it can be, absent while unchecked. */
+		at: (ms: number, withinMs = 0) => {
+			const { check, askedMs } = last
+			const errorMs = check && check.errorMs + (performance.now() - askedMs) * DRIFT + withinMs
+			return {
+				at: new Date(ms + (check?.offsetMs ?? 0)).toISOString(),
+				...(errorMs !== undefined && { errorMs: Math.round(errorMs * 10) / 10 }),
+			}
+		},
+		close: () => clearInterval(asking),
+	}
+}
+export type TrueClock = Awaited<ReturnType<typeof trueClock>>
+
 /** `hwio time`'s words: true UTC, and how sure. */
 export const formatTime = (check: TimeCheck | undefined, nowMs: number) =>
 	check

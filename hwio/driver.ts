@@ -3,6 +3,7 @@ import type { Refusal } from './controls'
 import type { Hardware, SERVER, Stream, StreamOptions } from './core'
 import type { Log } from './log'
 import type { PhoneMemory } from './memory'
+import type { Reading, ReadingsArgs } from './signals'
 import type { PhoneHealth } from './status'
 
 /** What a picture chose as it went live (`SERVER.chosen`), and the route a phone's frames took to the encoder (`SERVER.path`). */
@@ -52,6 +53,8 @@ export type Driver = {
 	group: (args: GroupArgs) => DeviceGroup
 	/** The battery, heat and memory of the device a live group named `serial`; undefined when it has none to tell or doesn't answer. */
 	health: (serial: string) => Promise<{ health?: PhoneHealth; memory?: PhoneMemory } | undefined>
+	/** Each pass over what the device reports of itself (`sensors`), dated in true time. */
+	readings: (args: ReadingsArgs) => AsyncIterable<Reading[]>
 	/** What the device has to stream, for `hwio status`. */
 	hardware: () => Promise<Hardware>
 }

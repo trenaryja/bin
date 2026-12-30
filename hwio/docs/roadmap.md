@@ -7,11 +7,12 @@ What [vision.md](vision.md) describes and hwio doesn't do yet. An item leaves wh
 - **The computer's own sound, the rest:** macOS gives each app a feed of its own, Linux the whole mix.
   - Windows: loopback capture, by process. Linux: PipeWire, by app.
   - One browser tab is out of the system's reach: it takes a browser extension.
-- **Real-world time:** every frame, sample and reading dated in UTC, with how far off that can be.
-  - `hwio time` checks this computer's clock against time servers; each device's clock is already mapped onto it.
-- **Every reading a device gives**, temperatures first, without admin rights where the system allows.
-  - Computers: temperatures, fans, battery health, power drawn, load, memory, light, network.
-  - Phones: each named temperature (CPU, GPU, battery, skin), throttling, battery health and every sensor.
+- **Real-world time:** every frame and sample dated in UTC, with how far off that can be, as readings are.
+  - Each device's clock is already mapped onto this computer's, which `hwio time` checks against time servers.
+- **Every reading a device gives**, without admin rights where the system allows.
+  - The `sensors` feed at the session's address and in `status`, `watch` and rules, which read a phone's health apart.
+  - Computers: Windows' sensors; network; a MacBook's lid angle; Linux's light and motion sensors.
+  - Phones: throttling by part, battery health and cycles, and every sensor.
 - **Capture cards:** one no device claims is itself a device, showing whatever is plugged into it.
 - **DSLRs over USB** (`ptp:<serial>`): live picture, focus, ISO, shutter, aperture, full-size photos.
   - libgphoto2 (LGPL) is the program behind it; on Windows it comes from MSYS2.
@@ -58,14 +59,12 @@ What [vision.md](vision.md) describes and hwio doesn't do yet. An item leaves wh
 
 ## Sensors and outputs
 
-- Feed `<phone>:sensors`: JSON lines on the frames' clock, for `jq`, a file or an alert.
+- A phone's motion and light sensors in its `sensors` feed, each reading at the sensor's own time and pace.
   - Also carried in each camera's MPEG-TS, where players skip it, so readings stay in step with the picture.
-  - Every reading carries its own time; polling the latest value at a fixed pace drops some.
 - Every Pixel tested has accelerometer, gyro, compass, barometer, light, proximity, gravity, rotation and steps.
 - Per frame: exposure, ISO, zoom, the lens in use, brightness.
 - Location, infrared, vibration, torch and NFC, as far as each opens without an app.
-- A MacBook gives light, lid angle, fan speed and some 200 temperatures without admin rights (measured on an M4).
-  - All through undocumented calls; its motion is for admins only.
+- A MacBook's motion sensor answers admins only.
 - UWB, Bluetooth and Wi-Fi scans; the speaker and screen as outputs (tally light, two-way audio).
 
 ## Screen and input

@@ -22,6 +22,8 @@ import {
 import { lines } from './lines'
 import type { Log } from './log'
 import { MEMORY_COMMAND, parseMemory } from './memory'
+import { phoneSignals } from './phoneSignals'
+import { poll } from './signals'
 import { parseHealth } from './status'
 import { toolPath } from './tools'
 
@@ -427,5 +429,9 @@ const phoneGroup = ({
 export const phoneDriver = (phone: string, resolve: string): Driver => ({
 	group: (args) => phoneGroup({ ...args, resolve }),
 	health: phoneHealth,
+	async *readings(args) {
+		const serial = await resolvePhone(phone, resolve)
+		yield* poll(() => phoneSignals(serial), args)
+	},
 	hardware: async () => ({ cameras: await listCameras(await resolvePhone(phone, resolve)) }),
 })

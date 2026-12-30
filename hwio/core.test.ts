@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test'
+import { complete } from './completion'
 import {
 	BASIC_STREAMS,
 	canStream,
-	complete,
 	fallbackStreams,
 	formatStatus,
 	type Group,

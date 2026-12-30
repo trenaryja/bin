@@ -4,6 +4,7 @@ import { messageOf } from '@trenaryja/config'
 import { parseArgs } from 'node:util'
 import * as R from 'remeda'
 import { adb$, connectedPhones, fleetNames, phoneNames, releaseAdb } from './adb'
+import { complete, SHELLS, ZSH_COMPLETION } from './completion'
 import { COMPUTER } from './computerName'
 import {
 	checkFlags,
@@ -22,7 +23,6 @@ import { CONTROLS, parseSettings, RAW_HELP, SET_OPTIONS, SET_SWITCHES } from './
 import {
 	AUTO,
 	type Command,
-	complete,
 	COMPUTER_STREAMS,
 	deviceOf,
 	type Feed,
@@ -35,24 +35,23 @@ import {
 	parseOrient,
 	parseStreamOptions,
 	PHONE_OPTIONS,
-	SHELLS,
 	SNAP_OPTIONS,
 	STREAM_NAMES,
 	uniqueFeeds,
 	UP_OPTIONS,
 	type UpOptions,
-	ZSH_COMPLETION,
 } from './core'
 import { type Devices, openDevices } from './devices'
 import { formatLog, type Log, LOG_FORMATS } from './log'
 import { runMenu } from './menu'
 import { obsRequest, offerFeeds } from './obs'
 import { becomeApp } from './ownApp'
-import { catFeed, snapFeed, stopSignal, watchEvents } from './pipes'
+import { catFeed, catReadings, snapFeed, stopSignal, watchEvents } from './pipes'
 import { serveSession } from './serve'
 import { startSession } from './session'
+import { SENSORS } from './signals'
 import { formatSession, type SessionStatus } from './status'
-import { checkTime, formatTime, systemMs } from './time'
+import { checkTime, formatTime, systemMs, timeServers } from './time'
 import { installHint } from './tools'
 
 const flagHelp = (options: Record<string, { default: string; help: string }>) =>
@@ -108,9 +107,15 @@ cat     A feed as MPEG-TS on stdout, playable from its first byte, until the rea
         --clock is for a program reading ${LOCAL} feeds from another computer, as hwio does: stderr says the size, and
         answers each \`clock <id>\` line on stdin with \`clock <id> <ns> <ns>\`, the clock the stream's times are on;
         stdin's end stops it.
+        ${SENSORS} is the feed every device has, of what it reports of itself: temperatures, fans, battery, power,
+        light, load, memory, as far as its system tells. It comes as JSON lines, one reading each, a pass every
+        --every seconds: {"at","errorMs","device","name","value","unit"}. \`at\` is true time (UTC, see time) and
+        errorMs how far off it can be, absent while no time server answers; units are UCUM's (Cel, %, V, A, W, lx,
+        By, min, /min). \`hwio cat ${LOCAL}:${SENSORS} | jq 'select(.name == "battery")'\`
 url     The address the running \`hwio up\` serves a feed at, as cat gives it, for players that open URLs:
         \`iina "$(hwio url spare-phone)"\`, VLC.
-snap    One frame of a camera or screen feed on stdout, decoded by ffmpeg; same sources as cat.
+snap    One frame of a camera or screen feed on stdout, decoded by ffmpeg; same sources as cat. Of ${SENSORS}:
+        one pass of its readings.
 orient  Points a phone's cameras another way in the running \`hwio up\`, live (~1.5 s gap, the mic
         untouched); no value prints each phone's. See --orient. The menu's r key cycles it.
 set     Changes a camera feed's picture in the running \`hwio up\`, live, kept across restarts:
@@ -211,10 +216,16 @@ const warnNoBurst = async (feeds: readonly Feed[], { isPhone }: Devices, log: Lo
 
 const stdinWords = async () => (await Bun.stdin.text()).split(/\s+/).filter(Boolean)
 
-const parseFeeds = (specs: string[], { isPhone }: Devices) =>
-	Promise.try(() => uniqueFeeds(specs.map((spec) => parseFeed(spec, isPhone)))).catch((error: unknown) =>
-		usageError(messageOf(error)),
+/** `specs` as feeds; `readings` says the command takes a sensors feed, which carries readings where the rest carry frames. */
+const parseFeeds = async (specs: string[], { isPhone }: Devices, readings = false) => {
+	const feeds = await Promise.try(() => uniqueFeeds(specs.map((spec) => parseFeed(spec, isPhone)))).catch(
+		(error: unknown) => usageError(messageOf(error)),
 	)
+	const read = readings ? undefined : feeds.find(({ stream }) => stream === SENSORS)
+	return read
+		? usageError(`${feedSpec(read)} is readings, not frames: \`hwio cat ${feedSpec(read)}\` prints them`)
+		: feeds
+}
 
 type UpSetup = {
 	/** The session's options. */
@@ -289,7 +300,7 @@ const status = async (names: string[], { json, resolve }: { json: boolean; resol
 }
 
 const time = async (servers: string, json: boolean) => {
-	const check = await checkTime(servers === 'none' ? [] : servers.split(','))
+	const check = await checkTime(timeServers(servers))
 	const nowMs = systemMs()
 	const utc = new Date(nowMs + (check?.offsetMs ?? 0)).toISOString()
 	console.log(json ? JSON.stringify({ utc, ...check }, undefined, 2) : formatTime(check, nowMs))
@@ -325,9 +336,10 @@ const pipeFeed = async (
 	{ optionsOf, devices }: Pick<UpSetup, 'optionsOf' | 'devices'>,
 	values: { format: string; timeout: string; mute: boolean; clock: boolean },
 ) => {
-	const [feed, ...extra] = words.length === 1 ? await parseFeeds(words, devices) : []
+	const [feed, ...extra] = words.length === 1 ? await parseFeeds(words, devices, command !== 'url') : []
 	if (!feed || extra.length > 0) return usageError(`hwio ${command} takes one feed: ${FEED}`)
 	const options = optionsOf(feed.phone)
+	if (feed.stream === SENSORS) return catReadings(feed.phone, command === 'snap', { options, devices, log: textLog })
 	if (command === 'url') {
 		const port = Number(options.port)
 		await controlSession(port)

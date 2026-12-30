@@ -6,6 +6,7 @@ import type { Chosen, Driver } from './driver'
 import { lines } from './lines'
 import { parseLogLine } from './log'
 import { processGroup, streamFrom, type StreamRun } from './processGroup'
+import { Reading, SENSORS } from './signals'
 
 /** How long the other computer may take to list what it has. */
 const LIST_MS = 10_000
@@ -133,5 +134,32 @@ export const commandDriver = (command: string): Driver => ({
 		})
 	},
 	health: () => Promise.resolve(undefined),
+	// The other computer dates them itself: true time is the same on both.
+	async *readings({ device, everyMs, once, clock, signal }) {
+		const words = [
+			once ? 'snap' : 'cat',
+			`${LOCAL}:${SENSORS}`,
+			'--every',
+			String(everyMs / 1000),
+			'--time',
+			clock.option,
+		]
+		const child = Bun.spawn([...wordsOf(command), ...words], {
+			stdin: 'ignore',
+			stdout: 'pipe',
+			stderr: 'pipe',
+			detached: true,
+			signal,
+		})
+		const said = new Response(child.stderr).text()
+		try {
+			for await (const line of lines(child.stdout)) yield [{ ...Reading.parse(JSON.parse(line)), device }]
+		} finally {
+			child.kill()
+		}
+		const code = await child.exited
+		if (code !== 0 && !signal.aborted)
+			throw new Error((await said).trim().split('\n').at(-1) || `\`${command}\` exited ${code}`)
+	},
 	hardware: async () => ({ streams: await listStreams(command) }),
 })

@@ -1,6 +1,7 @@
 import { dlopen, FFIType, ptr } from 'bun:ffi'
 import type { Mode, Platform, Source } from './computer'
 import { ffmpegArgs, ffmpegOutput } from './ffmpeg'
+import { macSignals } from './macSignals'
 import { macSound } from './macSound'
 import { type Objc, objc } from './objc'
 
@@ -136,6 +137,7 @@ export const mac = (): Platform => {
 				},
 			})
 		},
+		signals: macSignals,
 		clock: () => {
 			const offsetMs = performance.now() - uptimeMs()
 			return { offsetMs, monotonicOffsetMs: offsetMs, errorMs: 0 }

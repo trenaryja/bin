@@ -1,0 +1,158 @@
+import { dlopen, FFIType, ptr } from 'bun:ffi'
+import * as R from 'remeda'
+import { cstring, objc } from './objc'
+import { type Found, numbered, slug, timed } from './signals'
+
+/** The sensors a Mac gives any program, no admin asked, through calls Apple doesn't document: each kind's HID usage page and usage, and the event type its value comes as. */
+const SENSORS = [
+	{ kind: 'temperature', unit: 'Cel', page: 0xff_00, usage: 5, type: 15 },
+	{ kind: 'light', unit: 'lx', page: 0xff_00, usage: 4, type: 12 },
+] as const
+
+/** macOS's word for how hard heat presses on the Mac, by `NSProcessInfo.thermalState`. */
+const THERMAL = ['nominal', 'fair', 'serious', 'critical'] as const
+/** The Mac's controller (SMC), as its open-source readers know it: the call that asks, its two questions, and where each field sits in the 80 bytes asked and answered. */
+const SMC = { call: 2, info: 9, read: 5, bytes: 80, size: 28, result: 40, question: 42, data: 48 } as const
+const ABSOLUTE_ZERO_C = -273.15
+/** What a Mac's battery says when it can't tell how long is left. */
+const NO_ESTIMATE = 65_535
+
+/** Reads a Mac's signals: every temperature sensor and the light sensor, each fan, how hard heat presses, and its battery's state, wear and the power it draws. One pass took 140 ms on an M4 MacBook Pro, the first 660 (measured). */
+export const macSignals = () => {
+	const cocoa = objc(['IOKit'])
+	const { symbols: io } = dlopen('/System/Library/Frameworks/IOKit.framework/IOKit', {
+		IOHIDEventSystemClientCreate: { args: [FFIType.ptr], returns: FFIType.ptr },
+		IOHIDEventSystemClientSetMatching: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+		IOHIDEventSystemClientCopyServices: { args: [FFIType.ptr], returns: FFIType.ptr },
+		IOHIDServiceClientCopyProperty: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.ptr },
+		IOHIDServiceClientGetRegistryID: { args: [FFIType.ptr], returns: FFIType.ptr },
+		IOHIDServiceClientCopyEvent: { args: [FFIType.ptr, FFIType.i64, FFIType.i32, FFIType.i64], returns: FFIType.ptr },
+		IOHIDEventGetFloatValue: { args: [FFIType.ptr, FFIType.i32], returns: FFIType.f64 },
+		IOServiceOpen: { args: [FFIType.u32, FFIType.u32, FFIType.u32, FFIType.ptr], returns: FFIType.i32 },
+		IOConnectCallStructMethod: {
+			args: [FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr],
+			returns: FFIType.i32,
+		},
+		IOServiceMatching: { args: [FFIType.ptr], returns: FFIType.ptr },
+		IOServiceGetMatchingService: { args: [FFIType.u32, FFIType.ptr], returns: FFIType.u32 },
+		IORegistryEntryCreateCFProperties: {
+			args: [FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.u32],
+			returns: FFIType.i32,
+		},
+	})
+	type Id = Parameters<typeof cocoa.textOf>[0]
+	const described = (object: Id) => cocoa.textOf(cocoa.send(object, 'description'))
+	const clients = SENSORS.map((sensor) => {
+		const client = io.IOHIDEventSystemClientCreate(null)
+		const matching = `<dict><key>PrimaryUsagePage</key><integer>${sensor.page}</integer><key>PrimaryUsage</key><integer>${sensor.usage}</integer></dict>`
+		io.IOHIDEventSystemClientSetMatching(client, cocoa.plist(matching))
+		return { ...sensor, client }
+	})
+	const battery = io.IOServiceGetMatchingService(0, io.IOServiceMatching(cstring('AppleSmartBattery')))
+
+	const { symbols: mach } = dlopen('/usr/lib/libSystem.B.dylib', { task_self_trap: { args: [], returns: FFIType.u32 } })
+	const controller = new Uint32Array(1)
+	io.IOServiceOpen(
+		io.IOServiceGetMatchingService(0, io.IOServiceMatching(cstring('AppleSMC'))),
+		mach.task_self_trap(),
+		0,
+		ptr(controller),
+	)
+	/** Asks the Mac's controller (SMC) one thing of a four-letter `key`: `SMC.info`, or `SMC.read` of `size` bytes. */
+	const ask = (key: string, question: number, size = 0) => {
+		const [request, reply] = [new Uint8Array(SMC.bytes), new Uint8Array(SMC.bytes)]
+		const [asked, answer] = [new DataView(request.buffer), new DataView(reply.buffer)]
+		asked.setUint32(0, Buffer.from(key).readUInt32BE(0), true)
+		asked.setUint32(SMC.size, size, true)
+		asked.setUint8(SMC.question, question)
+		const length = new BigUint64Array([BigInt(SMC.bytes)])
+		const failed = io.IOConnectCallStructMethod(
+			controller[0] ?? 0,
+			SMC.call,
+			ptr(request),
+			SMC.bytes,
+			ptr(reply),
+			ptr(length),
+		)
+		return failed || answer.getUint8(SMC.result) ? undefined : answer
+	}
+	/** Each fan's speed, where the controller counts fans and gives a speed as a float, as Apple silicon does (measured: M4 Pro, one fan). */
+	const fans = () =>
+		R.range(0, ask('FNum', SMC.read, 1)?.getUint8(SMC.data) ?? 0).flatMap((fan) => {
+			const key = `F${fan}Ac`
+			const size = ask(key, SMC.info)?.getUint32(SMC.size, true)
+			const speed = size === 4 ? ask(key, SMC.read, size)?.getFloat32(SMC.data, true) : undefined
+			return speed === undefined ? [] : { name: `fan.${fan + 1}`, value: Math.round(speed), unit: '/min' }
+		})
+
+	const sensors = () =>
+		clients.flatMap(({ kind, unit, type, client }) => {
+			const services = io.IOHIDEventSystemClientCopyServices(client)
+			const found = Array.from({ length: Number(cocoa.send(services, 'count') ?? 0) }, (_, i) => {
+				const service = cocoa.send(services, 'objectAtIndex:', i)
+				const label = cocoa.textOf(
+					cocoa.send(io.IOHIDServiceClientCopyProperty(service, cocoa.nsString('Product')), 'autorelease'),
+				)
+				const [signal] = timed(() => {
+					const event = io.IOHIDServiceClientCopyEvent(service, type, 0, 0)
+					// Four decimals: a sensor counts in 65536ths, where 32.8 reads 32.79998779296875.
+					const value = event ? Number(io.IOHIDEventGetFloatValue(event, type * 2 ** 16).toFixed(4)) : NaN
+					if (event) cocoa.send(event, 'release')
+					return [{ name: [kind, slug(label)].filter(Boolean).join('.'), value, unit }]
+				})
+				return { signal, id: Number(described(io.IOHIDServiceClientGetRegistryID(service))) }
+			})
+			cocoa.send(services, 'release')
+			// A sensor with nothing behind it answers far below what any temperature can be (-9201 °C, measured).
+			const real = found.filter(({ signal }) => typeof signal?.value === 'number' && signal.value > ABSOLUTE_ZERO_C)
+			// Several sensors share a name; the registry's order numbers them the same way at every pass.
+			return numbered(real.toSorted((a, b) => a.id - b.id).flatMap(({ signal }) => (signal ? [signal] : [])))
+		})
+
+	const power = () => {
+		if (!battery) return []
+		const out = new BigUint64Array(1)
+		if (io.IORegistryEntryCreateCFProperties(battery, ptr(out), null, 0) !== 0) return []
+		const state = cocoa.send(out[0] ?? 0n, 'autorelease')
+		const part = (key: string, of = state) => cocoa.send(of, 'objectForKey:', cocoa.nsString(key))
+		/** A number as the registry prints it: a negative one comes as its 64-bit two's complement. */
+		const number = (key: string, of = state) => {
+			const text = described(part(key, of))
+			return /^-?\d+$/.test(text) ? Number(BigInt.asIntN(64, BigInt(text))) : undefined
+		}
+		const [charge, full, milliVolts, milliAmps, minutes] = (
+			['CurrentCapacity', 'MaxCapacity', 'Voltage', 'Amperage', 'TimeRemaining'] as const
+		).map((key) => number(key))
+		const [made, holds] = (['DesignCapacity', 'AppleRawMaxCapacity'] as const).map((key) =>
+			number(key, part('BatteryData')),
+		)
+		const [drawn, taken] = (['SystemLoad', 'SystemPowerIn'] as const).map((key) =>
+			number(key, part('PowerTelemetryData')),
+		)
+		const some = (name: string, value: number | undefined, unit?: string): Found[] =>
+			value === undefined || Number.isNaN(value) ? [] : [{ name, value, ...(unit && { unit }) }]
+		const per = (value: number | undefined, by: number | undefined) =>
+			value === undefined || !by ? undefined : value / by
+		return [
+			...some('battery', per((charge ?? NaN) * 100, full), '%'),
+			{ name: 'charging', value: number('IsCharging') === 1 },
+			{ name: 'plugged', value: number('ExternalConnected') === 1 },
+			...some('battery.health', per((holds ?? NaN) * 100, made), '%'),
+			...some('battery.cycles', number('CycleCount')),
+			...some('battery.voltage', per(milliVolts, 1000), 'V'),
+			...some('battery.current', per(milliAmps, 1000), 'A'),
+			...some('battery.remaining', minutes === NO_ESTIMATE ? undefined : minutes, 'min'),
+			...some('power', per(drawn, 1000), 'W'),
+			...some('power.in', per(taken, 1000), 'W'),
+		]
+	}
+
+	return () =>
+		cocoa.pooled(() => [
+			...sensors(),
+			...timed(() => {
+				const state = Number(cocoa.send(cocoa.send(cocoa.classOf('NSProcessInfo'), 'processInfo'), 'thermalState') ?? 0)
+				return [{ name: 'thermal', value: THERMAL[state] ?? String(state) }, ...fans(), ...power()]
+			}),
+		])
+}

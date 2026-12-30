@@ -5,6 +5,7 @@ import * as R from 'remeda'
 import type { Mode, Platform, Source } from './computer'
 import { encoderPicker } from './encoders'
 import { ffmpegArgs, ffmpegOutput } from './ffmpeg'
+import { linuxSignals } from './linuxSignals'
 import { installHint } from './tools'
 
 /** `<linux/videodev2.h>`' requests, the same on every 64-bit Linux, and the size of the struct each fills. */
@@ -239,6 +240,7 @@ export const linux = (): Platform => {
 			return { args: ffmpegArgs({ f: 'v4l2', ts: 'abs', threads: 1, input_format: format, ...opened }) }
 		},
 		encoder: encoderPicker(),
+		signals: () => linuxSignals,
 		clock: () => {
 			const offsetMs = performance.now() - Date.now()
 			return { offsetMs, monotonicOffsetMs: offsetMs, errorMs: 1 }

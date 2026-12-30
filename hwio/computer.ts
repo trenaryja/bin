@@ -7,6 +7,7 @@ import { ffmpegArgs, PACKED } from './ffmpeg'
 import { linux } from './linux'
 import { mac } from './mac'
 import { processGroup, streamFrom, type StreamRun } from './processGroup'
+import { poll, type Signal, systemSignals } from './signals'
 import { toolPath } from './tools'
 import { windows } from './windows'
 
@@ -29,6 +30,8 @@ export type Platform = {
 	) => { args: string[]; isRgb?: boolean; stages?: string[]; stdin?: ReadableStream<Uint8Array>; close?: () => void }
 	encoder: (codec: StreamOptions['codec'], bitrate: number) => Promise<Encoder>
 	clock: () => ClockOffset
+	/** Opens what reads the computer's own signals, a pass a call; a system hwio reads none on has none. */
+	signals?: () => () => Signal[] | Promise<Signal[]>
 	/** Whether the system lets this app use `source`; `why` says what the person must do. */
 	access: (source: Source) => { allowed: true; why?: string } | { allowed: false; why: string }
 }
@@ -218,6 +221,10 @@ export const computerDriver: Driver = {
 		return processGroup(args, { run: runStream(system), clock: () => system().clock() })
 	},
 	health: () => Promise.resolve(undefined),
+	readings: (args) => {
+		const read = platform().signals?.()
+		return poll(async () => [...((await read?.()) ?? []), ...systemSignals()], args)
+	},
 	hardware: async () => ({
 		streams: nameSources(await platform().sources()).map(R.pick(['name', 'label', 'id'])),
 	}),
