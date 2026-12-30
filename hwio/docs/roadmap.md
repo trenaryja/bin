@@ -13,7 +13,7 @@ What [vision.md](vision.md) describes and hwio doesn't do yet. An item leaves wh
   - The `sensors` feed at the session's address and in `status`, `watch` and rules, which read a phone's health apart.
   - Computers: Windows' sensors; network and disk traffic, disk health and space; power and use by part (CPU, GPU).
   - A Mac's keyboard light. Linux: its lid, screen, Wi-Fi, light and motion, and the batteries of what is joined to it.
-  - Phones: throttling by part, battery health and cycles, and every sensor.
+  - Phones: throttling by part, battery health and cycles, signal strength, location.
 - **Capture cards:** one no device claims is itself a device, showing whatever is plugged into it.
 - **DSLRs over USB** (`ptp:<serial>`): live picture, focus, ISO, shutter, aperture, full-size photos.
   - libgphoto2 (LGPL) is the program behind it; on Windows it comes from MSYS2.
@@ -60,8 +60,7 @@ What [vision.md](vision.md) describes and hwio doesn't do yet. An item leaves wh
 
 ## Sensors and outputs
 
-- A phone's motion and light sensors in its `sensors` feed, each reading at the sensor's own time and pace.
-  - Also carried in each camera's MPEG-TS, where players skip it, so readings stay in step with the picture.
+- A phone's sensor readings carried in each camera's MPEG-TS, where players skip them, to stay in step with the picture.
 - Every Pixel tested has accelerometer, gyro, compass, barometer, light, proximity, gravity, rotation and steps.
 - Per frame: exposure, ISO, zoom, the lens in use, brightness.
 - Location, infrared, vibration, torch and NFC, as far as each opens without an app.

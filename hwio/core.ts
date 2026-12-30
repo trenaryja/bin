@@ -383,6 +383,8 @@ export const SERVER = {
 		return scid && /^[0-9a-f]{8}$/.test(scid) && streams.length > 0 ? { scid, streams } : undefined
 	},
 	listArgs: ['list'],
+	/** A run that prints the phone's sensors (`Sensors.java`), a pass every `everyMs`, or `once`. */
+	sensorsArgs: (everyMs: number, once: boolean) => ['sensors', String(Math.round(everyMs)), ...(once ? ['once'] : [])],
 }
 
 /** What `HwioServer list` prints: the phone's cameras, the id sets it can stream at once (`getConcurrentCameraIds`), and its lenses by stream name, each with its 35 mm-equivalent focal length and its zoom against its side's default. */

@@ -22,8 +22,9 @@ import {
 import { lines } from './lines'
 import type { Log } from './log'
 import { MEMORY_COMMAND, parseMemory } from './memory'
+import { parseSensor } from './phoneSensors'
 import { phoneSignals } from './phoneSignals'
-import { poll } from './signals'
+import { poll, type ReadingsArgs, type Signal } from './signals'
 import { parseHealth } from './status'
 import { toolPath } from './tools'
 
@@ -425,13 +426,73 @@ const phoneGroup = ({
 	}
 }
 
+/** The phone's sensors (`Sensors.java`) until `stop`: `read` gives what was heard since the last, each dated by its own time on the phone's clock, mapped onto this computer's; with `once`, the server's one pass. */
+const sensorsRun = async (serial: string, { everyMs, once }: ReadingsArgs) => {
+	const id = runId()
+	await pushServer(serial, id, [])
+	const child = Bun.spawn(serverCommand(serial, id, SERVER.sensorsArgs(everyMs, once)), {
+		stdin: 'pipe',
+		stdout: 'pipe',
+		stderr: 'pipe',
+		env: adbEnv,
+	})
+	const clock = clockPings({
+		send: (line) => {
+			if (child.exitCode !== null) return
+			void child.stdin.write(`${line}\n`)
+			void child.stdin.flush()
+		},
+		now: () => performance.now(),
+	})
+	clock.round()
+	const pinging = setInterval(clock.round, CLOCK_EVERY_MS)
+	const heard: NonNullable<ReturnType<typeof parseSensor>>[] = []
+	const ended = (async () => {
+		for await (const line of lines(child.stdout)) {
+			const event = clock.heard(line) ? undefined : parseSensor(line)
+			if (event) heard.push(event)
+		}
+		const code = await child.exited
+		if (code) throw new Error(`sensors failed: ${(await child.stderr.text()).trim() || `exit ${code}`}`)
+	})()
+	// Thrown at the next `read`, not as a rejection nothing handles.
+	ended.catch(() => {})
+	return {
+		read: async (): Promise<Signal[]> => {
+			if (once || child.exitCode !== null) await ended
+			const offset = clock.offset()
+			if (!offset) return []
+			return heard.splice(0).flatMap(({ phoneMs, found }) =>
+				found.map((signal) => ({
+					...signal,
+					atMs: performance.timeOrigin + phoneMs + offset.offsetMs,
+					withinMs: offset.errorMs,
+				})),
+			)
+		},
+		/** Closing stdin ends the server on the phone. */
+		stop: async () => {
+			clearInterval(pinging)
+			await child.stdin.end()
+			await Promise.race([child.exited, Bun.sleep(STOP_GRACE_MS)])
+			child.kill()
+			await removeServer(serial, id)
+		},
+	}
+}
+
 /** `phone` over adb, wherever `resolve` finds it. */
 export const phoneDriver = (phone: string, resolve: string): Driver => ({
 	group: (args) => phoneGroup({ ...args, resolve }),
 	health: phoneHealth,
 	async *readings(args) {
 		const serial = await resolvePhone(phone, resolve)
-		yield* poll(() => phoneSignals(serial), args)
+		const sensors = await sensorsRun(serial, args)
+		try {
+			yield* poll(async () => [...(await phoneSignals(serial)), ...(await sensors.read())], args)
+		} finally {
+			await sensors.stop()
+		}
 	},
 	hardware: async () => ({ cameras: await listCameras(await resolvePhone(phone, resolve)) }),
 })

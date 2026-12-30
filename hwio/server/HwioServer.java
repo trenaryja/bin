@@ -86,6 +86,12 @@ public final class HwioServer {
       System.out.println(list(cameraManager()));
       System.exit(0);
     }
+    if (args.length >= 2 && args[0].equals(Sensors.NAME)) {
+      watchStdin();
+      Looper.prepareMainLooper();
+      applyWorkarounds();
+      Sensors.run(Long.parseLong(args[1]), args.length > 2);
+    }
     String usage = "usage: HwioServer <scid> size=<W>x<H> fps=<n> bitrate=<n|0> orient=<auto|follow|0|90|180|270> [relay=<auto|on|off>] [codec=<auto|h264|hevc>] [dynamic-range=<sdr|auto|hlg|hdr10|hdr10+>] [held=<stream>:<W>x<H>@<fps>[:starting],...] <stream>...";
     if (args.length < 2) fail(EXIT_UNSUPPORTED, usage);
     String scid = args[0];
