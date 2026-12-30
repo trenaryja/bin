@@ -108,10 +108,10 @@ cat     A feed as MPEG-TS on stdout, playable from its first byte, until the rea
         answers each \`clock <id>\` line on stdin with \`clock <id> <ns> <ns>\`, the clock the stream's times are on;
         stdin's end stops it.
         ${SENSORS} is the feed every device has, of what it reports of itself: temperatures, fans, battery, power,
-        light, load, memory, as far as its system tells. It comes as JSON lines, one reading each, a pass every
+        light, lid, screen, Wi-Fi, load, memory, as far as its system tells. It comes as JSON lines, one reading each, a pass every
         --every seconds: {"at","errorMs","device","name","value","unit"}. \`at\` is true time (UTC, see time) and
-        errorMs how far off it can be, absent while no time server answers; units are UCUM's (Cel, %, V, A, W, lx,
-        By, min, /min). \`hwio cat ${LOCAL}:${SENSORS} | jq 'select(.name == "battery")'\`
+        errorMs how far off it can be, absent while no time server answers; units are UCUM's codes (Cel, %, W, lx,
+        deg, dB[mW], By…). \`hwio cat ${LOCAL}:${SENSORS} | jq 'select(.name == "battery")'\`
 url     The address the running \`hwio up\` serves a feed at, as cat gives it, for players that open URLs:
         \`iina "$(hwio url spare-phone)"\`, VLC.
 snap    One frame of a camera or screen feed on stdout, decoded by ffmpeg; same sources as cat. Of ${SENSORS}:

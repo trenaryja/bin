@@ -20,7 +20,7 @@ export const READ_OPTIONS = { every: EVERY_OPTION, time: TIME_OPTION } as const
 /**
  * One thing a device reports of itself, read once.
  * - `name` says what, then which: `battery`, `temperature.cpu`, `fan.1`; the which is the device's own word for it.
- * - `unit` is UCUM's code (`Cel`, `%`, `V`, `A`, `W`, `lx`, `By`, `min`, `/min`), none for a count, a word or a yes/no.
+ * - `unit` is UCUM's code (`Cel`, `%`, `W`, `dB[mW]`, `By`…), none for a count, a word or a yes/no.
  * - `atMs` is when, on this computer's clock (`systemMs`), give or take `withinMs`.
  */
 export type Signal = {

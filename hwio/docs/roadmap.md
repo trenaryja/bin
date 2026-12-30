@@ -11,7 +11,8 @@ What [vision.md](vision.md) describes and hwio doesn't do yet. An item leaves wh
   - Each device's clock is already mapped onto this computer's, which `hwio time` checks against time servers.
 - **Every reading a device gives**, without admin rights where the system allows.
   - The `sensors` feed at the session's address and in `status`, `watch` and rules, which read a phone's health apart.
-  - Computers: Windows' sensors; network; a MacBook's lid angle; Linux's light and motion sensors.
+  - Computers: Windows' sensors; network and disk traffic, disk health and space; power and use by part (CPU, GPU).
+  - A Mac's keyboard light. Linux: its lid, screen, Wi-Fi, light and motion, and the batteries of what is joined to it.
   - Phones: throttling by part, battery health and cycles, and every sensor.
 - **Capture cards:** one no device claims is itself a device, showing whatever is plugged into it.
 - **DSLRs over USB** (`ptp:<serial>`): live picture, focus, ISO, shutter, aperture, full-size photos.
