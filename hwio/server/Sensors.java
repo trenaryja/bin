@@ -13,6 +13,7 @@ import android.hardware.SensorManager;
 import android.hardware.TriggerEvent;
 import android.hardware.TriggerEventListener;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
 import java.util.LinkedHashMap;
@@ -20,14 +21,15 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * {@code HwioServer sensors <every ms> [once]}: every sensor the phone has, a line an event on stdout, {@code <type>\t<name>\t<1|0>\t<ns>\t<value>,…}.
+ * {@code HwioServer sensors <every ms> <once|loop> <rest ms|off> [<kind>=<ms|off>…]}: every sensor the phone has, a line an event on stdout, {@code <type>\t<name>\t<1|0>\t<ns>\t<value>,…}.
  * - {@code type} is Android's ({@code android.sensor.light}), {@code name} the part's own, 1 marks the sensor Android gives by default for its type, {@code values} are {@code SensorEvent.values} as they come.
  * - {@code ns} is the event's own time on the boot clock, which {@link HwioServer#clock} lets hwio map onto its own.
+ * - A sensor runs at its kind's rate ({@code light=5000}; {@code battery} for what is paired), else at the rest's; off, it isn't run.
  * - Every {@code every} ms, each sensor's newest event since the last pass is printed; at 0 every event is, as fast as the sensor gives them. {@code once} exits after the first pass.
  * - A paired Bluetooth device's battery is a line too, of type {@code bluetooth.battery}: {@link #batteries}.
  * - A one-shot sensor (significant motion) is armed again a pass after it fires.
  * - A sensor reports no slower than its own slowest rate, and as fast as any other app has it running; Android holds a pass's events and hands them over together.
- * - Measured on a Pixel 10 Pro XL's 40 sensors, across this process, Android's sensor service and its system server: 5% of one core at 1000 ms, 130% at 0.
+ * - Measured on a Pixel 10 Pro XL's 40 sensors, across this process, Android's sensor service and its system server: 5% of one core at 1000 ms, 130% at 0; the accelerometer alone at 0, 45%; light and pressure alone at 1000 ms, or batteries alone, under 3%.
  */
 final class Sensors implements SensorEventListener {
   static final String NAME = "sensors";
@@ -48,24 +50,41 @@ final class Sensors implements SensorEventListener {
   }
 
   /** Runs on the main looper, which the caller has prepared, until the process exits. */
-  static void run(long everyMs, boolean once) throws ReflectiveOperationException {
+  static void run(long everyMs, boolean once, String rest, Map<String, String> kinds) throws ReflectiveOperationException {
     Context context = (Context) Class.forName("com.genymobile.scrcpy.FakeContext").getMethod("get").invoke(null);
     SensorManager manager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
     // At 0 a one-shot sensor is armed again at Android's own normal rate (SENSOR_DELAY_NORMAL, 200 ms).
     Sensors sensors = new Sensors(manager, everyMs == 0 && !once, everyMs == 0 ? 200 : everyMs);
     Handler handler = sensors.handler;
-    int periodUs = (int) Math.min(everyMs * 1000, Integer.MAX_VALUE);
     for (Sensor sensor : manager.getSensorList(Sensor.TYPE_ALL)) {
+      // hwio's `slug` of the type's last part, as it names the sensor's readings.
+      String type = sensor.getStringType();
+      String rate = kinds.getOrDefault(type.substring(type.lastIndexOf('.') + 1).toLowerCase().replaceAll("[^a-z0-9]+", "-"), rest);
+      if (rate.equals("off")) continue;
       if (sensor.getReportingMode() == Sensor.REPORTING_MODE_ONE_SHOT) sensors.arm(sensor);
-      else manager.registerListener(sensors, sensor, periodUs, periodUs, handler);
+      else manager.registerListener(sensors, sensor, (int) Math.min(Long.parseLong(rate) * 1000, Integer.MAX_VALUE), (int) Math.min(everyMs * 1000, Integer.MAX_VALUE), handler);
     }
-    BluetoothAdapter bluetooth = sensors.listen();
+    String battery = kinds.getOrDefault("battery", rest);
+    BluetoothAdapter bluetooth = battery.equals("off") ? null : sensors.listen();
     sensors.batteries(bluetooth);
+    // Asking Android of each paired device takes 60 ms (measured, 17 paired): on a thread of its own a fast pass isn't held up by it.
+    long batteryMs = bluetooth == null || once ? 0 : Math.max(Long.parseLong(battery), sensors.rearmMs);
+    HandlerThread thread = new HandlerThread("batteries");
+    thread.start();
+    Handler batteries = new Handler(thread.getLooper());
+    if (batteryMs > 0)
+      batteries.postDelayed(new Runnable() {
+        @Override
+        public void run() {
+          sensors.batteries(bluetooth);
+          batteries.postDelayed(this, batteryMs);
+        }
+      }, batteryMs);
     if (!sensors.each)
       handler.postDelayed(new Runnable() {
         @Override
         public void run() {
-          sensors.batteries(bluetooth);
+          if (once) sensors.batteries(bluetooth);
           sensors.newest.forEach((sensor, values) -> System.out.println(sensors.line(sensor, sensors.times.get(sensor), values)));
           System.out.flush();
           sensors.newest.clear();
@@ -96,13 +115,15 @@ final class Sensors implements SensorEventListener {
           new ScanCallback() {
             @Override
             public void onScanResult(int callbackType, ScanResult result) {
-              byte[] said = result.getScanRecord().getManufacturerSpecificData(0x004C);
-              if (said.length < 8 || (earbuds != null && result.getRssi() < earbudsRssi)) return;
-              boolean lowIsLeft = (said[5] & 0x20) != 0;
-              String left = bud(said, lowIsLeft), right = bud(said, !lowIsLeft);
-              earbuds = "NaN," + left.split(",")[0] + "," + right.split(",")[0] + "," + tenths(said[7] & 0xf) + "\t" + left.substring(left.indexOf(',') + 1) + "," + right.substring(right.indexOf(',') + 1) + "," + ((said[7] & 0xf) > 10 ? "NaN" : String.valueOf(said[7] >> 6 & 1));
-              earbudsRssi = result.getRssi();
-              earbudsNs = result.getTimestampNanos();
+              synchronized (Sensors.this) {
+                byte[] said = result.getScanRecord().getManufacturerSpecificData(0x004C);
+                if (said.length < 8 || (earbuds != null && result.getRssi() < earbudsRssi)) return;
+                boolean lowIsLeft = (said[5] & 0x20) != 0;
+                String left = bud(said, lowIsLeft), right = bud(said, !lowIsLeft);
+                earbuds = "NaN," + left.split(",")[0] + "," + right.split(",")[0] + "," + tenths(said[7] & 0xf) + "\t" + left.substring(left.indexOf(',') + 1) + "," + right.substring(right.indexOf(',') + 1) + "," + ((said[7] & 0xf) > 10 ? "NaN" : String.valueOf(said[7] >> 6 & 1));
+                earbudsRssi = result.getRssi();
+                earbudsNs = result.getTimestampNanos();
+              }
               if (each) batteries(bluetooth);
             }
           });
@@ -128,7 +149,7 @@ final class Sensors implements SensorEventListener {
    * - The pieces are the earbuds heard since the last pass, taken to be the connected headphones Android has no level for.
    * - With them comes a line of type {@code bluetooth.battery.state}: {@code <left charging>,<left worn>,<right charging>,<right worn>,<case charging>}, 1 or 0.
    */
-  private void batteries(BluetoothAdapter bluetooth) {
+  private synchronized void batteries(BluetoothAdapter bluetooth) {
     if (bluetooth == null) return;
     try {
       for (BluetoothDevice device : bluetooth.getBondedDevices()) {

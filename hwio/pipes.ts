@@ -21,6 +21,7 @@ import type { Devices } from './devices'
 import type { Log } from './log'
 import { tsDemuxer } from './mpegts'
 import { startSession } from './session'
+import { parseRates, passMsOf, thinner } from './signals'
 import { formatEvent, type SessionStatus } from './status'
 import { trueClock } from './time'
 import { toolPath } from './tools'
@@ -132,10 +133,17 @@ const answerClock = async (signal: AbortSignal) => {
 export const catReadings = async (device: string, once: boolean, { options, devices }: PipeSetup) => {
 	const signal = stopSignal()
 	const clock = await trueClock(options.time)
-	const args = { device, everyMs: Number(options.every) * 1000, once, clock, signal }
+	const rates = parseRates(options.every)
+	const thin = thinner(rates)
+	const args = { device, everyMs: passMsOf(rates), rates, once, clock, signal }
 	try {
 		for await (const pass of devices.driverOf(device).readings(args))
-			await Bun.write(Bun.stdout, pass.map((reading) => `${JSON.stringify(reading)}\n`).join(''))
+			await Bun.write(
+				Bun.stdout,
+				thin(pass)
+					.map((reading) => `${JSON.stringify(reading)}\n`)
+					.join(''),
+			)
 	} catch (error) {
 		if (!isClosedPipe(error)) throw error
 	} finally {

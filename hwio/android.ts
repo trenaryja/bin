@@ -22,9 +22,9 @@ import {
 import { lines } from './lines'
 import type { Log } from './log'
 import { MEMORY_COMMAND, parseMemory } from './memory'
-import { parseSensor } from './phoneSensors'
+import { parseSensor, sensorKinds } from './phoneSensors'
 import { phoneSignals } from './phoneSignals'
-import { poll, type ReadingsArgs, type Signal } from './signals'
+import { paced, poll, type ReadingsArgs, type Signal } from './signals'
 import { parseHealth } from './status'
 import { toolPath } from './tools'
 
@@ -427,10 +427,10 @@ const phoneGroup = ({
 }
 
 /** The phone's sensors (`Sensors.java`) until `stop`: `read` gives what was heard since the last, each dated by its own time on the phone's clock, mapped onto this computer's; with `once`, the server's one pass. */
-const sensorsRun = async (serial: string, { everyMs, once }: ReadingsArgs) => {
+const sensorsRun = async (serial: string, args: ReadingsArgs) => {
 	const id = runId()
 	await pushServer(serial, id, [])
-	const child = Bun.spawn(serverCommand(serial, id, SERVER.sensorsArgs(everyMs, once)), {
+	const child = Bun.spawn(serverCommand(serial, id, SERVER.sensorsArgs(args, sensorKinds(args.rates))), {
 		stdin: 'pipe',
 		stdout: 'pipe',
 		stderr: 'pipe',
@@ -459,7 +459,7 @@ const sensorsRun = async (serial: string, { everyMs, once }: ReadingsArgs) => {
 	ended.catch(() => {})
 	return {
 		read: async (): Promise<Signal[]> => {
-			if (once || child.exitCode !== null) await ended
+			if (args.once || child.exitCode !== null) await ended
 			const offset = clock.offset()
 			if (!offset) return []
 			return heard.splice(0).flatMap(({ phoneMs, found }) =>
@@ -489,7 +489,8 @@ export const phoneDriver = (phone: string, resolve: string): Driver => ({
 		const serial = await resolvePhone(phone, resolve)
 		const sensors = await sensorsRun(serial, args)
 		try {
-			yield* poll(async () => [...(await phoneSignals(serial)), ...(await sensors.read())], args)
+			const told = paced(() => phoneSignals(serial), args.rates)
+			yield* poll(async () => [...(await told()), ...(await sensors.read())], args)
 		} finally {
 			await sensors.stop()
 		}

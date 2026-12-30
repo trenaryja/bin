@@ -4,7 +4,7 @@ import { CLOCK } from './clock'
 import { COMPUTER } from './computerName'
 import { SET_OPTIONS, SET_SWITCHES } from './controls'
 import { LOG_FORMATS } from './log'
-import { READ_OPTIONS } from './signals'
+import { READ_OPTIONS, type ReadingsArgs } from './signals'
 import { bitsOf, type OptionShape, parseSteer, ranged, rangeOf, STEER_KEYS, STEER_OPTIONS, steered } from './steer'
 
 /** Whichever computer hwio runs on, as `localhost` is, so one script fits every computer; its feeds go by its own name (`deviceOf`). */
@@ -194,6 +194,8 @@ export type UpOptions = { [K in keyof typeof UP_OPTIONS]: string }
 export type UpOption = keyof UpOptions
 
 /** The `hwio up` options the phone server takes as arguments (`SERVER.streamArgs`). */
+const msOrOff = (ms?: number) => (ms === undefined ? 'off' : String(Math.round(ms)))
+
 export const SERVER_OPTIONS = [
 	'size',
 	'fps',
@@ -383,8 +385,14 @@ export const SERVER = {
 		return scid && /^[0-9a-f]{8}$/.test(scid) && streams.length > 0 ? { scid, streams } : undefined
 	},
 	listArgs: ['list'],
-	/** A run that prints the phone's sensors (`Sensors.java`), a pass every `everyMs`, or `once`. */
-	sensorsArgs: (everyMs: number, once: boolean) => ['sensors', String(Math.round(everyMs)), ...(once ? ['once'] : [])],
+	/** A run that prints the phone's sensors (`Sensors.java`), a pass every `everyMs`, or `once`: those of each `kinds` at its own rate, the rest at `restMs`; no rate, not run. */
+	sensorsArgs: ({ everyMs, once, rates }: ReadingsArgs, kinds: ReadonlyMap<string, number | undefined>) => [
+		'sensors',
+		msOrOff(everyMs),
+		once ? 'once' : 'loop',
+		msOrOff(rates.everyMs),
+		...Array.from(kinds, ([kind, ms]) => `${kind}=${msOrOff(ms)}`),
+	],
 }
 
 /** What `HwioServer list` prints: the phone's cameras, the id sets it can stream at once (`getConcurrentCameraIds`), and its lenses by stream name, each with its 35 mm-equivalent focal length and its zoom against its side's default. */

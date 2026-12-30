@@ -1,4 +1,5 @@
 import { freemem, loadavg, totalmem } from 'node:os'
+import * as R from 'remeda'
 import { z } from 'zod'
 import type { OptionShape } from './steer'
 import { systemMs, TIME_OPTION, type TrueClock } from './time'
@@ -6,13 +7,50 @@ import { systemMs, TIME_OPTION, type TrueClock } from './time'
 /** The feed every device has: what it reports of itself, as readings (`Reading`), not frames. */
 export const SENSORS = 'sensors'
 
-/** `--every`: how often a device's signals are read. */
+/** `--every`: how often a device's signals are read, and which. */
 export const EVERY_OPTION = {
 	default: '1',
-	pattern: /^\d+(?:\.\d+)?$/,
-	expected: 'seconds, 0 or more',
-	help: "seconds between two readings of a device's sensors feed; 0 = as fast as the device answers. at 1 a MacBook's 60 readings cost under 1% of one core (measured, M4)",
+	pattern: /^(?:\d+(?:\.\d+)?|off)(?:,[a-z0-9.-]+=(?:\d+(?:\.\d+)?|off))*$/,
+	expected: 'seconds (0 or more) or off, then any name=seconds or name=off',
+	help: "seconds between two readings of a device's sensors feed; 0 = as fast as the device answers. Readings that should differ follow by name, with their own seconds or off: 1,accelerometer=0,light=5,gyroscope=off. A name covers what it heads (temperature: every temperature.…), the longest that fits wins, and off first leaves only the named. A phone runs only the sensors asked for, each at its own rate. at 1 a MacBook's 60 readings cost under 1% of one core (measured, M4)",
 } as const satisfies OptionShape
+
+/** `--every` as asked: the rate of what isn't named, and of each name; no rate is off. */
+export type Rates = { everyMs?: number; named: readonly (readonly [name: string, everyMs: number | undefined])[] }
+
+const msOf = (word = '') => (word === 'off' ? undefined : Number(word) * 1000)
+const wordOf = (ms?: number) => (ms === undefined ? 'off' : String(ms / 1000))
+
+export const parseRates = (every: string): Rates => {
+	const [first, ...rules] = every.split(',')
+	return {
+		everyMs: msOf(first),
+		named: rules.map((rule) => [rule.split('=', 1)[0] ?? '', msOf(rule.split('=', 2)[1])] as const),
+	}
+}
+
+/** `--every` as typed, for another hwio to read. */
+export const formatRates = ({ everyMs, named }: Rates) =>
+	[wordOf(everyMs), ...named.map(([name, ms]) => `${name}=${wordOf(ms)}`)].join(',')
+
+/** The rate asked of a reading by name: the longest name that is it or heads it (`accelerometer` heads `accelerometer.x`), else the rate of the unnamed. */
+export const rateOf =
+	({ everyMs, named }: Rates) =>
+	(name: string) => {
+		const rule = R.firstBy(
+			named.filter(([head]) => name === head || name.startsWith(`${head}.`)),
+			[([head]) => head.length, 'desc'],
+		)
+		return rule ? rule[1] : everyMs
+	}
+
+/** The fastest rate asked: how far apart a device's passes are. */
+export const passMsOf = ({ everyMs, named }: Rates) => {
+	const asked = [everyMs, ...named.map(([, ms]) => ms)].filter(R.isDefined)
+	if (asked.length === 0)
+		throw new Error('--every off names nothing to read: name a reading with its seconds (off,battery=5)')
+	return Math.min(...asked)
+}
 
 /** The options a sensors feed is read with. */
 export const READ_OPTIONS = { every: EVERY_OPTION, time: TIME_OPTION } as const
@@ -84,8 +122,15 @@ export const Reading = z.object({
 })
 export type Reading = z.infer<typeof Reading>
 
-/** How a device's readings are asked for: a pass every `everyMs` until `signal` aborts, or `once`; dated by `clock`. */
-export type ReadingsArgs = { device: string; everyMs: number; once: boolean; clock: TrueClock; signal: AbortSignal }
+/** How a device's readings are asked for: a pass every `everyMs` (the fastest of `rates`) until `signal` aborts, or `once`; dated by `clock`. Readers that can spare the device work by `rates` do; `thinner` holds the rest to them. */
+export type ReadingsArgs = {
+	device: string
+	everyMs: number
+	rates: Rates
+	once: boolean
+	clock: TrueClock
+	signal: AbortSignal
+}
 
 /** `signals` as readings of `device`, dated by `clock`. */
 export const readingsOf = (device: string, signals: readonly Signal[], clock: TrueClock): Reading[] =>
@@ -117,5 +162,35 @@ export async function* poll(
 				{ once: true },
 			)
 		})
+	}
+}
+
+/** A pass's readings that are due by their own rate (`rateOf`), by their own times; the ones off dropped. Due comes half a pass early, passes never being exactly apart. */
+export const thinner = (rates: Rates) => {
+	const rate = rateOf(rates)
+	const slackMs = passMsOf(rates) / 2
+	const due = new Map<string, number>()
+	return (pass: readonly Reading[]) =>
+		pass.filter(({ name, at }) => {
+			const everyMs = rate(name)
+			const atMs = Date.parse(at)
+			if (everyMs === undefined || atMs < (due.get(name) ?? 0) - slackMs) return false
+			due.set(name, atMs + everyMs)
+			return true
+		})
+}
+
+/** `read`, run again only once the fastest rate among what it last gave is due (half a pass early, as `thinner`); nothing in between. */
+export const paced = (read: () => Promise<Signal[]>, rates: Rates) => {
+	const rate = rateOf(rates)
+	const slackMs = passMsOf(rates) / 2
+	const next = { dueMs: 0 }
+	return async () => {
+		const startMs = performance.now()
+		if (startMs < next.dueMs) return []
+		const signals = await read()
+		if (signals.length > 0)
+			next.dueMs = startMs + Math.min(...signals.map(({ name }) => rate(name) ?? Infinity)) - slackMs
+		return signals
 	}
 }

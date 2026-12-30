@@ -109,8 +109,8 @@ cat     A feed as MPEG-TS on stdout, playable from its first byte, until the rea
         stdin's end stops it.
         ${SENSORS} is the feed every device has, of what it reports of itself: temperatures, fans, battery, power,
         light, lid, screen, Wi-Fi, load, memory, a phone's every sensor (motion, compass, pressure, light…), as far as
-        its system tells. It comes as JSON lines, one reading each, a pass every
-        --every seconds: {"at","errorMs","device","name","value","unit"}. \`at\` is true time (UTC, see time) and
+        its system tells. It comes as JSON lines, one reading each, a pass every --every seconds, or each reading
+        at its own (--every 1,accelerometer=0,light=5,gyroscope=off): {"at","errorMs","device","name","value","unit"}. \`at\` is true time (UTC, see time) and
         errorMs how far off it can be, absent while no time server answers; units are UCUM's codes (Cel, %, W, lx,
         deg, dB[mW], By…). \`hwio cat ${LOCAL}:${SENSORS} | jq 'select(.name == "battery")'\`
 url     The address the running \`hwio up\` serves a feed at, as cat gives it, for players that open URLs:

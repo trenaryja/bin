@@ -1,4 +1,4 @@
-import { type Found, slug } from './signals'
+import { type Found, type Rates, slug } from './signals'
 
 const AXES = ['x', 'y', 'z'] as const
 const WITH_BIAS = [...AXES, 'bias.x', 'bias.y', 'bias.z'] as const
@@ -45,4 +45,16 @@ export const parseSensor = (line: string) => {
 		return value === undefined || Number.isNaN(value) ? [] : [{ name, value, ...(known?.unit && { unit: known.unit }) }]
 	})
 	return { phoneMs: Number(ns) / 1e6, found }
+}
+
+/** The rate asked of each kind of sensor `rates` names, for the phone to run them by: a name's first part is its kind, a kind named whole can be off, and one named by a part (`accelerometer.x`) runs at its fastest. */
+export const sensorKinds = ({ named }: Rates) => {
+	const kinds = new Map<string, number | undefined>()
+	for (const [name, everyMs] of named.toSorted(([a], [b]) => a.length - b.length)) {
+		const kind = name.split('.', 1)[0] ?? name
+		const known = kinds.get(kind)
+		if (kind === name || !kinds.has(kind)) kinds.set(kind, everyMs)
+		else if (everyMs !== undefined) kinds.set(kind, Math.min(everyMs, known ?? everyMs))
+	}
+	return kinds
 }
