@@ -4,7 +4,7 @@ const AXES = ['x', 'y', 'z'] as const
 const WITH_BIAS = [...AXES, 'bias.x', 'bias.y', 'bias.z'] as const
 const TURN = [...AXES, 'w', 'accuracy'] as const
 
-/** What Android says each sensor type's values are (`SensorEvent.values` in its reference): their unit, and each one's name where a type gives several. `battery` and `state` are hwio's own, for what is paired over Bluetooth. A type not here (a maker's own) has every value it gives, numbered. */
+/** What Android says each sensor type's values are (`SensorEvent.values` in its reference): their unit, and each one's name where a type gives several. `battery` and `state` are hwio's own, for what is paired over Bluetooth. A maker's own type is here by its whole name once its values are measured, and has the rest of what it gives, as any type not here has every value, numbered. */
 const TYPES: Record<string, { name?: string; unit?: string; parts?: readonly string[] }> = {
 	accelerometer: { unit: 'm/s2', parts: AXES },
 	'accelerometer-uncalibrated': { unit: 'm/s2', parts: WITH_BIAS },
@@ -29,6 +29,8 @@ const TYPES: Record<string, { name?: string; unit?: string; parts?: readonly str
 	state: { name: 'battery', parts: ['left.charging', 'left.worn', 'right.charging', 'right.worn', 'case.charging'] },
 	'step-counter': {},
 	'device-orientation': {},
+	// Measured on a Pixel 10 Pro XL held to a screen: red, green and blue each most in its own of values 6-8, 5 over them all.
+	'com.google.sensor.color': { parts: ['1', '2', '3', '4', 'clear', 'red', 'green', 'blue'] },
 }
 
 /** One line of the phone's sensors run (`Sensors.java`) -> its signals and when on the phone's boot clock, ms; anything else -> undefined. A sensor is named by its type (`light`, `accelerometer.x`), one that isn't its type's default by its own name too. */
@@ -36,9 +38,11 @@ export const parseSensor = (line: string) => {
 	const [type, label = '', main, ns, values] = line.split('\t', 5)
 	if (!type || !ns || !values) return
 	const kind = slug(type.split('.').at(-1) ?? '')
-	const known = TYPES[kind]
+	const maker = TYPES[type]
+	const known = maker ?? TYPES[kind]
 	const read = values.split(',').map(Number)
-	const parts = known ? (known.parts ?? ['']) : read.length > 1 ? read.map((_, i) => String(i + 1)) : ['']
+	const numbered = known === maker && (maker !== undefined || read.length > 1)
+	const parts = numbered ? read.map((_, i) => maker?.parts?.[i] ?? String(i + 1)) : (known?.parts ?? [''])
 	const found = parts.flatMap((part, i): Found[] => {
 		const value = read[i]
 		const name = [known?.name ?? kind, main === '1' ? '' : slug(label), part].filter(Boolean).join('.')
