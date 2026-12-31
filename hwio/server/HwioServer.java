@@ -1256,6 +1256,7 @@ public final class HwioServer {
    * Holds an encoder's bitrate to what its viewer's link carries, changed live with no restart: the bitrate asked is a ceiling, so a link that can't carry it costs bits per frame, never frames. Without it, 4K30 at the encoder's ceiling over adb on Wi-Fi arrived at 15 fps on the Pixel 4 XL (73 of 160 Mbit/s carried) and 10 Pro XL (56 of 240), and 9.5 on the 5a (31 of 100); the 7 Pro's link carried all 124 (measured).
    * It starts no higher than the size's auto bitrate, which every link measured carried, and climbs from there: starting at a 240 Mbit/s ceiling overflowed the Pixel 10 Pro XL's queue before the first reading. Read each second from how long the viewer's writer spent blocked on the link: near all of it, the link is full, and the bitrate drops below what it carried so the queue drains; little of it, the bitrate climbs toward the ceiling, fast up to the last rate the link was full at and slowly past it, probing for more. A queue that overflows halves it at once.
    * - A second can halve it once: 30 halvings in 8 s reached 1 bit/s, far under the encoder's smallest frames, with nothing learned of the link on the way (measured, Android 17's software encoder).
+   * - Below the last rate the link was full at, a roomy second raises it by what its reading leaves room for, up to double, from what the encoder makes: at 10% a second from the bitrate asked, a Pixel 10 Pro XL whose link froze 35 s sent 30 kbit/s of its 2 Mbit/s until 70 s after it thawed; so, it never fell under 1.4 Mbit/s (3 runs; 1 before). At 4K30 over Wi-Fi it reaches the 103 Mbit/s the link carries in 6 s, not 28, and holds it as steadily (measured).
    */
   static final class LinkRate {
     private static final long WINDOW_NS = 1_000_000_000L;
@@ -1263,8 +1264,8 @@ public final class HwioServer {
     private static final double FULL = 0.9;
     /** Share of a second spent writing below which the link has room to climb into. */
     private static final double ROOMY = 0.5;
-    /** How much a roomy second raises the bitrate below the last rate the link was full at: back from half of it in ~7 s. */
-    private static final double CLIMB = 1.1;
+    /** The most a roomy second raises the bitrate below the last rate the link was full at: there it rises to where its reading says the writer is busy a {@code ROOMY} share, one second's reading trusted for no more than double. */
+    private static final double CLIMB_MOST = 2;
     /** How much a roomy second raises it past that rate: a link that has more room finds it within a minute, one that hasn't overflows rarely. */
     private static final double PROBE = 1.02;
     private final String name;
@@ -1311,8 +1312,11 @@ public final class HwioServer {
       } else if (load[0] < ROOMY && bitrate < ceiling) {
         // Roomy past where it was full by the margin it keeps below a full link: the link has outgrown that reading, as after a stall, where it carried next to nothing.
         if (bitrate * FULL > full) full = Double.POSITIVE_INFINITY;
+        boolean climbing = bitrate < full * FULL;
+        // Under what the encoder makes anyway, a bitrate asks nothing of it: a climb starts from what it makes.
+        double from = climbing ? Math.max(bitrate, made) : bitrate;
         // Rounded up: rounded down, a climb from under 10 bits/s lands where it stood, for good.
-        set((int) Math.min(ceiling, Math.ceil(bitrate * (bitrate < full * FULL ? CLIMB : PROBE))), -1);
+        set((int) Math.min(ceiling, Math.ceil(from * (climbing ? Math.min(CLIMB_MOST, ROOMY / load[0]) : PROBE))), -1);
       }
     }
 
