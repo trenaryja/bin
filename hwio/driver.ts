@@ -41,6 +41,8 @@ export type DeviceGroup = {
 	control: (line: string) => boolean
 	/** The device's clock on this computer's; undefined while unknown, which leaves its feeds untimed. */
 	clock: () => ClockOffset | undefined
+	/** Whether the device's live run answers within `withinMs`; a device with no link to lose leaves it out. */
+	answers?: (withinMs: number) => Promise<boolean>
 	/** The local port carrying `stream` as MPEG-TS, while it streams. */
 	port: (stream: Stream) => number | undefined
 	/** Runs `streams` from now on, none to stop; resolves once every run it ends has let go of its hardware. */

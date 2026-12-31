@@ -53,6 +53,7 @@ export const clockPings = ({ send, now }: { send: (line: string) => void; now: (
 	let offset: ClockOffset | undefined
 	let id = 0
 	let waiting: { id: number; sentMs: number; left: number } | undefined
+	const asking = new Set<() => void>()
 	const ping = (left: number) => {
 		id++
 		waiting = { id, sentMs: now(), left }
@@ -63,6 +64,7 @@ export const clockPings = ({ send, now }: { send: (line: string) => void; now: (
 		heard: (line: string) => {
 			const reply = CLOCK.reply(line)
 			if (!reply) return false
+			for (const answered of asking) answered()
 			const answered = waiting
 			if (answered?.id !== reply.id) return true
 			const sample = {
@@ -77,6 +79,18 @@ export const clockPings = ({ send, now }: { send: (line: string) => void; now: (
 			if (answered.left > 1) ping(answered.left - 1)
 			return true
 		},
+		/** Whether the server answers a ping sent now within `withinMs`; a round under way starts afresh at the next `round`. */
+		answers: (withinMs: number) =>
+			new Promise<boolean>((done) => {
+				const settle = (answered: boolean) => () => {
+					clearTimeout(timer)
+					asking.delete(heard)
+					done(answered)
+				}
+				const [heard, timer] = [settle(true), setTimeout(settle(false), withinMs)]
+				asking.add(heard)
+				ping(1)
+			}),
 		/** Kept from the last reply, so reading it per frame costs nothing. */
 		offset: () => offset,
 	}

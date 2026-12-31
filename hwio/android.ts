@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 // Built by build.ts from server/ (`bun run build`); embedded in the compiled binary.
 import serverJar from '../target/android/hwio-server.jar' with { type: 'file' }
-import { adb$, adbEnv, resolvePhone, staleJars } from './adb'
-import { CLOCK_EVERY_MS, type ClockOffset, clockPings } from './clock'
+import { adb$, adbEnv, resolvePhone, sweepJars } from './adb'
+import { CLOCK_EVERY_MS, clockPings } from './clock'
 import { type Refusal, refusedSetting } from './controls'
 import { fallbackStreams, PhoneCameras, SERVER, type Stream } from './core'
 import { displayOf } from './display'
@@ -50,12 +50,15 @@ const scrcpyJar = () => {
 
 /** Copies both jars to the phone; adb can't read the copy embedded in the compiled binary, so that one goes via tmp. */
 const pushServer = async (serial: string, id: string, owned: readonly string[]) => {
-	await sweepJars(serial, owned)
 	const local = join(tmpdir(), 'hwio-server.jar')
 	await Bun.write(local, Bun.file(serverJar))
 	const [server, scrcpy] = deviceJars(id)
-	await adb$`adb -s ${serial} push ${local} ${server}`.quiet()
-	await adb$`adb -s ${serial} push ${scrcpyJar()} ${scrcpy}`.quiet()
+	// The sweep is told `id`: its jars arrive while it looks, in no server's hold yet.
+	await Promise.all([
+		sweepJars(serial, [...owned, id]),
+		adb$`adb -s ${serial} push ${local} ${server}`.quiet(),
+		adb$`adb -s ${serial} push ${scrcpyJar()} ${scrcpy}`.quiet(),
+	])
 }
 
 /** Whether both of run `id`'s jars are on the phone: another run's sweep can remove them under a runner that pushed once. */
@@ -66,33 +69,6 @@ const jarsPresent = async (serial: string, id: string) =>
 const ensureServer = async (serial: string, id: string, owned: readonly string[], pushed: Set<string>) => {
 	if (!pushed.has(serial) || !(await jarsPresent(serial, id))) await pushServer(serial, id, owned)
 	pushed.add(serial)
-}
-
-/** Removes the jars a killed session left behind, never one a running server (this computer's or another's) holds, nor one of `owned` (this process's runs, whose server may be down at this instant). */
-const sweepJars = async (serial: string, owned: readonly string[]) => {
-	const [listing, ps] = await Promise.all([
-		adb$`adb -s ${serial} shell ls /data/local/tmp`.nothrow().quiet(),
-		adb$`adb -s ${serial} shell ps -A -o ARGS`.nothrow().quiet(),
-	])
-	if (listing.exitCode !== 0 || ps.exitCode !== 0) return
-	const running = ps
-		.text()
-		.split('\n')
-		.map((line) => {
-			const args = /app_process \/ \S+ (.*)$/.exec(line)?.[1]
-			return args ? SERVER.parseArgs(args)?.scid : undefined
-		})
-		.filter((scid) => scid !== undefined)
-	const stale = staleJars(
-		listing
-			.text()
-			.split('\n')
-			.map((file) => file.trim()),
-		running,
-		owned,
-	)
-	if (stale.length === 0) return
-	await adb$`adb -s ${serial} shell rm -f ${stale.map((file) => `/data/local/tmp/${file}`)}`.nothrow().quiet()
 }
 
 const removeServer = (serial: string, id: string) =>
@@ -243,7 +219,7 @@ const launch = async (
 	}
 	const exited = child.exited.finally(() => signal.removeEventListener('abort', onAbort))
 	clock.round()
-	return { chosen, exited, send, clock: clock.offset, lastError: () => errors.at(-1), beside: () => beside }
+	return { chosen, exited, send, clock, lastError: () => errors.at(-1), beside: () => beside }
 }
 
 /** `serial`'s battery and heat (undefined on an Android without a thermal status, pre-10), and its memory against its camera HAL's (`parseMemory`), in one adb shell; undefined when the phone doesn't answer. */
@@ -309,7 +285,7 @@ const phoneGroup = ({
 	/** The live run's control line (`launch`'s `send`), while one is live. */
 	let send: ((line: string) => void) | undefined
 	/** The live run's clock on this Mac's (`clockOffset`), while one is live. */
-	let clock: (() => ClockOffset | undefined) | undefined
+	let clock: ReturnType<typeof clockPings> | undefined
 	/** Serials the jars went to (a phone back on a new ip:port is a new serial): where `close` cleans up. */
 	const pushed = new Set<string>()
 	let current: { controller: AbortController; done: Promise<void> } | undefined
@@ -400,7 +376,8 @@ const phoneGroup = ({
 			send?.(line)
 			return send !== undefined
 		},
-		clock: () => clock?.(),
+		clock: () => clock?.offset(),
+		answers: (withinMs: number) => clock?.answers(withinMs) ?? Promise.resolve(false),
 		port: (stream: Stream) => (live.has(stream) ? ports.get(stream) : undefined),
 		// The last run stops first, so two never fight over a camera.
 		set: (streams: readonly Stream[]) => {

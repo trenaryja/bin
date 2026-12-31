@@ -21,7 +21,7 @@ import type { Ceiling } from './remembered'
 import { type FeedStatus, startAgain, THERMAL } from './status'
 import type { Prefer } from './steer'
 import { type Cap, climbOne, climbs, COOL_HOLD_MS, directCollapsed, nextStep, stepTo } from './thermal'
-import { FEED_STALL_MS, HOLDS_RATE, SHORTFALL_MS, watchShortfall, watchStalls } from './watchFeeds'
+import { ANSWER_MS, FEED_STALL_MS, HOLDS_RATE, SHORTFALL_MS, watchShortfall, watchStalls } from './watchFeeds'
 
 /** The rate of `rates` (highest first) to restart a feed asked for `fps` at, once only `arriving` come: the slowest that carries every frame arriving, else the fastest below `fps` that carries `HOLDS_RATE` of them; undefined to stay. The Pixel 5a's two lenses at 60 send 27–33 (-> 30, sharp, measured); a phone Android throttles for heat (5a at thermal severe: 20 of 30, then 20.5 of 24) settles rather than stepping down again and again. */
 export const holdableRate = (rates: readonly number[], fps: number, arriving: number) => {
@@ -328,7 +328,16 @@ export const recoverFeeds = ({
 	const stalls = watchStalls({
 		feeds: recovery.feeds,
 		rate,
-		onStall: (feed) => void enqueue('restarting a stalled feed', () => restartStalled(recovery, feed)),
+		onStall: (feed) =>
+			void enqueue('restarting a stalled feed', async () => {
+				const { runner } = recovery.groups.get(groupKey(feed.phone, groupOf(feed.stream))) ?? {}
+				// A link that froze 5 s twice had the camera restarted, then its feed failed as the phone's doing (measured).
+				if ((await runner?.answers?.(ANSWER_MS)) ?? true) return restartStalled(recovery, feed)
+				recovery.log(
+					`${feed.stream} has had no frame for ${FEED_STALL_MS / 1000} s and its device doesn't answer: the link is down, not the camera, which is left running`,
+					{ phone: feed.phone, level: 'warning' },
+				)
+			}),
 	})
 	const shortfalls = watchShortfall({
 		feeds: recovery.feeds,

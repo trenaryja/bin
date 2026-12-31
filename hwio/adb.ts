@@ -2,6 +2,7 @@ import { $ } from 'bun'
 import { existsSync } from 'node:fs'
 import { connect } from 'node:net'
 import * as R from 'remeda'
+import { SERVER } from './core'
 
 /**
  * Where hwio's adb commands go: its own adb server, so another tool's `adb kill-server` on the shared one (tcp:5037) no
@@ -161,3 +162,30 @@ export const staleJars = (files: readonly string[], running: readonly string[], 
 		const id = /^hwio-([0-9a-f]{8})(?:-scrcpy)?\.jar$/.exec(file)?.[1]
 		return id !== undefined && !running.includes(id) && !owned.includes(id)
 	})
+
+/** Removes the jars a killed session left behind, never one a running server (this computer's or another's) holds, nor one of `owned` (this process's runs, whose server may be down at this instant). */
+export const sweepJars = async (serial: string, owned: readonly string[]) => {
+	const [listing, ps] = await Promise.all([
+		adb$`adb -s ${serial} shell ls /data/local/tmp`.nothrow().quiet(),
+		adb$`adb -s ${serial} shell ps -A -o ARGS`.nothrow().quiet(),
+	])
+	if (listing.exitCode !== 0 || ps.exitCode !== 0) return
+	const running = ps
+		.text()
+		.split('\n')
+		.map((line) => {
+			const args = /app_process \/ \S+ (.*)$/.exec(line)?.[1]
+			return args ? SERVER.parseArgs(args)?.scid : undefined
+		})
+		.filter((scid) => scid !== undefined)
+	const stale = staleJars(
+		listing
+			.text()
+			.split('\n')
+			.map((file) => file.trim()),
+		running,
+		owned,
+	)
+	if (stale.length === 0) return
+	await adb$`adb -s ${serial} shell rm -f ${stale.map((file) => `/data/local/tmp/${file}`)}`.nothrow().quiet()
+}

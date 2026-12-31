@@ -56,7 +56,10 @@ const sizeCap = (chosen: ReadonlyMap<string, Chosen>, phone: string, streams: re
 
 export type Recovery = {
 	feeds: Map<string, FeedStatus>
-	groups: ReadonlyMap<string, { phone: string; streams: readonly Stream[]; runner: Pick<DeviceGroup, 'set'> }>
+	groups: ReadonlyMap<
+		string,
+		{ phone: string; streams: readonly Stream[]; runner: Pick<DeviceGroup, 'set' | 'answers'> }
+	>
 	chosen: ReadonlyMap<string, Chosen>
 	/** Each running set's (`ceilingKey`) highest frame rate and largest size it held, learned this session. Size too: at a lower rate the server picks a larger size for the same encoder load, and the Pixel 5a's pair, short at 720p60, fell short again at 1080p30 (measured). */
 	ceilings: Map<string, Ceiling>
