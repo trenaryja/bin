@@ -95,7 +95,10 @@ export const macSound = ({ send, classOf, textOf, nsString, plist, pooled }: Obj
 	const reader = R.once(() => {
 		const path = join(homedir(), '.cache/hwio/hwio-hear')
 		mkdirSync(join(path, '..'), { recursive: true })
-		writeFileSync(`${path}.${process.pid}`, readFileSync(hearProgram), { mode: 0o755 })
+		const program = readFileSync(hearProgram)
+		if (program.length === 0)
+			throw new Error("this hwio was built without its sound reader: build it with Rust's cargo installed")
+		writeFileSync(`${path}.${process.pid}`, program, { mode: 0o755 })
 		renameSync(`${path}.${process.pid}`, path)
 		return path
 	})

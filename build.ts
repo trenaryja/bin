@@ -5,6 +5,7 @@
 // Flags (skip the prompt):
 //   --symlink   Symlink TS scripts (requires bun on PATH at runtime)
 //   --compile   Compile TS scripts to self-contained binaries
+//   --no-rust   Build as where cargo isn't installed
 import { cancel, intro, isCancel, log, outro, select } from '@clack/prompts'
 import { spawnSync } from 'node:child_process'
 import {
@@ -13,11 +14,13 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	readdirSync,
 	realpathSync,
 	rmSync,
 	symlinkSync,
 	unlinkSync,
+	writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
@@ -206,8 +209,15 @@ function buildAndroid(): void {
 }
 
 async function buildRust(): Promise<void> {
-	if (!Bun.which('cargo')) {
-		log.warn('Skipping Rust (cargo not found).')
+	if (process.argv.includes('--no-rust') || !Bun.which('cargo')) {
+		log.warn('Skipping Rust (--no-rust, or cargo not found): what needs a Rust program says so when run.')
+		// A TypeScript target embeds a Rust program by its path: an empty file there lets the rest build without cargo.
+		const { bin } = z
+			.object({ bin: z.array(z.object({ name: z.string() })).default([]) })
+			.parse(Bun.TOML.parse(readFileSync(join(ROOT, 'Cargo.toml'), 'utf8')))
+		mkdirSync(join(ROOT, 'target/release'), { recursive: true })
+		for (const { name } of bin)
+			if (!existsSync(join(ROOT, 'target/release', name))) writeFileSync(join(ROOT, 'target/release', name), '')
 		return
 	}
 
