@@ -1,6 +1,7 @@
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothClass;
 import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothSocket;
 import android.bluetooth.le.ScanCallback;
 import android.bluetooth.le.ScanFilter;
 import android.bluetooth.le.ScanResult;
@@ -16,9 +17,14 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
+import java.io.InputStream;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import javax.crypto.Cipher;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * {@code HwioServer sensors <every ms> <once|loop> <rest ms|off> [<kind>=<ms|off>…]}: every sensor the phone has, a line an event on stdout, {@code <type>\t<name>\t<1|0>\t<ns>\t<value>,…}.
@@ -33,15 +39,18 @@ import java.util.Map;
  */
 final class Sensors implements SensorEventListener {
   static final String NAME = "sensors";
+  /** How long earbuds may take to give their keys: AirPods Pro gave theirs inside it, after 30 packets of other news (measured). */
+  private static final long KEYS_WAIT_MS = 5000;
   private final SensorManager manager;
   private final boolean each;
   private final Handler handler = new Handler(Looper.getMainLooper());
   private final long rearmMs;
   private final Map<Sensor, float[]> newest = new LinkedHashMap<>();
   private final Map<Sensor, Long> times = new java.util.HashMap<>();
-  private String earbuds;
-  private int earbudsRssi;
-  private long earbudsNs;
+  /** Each connected pair of Apple's earbuds' keys by its address, {@code {identity, battery}}, held for this run only and never written or said; none where it gave none. */
+  private final Map<String, byte[][]> keys = new java.util.concurrent.ConcurrentHashMap<>();
+  /** The earbuds last heard, by the address of the pair whose key knows them, "" for the strongest of the rest: {@code {<levels>\t<states>, <rssi>, <ns>}}. */
+  private final Map<String, String[]> earbuds = new HashMap<>();
 
   private Sensors(SensorManager manager, boolean each, long rearmMs) {
     this.manager = manager;
@@ -66,12 +75,12 @@ final class Sensors implements SensorEventListener {
     }
     String battery = kinds.getOrDefault("battery", rest);
     BluetoothAdapter bluetooth = battery.equals("off") ? null : sensors.listen();
-    sensors.batteries(bluetooth);
     // Asking Android of each paired device takes 60 ms (measured, 17 paired): on a thread of its own a fast pass isn't held up by it.
     long batteryMs = bluetooth == null || once ? 0 : Math.max(Long.parseLong(battery), sensors.rearmMs);
     HandlerThread thread = new HandlerThread("batteries");
     thread.start();
     Handler batteries = new Handler(thread.getLooper());
+    batteries.post(() -> sensors.batteries(bluetooth));
     if (batteryMs > 0)
       batteries.postDelayed(new Runnable() {
         @Override
@@ -101,7 +110,9 @@ final class Sensors implements SensorEventListener {
    * - Byte 6 holds the buds' levels (first in the low half) and byte 7's low half the case's, in tenths, 15 where not known: a bud in a shut case, the case while shut.
    * - Byte 7's bits 0x10, 0x20 and 0x40 say the first bud, the other and the case is charging, byte 5's 0x02 and 0x08 that it is in an ear, the other way round where 0x40 says the sender is in the case.
    * - Checked on AirPods Pro (USB-C) with a bud in the case, both in, both in ears.
-   * - A broadcast doesn't say whose it is: a pass keeps the strongest. {@code MATCH_MODE_STICKY} is no help, deaf to its owner's buds from across a room (measured at -57 dBm).
+   * - A broadcast is its pair's whose identity key ({@link #keysOf}) makes the last three bytes of its address from the first three (Bluetooth's {@code ah}): with two pairs near, each was told apart (measured).
+   * - That pair's battery key opens the broadcast's last 16 bytes: bytes 1 and 2 the first bud's level and the other's, byte 3 the case's, each a percent under a charging bit 0x80, 127 where not known. It read 95 and 91 where the open bytes said 90 and 90 (measured).
+   * - A broadcast no key knows doesn't say whose it is: a pass keeps the strongest of those, for connected headphones that gave no key. {@code MATCH_MODE_STICKY} is no help, deaf to its owner's buds from across a room (measured at -57 dBm).
    * - {@code ActivityThread.main} does {@code initializeMainlineModules} for an app; without it this process has no Bluetooth.
    * @return the phone's Bluetooth, null where it has none
    */
@@ -117,12 +128,14 @@ final class Sensors implements SensorEventListener {
             public void onScanResult(int callbackType, ScanResult result) {
               synchronized (Sensors.this) {
                 byte[] said = result.getScanRecord().getManufacturerSpecificData(0x004C);
-                if (said.length < 8 || (earbuds != null && result.getRssi() < earbudsRssi)) return;
+                String owner = owner(result.getDevice().getAddress());
+                String[] last = earbuds.get(owner);
+                if (said.length < 8 || (owner.isEmpty() && last != null && result.getRssi() < Integer.parseInt(last[1]))) return;
                 boolean lowIsLeft = (said[5] & 0x20) != 0;
-                String left = bud(said, lowIsLeft), right = bud(said, !lowIsLeft);
-                earbuds = "NaN," + left.split(",")[0] + "," + right.split(",")[0] + "," + tenths(said[7] & 0xf) + "\t" + left.substring(left.indexOf(',') + 1) + "," + right.substring(right.indexOf(',') + 1) + "," + ((said[7] & 0xf) > 10 ? "NaN" : String.valueOf(said[7] >> 6 & 1));
-                earbudsRssi = result.getRssi();
-                earbudsNs = result.getTimestampNanos();
+                String[] left = bud(said, lowIsLeft).split(",", 2), right = bud(said, !lowIsLeft).split(",", 2);
+                byte[] exact = owner.isEmpty() || said.length < 24 ? null : aes(keys.get(owner)[1], Arrays.copyOfRange(said, said.length - 16, said.length), Cipher.DECRYPT_MODE);
+                String levels = exact == null ? left[0] + "," + right[0] + "," + tenths(said[7] & 0xf) : percent(exact[lowIsLeft ? 1 : 2]) + "," + percent(exact[lowIsLeft ? 2 : 1]) + "," + percent(exact[3]);
+                earbuds.put(owner, new String[] {"NaN," + levels + "\t" + left[1] + "," + right[1] + "," + ((said[7] & 0xf) > 10 ? "NaN" : String.valueOf(said[7] >> 6 & 1)), String.valueOf(result.getRssi()), String.valueOf(result.getTimestampNanos())});
               }
               if (each) batteries(bluetooth);
             }
@@ -143,24 +156,90 @@ final class Sensors implements SensorEventListener {
     return level > 10 ? "NaN" : String.valueOf(level * 10);
   }
 
+  private static String percent(byte level) {
+    return (level & 0x7f) > 100 ? "NaN" : String.valueOf(level & 0x7f);
+  }
+
+  private static byte[] aes(byte[] key, byte[] block, int mode) {
+    try {
+      Cipher cipher = Cipher.getInstance("AES/ECB/NoPadding");
+      cipher.init(mode, new SecretKeySpec(key, "AES"));
+      return cipher.doFinal(block);
+    } catch (java.security.GeneralSecurityException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /** The address of the connected pair whose identity key made the broadcast's {@code address}, "" where none did. */
+  private String owner(String address) {
+    byte[] said = new byte[6], block = new byte[16];
+    for (int i = 0; i < 6; i++) said[i] = (byte) Integer.parseInt(address.substring(i * 3, i * 3 + 2), 16);
+    System.arraycopy(said, 0, block, 13, 3);
+    for (Map.Entry<String, byte[][]> pair : keys.entrySet()) {
+      if (pair.getValue().length == 0) continue;
+      byte[] made = aes(pair.getValue()[0], block, Cipher.ENCRYPT_MODE);
+      if (made[13] == said[3] && made[14] == said[4] && made[15] == said[5]) return pair.getKey();
+    }
+    return "";
+  }
+
+  /**
+   * Asks connected earbuds of Apple's for their keys, once a run, over their own channel (L2CAP 0x1001, open to the shell on Android 17, measured on AirPods Pro; hidden from apps): {@code {identity, battery}}, none where they give none.
+   * - After a greeting, {@code 04 00 04 00 30 00 05 00} asks for both; the answer has 0x31 at byte 4, a count at byte 6, then each key as its kind (1 identity, 4 battery), a byte, its length, a byte, and itself.
+   * - The identity key is kept turned end for end, as {@link #owner} uses it.
+   */
+  private static byte[][] keysOf(BluetoothDevice device) {
+    byte[][] found = new byte[2][];
+    try (BluetoothSocket socket = (BluetoothSocket) BluetoothDevice.class.getMethod("createInsecureL2capSocket", int.class).invoke(device, 0x1001)) {
+      socket.connect();
+      socket.getOutputStream().write(new byte[] {0, 0, 4, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+      socket.getOutputStream().write(new byte[] {4, 0, 4, 0, 0x30, 0, 5, 0});
+      InputStream in = socket.getInputStream();
+      byte[] packet = new byte[1024];
+      // Other news comes first, 30 packets in a run measured; none at all ends the wait.
+      for (long end = SystemClock.elapsedRealtime() + KEYS_WAIT_MS; found[0] == null && SystemClock.elapsedRealtime() < end; ) {
+        if (in.available() == 0) {
+          Thread.sleep(50);
+          continue;
+        }
+        int length = in.read(packet);
+        if (length < 7 || packet[4] != 0x31) continue;
+        for (int at = 7, left = packet[6]; left > 0 && at + 4 <= length; left--) {
+          byte[] key = Arrays.copyOfRange(packet, at + 4, at + 4 + packet[at + 2]);
+          if (packet[at] == 1) for (int i = 0; i < key.length / 2; i++) { byte swap = key[i]; key[i] = key[key.length - 1 - i]; key[key.length - 1 - i] = swap; }
+          if (packet[at] == 1 || packet[at] == 4) found[packet[at] == 1 ? 0 : 1] = key;
+          at += 4 + packet[at + 2];
+        }
+      }
+    } catch (ReflectiveOperationException | java.io.IOException | InterruptedException | RuntimeException e) {
+      return new byte[0][];
+    }
+    return found[0] == null || found[1] == null ? new byte[0][] : found;
+  }
+
   /**
    * The battery of each paired device, as a sensor's line of type {@code bluetooth.battery}: {@code <whole>,<left>,<right>,<case>}, NaN for what isn't known.
    * - Whole is what the device has told Android (hidden from apps, open to the shell; below 0 where it has said nothing).
-   * - The pieces are the earbuds heard since the last pass, taken to be the connected headphones Android has no level for.
+   * - The pieces are the earbuds heard since the last pass: its own where the connected headphones gave their keys ({@link #keysOf}), else the strongest heard, taken to be the connected headphones Android has no level for.
    * - With them comes a line of type {@code bluetooth.battery.state}: {@code <left charging>,<left worn>,<right charging>,<right worn>,<case charging>}, 1 or 0.
    */
-  private synchronized void batteries(BluetoothAdapter bluetooth) {
+  private void batteries(BluetoothAdapter bluetooth) {
     if (bluetooth == null) return;
     try {
       for (BluetoothDevice device : bluetooth.getBondedDevices()) {
         int level = (int) BluetoothDevice.class.getMethod("getBatteryLevel").invoke(device);
-        boolean heard = level < 0 && earbuds != null && (boolean) BluetoothDevice.class.getMethod("isConnected").invoke(device)
-            && device.getBluetoothClass().getMajorDeviceClass() == BluetoothClass.Device.Major.AUDIO_VIDEO;
-        if (level < 0 && !heard) continue;
-        String head = "\t" + device.getName() + "\t0\t" + (heard ? earbudsNs : SystemClock.elapsedRealtimeNanos()) + "\t";
-        System.out.println("bluetooth.battery" + head + (heard ? earbuds.split("\t")[0] : level));
-        if (heard) System.out.println("bluetooth.battery.state" + head + earbuds.split("\t")[1]);
-        if (heard) earbuds = null;
+        if (level >= 0) System.out.println("bluetooth.battery\t" + device.getName() + "\t0\t" + SystemClock.elapsedRealtimeNanos() + "\t" + level);
+        if (level >= 0 || !(boolean) BluetoothDevice.class.getMethod("isConnected").invoke(device) || device.getBluetoothClass().getMajorDeviceClass() != BluetoothClass.Device.Major.AUDIO_VIDEO) continue;
+        // Asked outside the lock a broadcast waits on: earbuds may take seconds to give them.
+        byte[][] own = keys.computeIfAbsent(device.getAddress(), address -> keysOf(device));
+        String[] heard;
+        synchronized (this) {
+          heard = earbuds.remove(own.length == 0 ? "" : device.getAddress());
+        }
+        if (heard == null) continue;
+        String head = "\t" + device.getName() + "\t0\t" + heard[2] + "\t";
+        System.out.println("bluetooth.battery" + head + heard[0].split("\t")[0]);
+        System.out.println("bluetooth.battery.state" + head + heard[0].split("\t")[1]);
       }
       System.out.flush();
     } catch (ReflectiveOperationException | RuntimeException e) {

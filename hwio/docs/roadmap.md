@@ -15,7 +15,6 @@ What [vision.md](vision.md) describes and hwio doesn't do yet. An item leaves wh
   - A Mac's keyboard light. Linux: its lid, screen, Wi-Fi, light and motion, and the batteries of what is joined to it.
   - Phones: throttling by part, battery health and cycles, signal strength, location.
   - What is joined over Bluetooth and reports of itself: heart rate from a strap or watch, the battery where it tells one.
-  - Earbuds told apart exactly when more than one pair is near, by the key their maker's devices hold.
 - **Capture cards:** one no device claims is itself a device, showing whatever is plugged into it.
 - **DSLRs over USB** (`ptp:<serial>`): live picture, focus, ISO, shutter, aperture, full-size photos.
   - libgphoto2 (LGPL) is the program behind it; on Windows it comes from MSYS2.
