@@ -61,6 +61,8 @@ const plistOf = (version: string) => {
 		NSCameraUsageDescription: 'hwio streams this camera to the apps and devices you choose.',
 		NSMicrophoneUsageDescription: 'hwio streams this microphone to the apps and devices you choose.',
 		NSLocalNetworkUsageDescription: 'hwio streams from the phones and cameras on your network.',
+		NSBluetoothAlwaysUsageDescription:
+			'hwio reads what earbuds near this Mac say of their batteries and whether they are worn.',
 	}
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -99,6 +101,9 @@ const buildApp = (app: string) => {
 	}
 }
 
+/** Whether this process is macOS's app "hwio" (`becomeApp`), so macOS files what it asks under that. */
+export const isApp = () => process.execPath.endsWith(`.app/${EXE}`)
+
 /** A C `char *[]`, NULL last; `strings` must outlive its use. */
 const pointers = (strings: readonly Buffer[]) => BigUint64Array.from([...strings.map((text) => BigInt(ptr(text))), 0n])
 
@@ -108,7 +113,7 @@ const pointers = (strings: readonly Buffer[]) => BigUint64Array.from([...strings
  * - Returns when it already is, off macOS, or by throwing why it can't.
  */
 export const becomeApp = () => {
-	if (process.platform !== 'darwin' || process.execPath.endsWith(`.app/${EXE}`)) return
+	if (process.platform !== 'darwin' || isApp()) return
 	const app = join(homedir(), '.cache/hwio/hwio.app')
 	buildApp(app)
 	const { symbols } = dlopen('/usr/lib/libSystem.B.dylib', {

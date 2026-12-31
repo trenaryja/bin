@@ -1,4 +1,4 @@
-import { CString, dlopen, FFIType, ptr } from 'bun:ffi'
+import { CString, dlopen, FFIType, type JSCallback, ptr } from 'bun:ffi'
 
 export const cstring = (text: string) => ptr(Buffer.from(`${text}\0`))
 
@@ -14,16 +14,48 @@ export const objc = (frameworks: readonly string[]) => {
 		objc_autoreleasePoolPush: { args: [], returns: FFIType.ptr },
 		objc_autoreleasePoolPop: { args: [FFIType.ptr], returns: FFIType.void },
 	})
+	const { symbols: wide } = dlopen('/usr/lib/libobjc.A.dylib', {
+		objc_msgSend: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.ptr },
+		objc_allocateClassPair: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64], returns: FFIType.ptr },
+		class_addMethod: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.bool },
+		objc_registerClassPair: { args: [FFIType.ptr], returns: FFIType.void },
+	})
+	const { symbols: loop } = dlopen('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation', {
+		CFRunLoopRunInMode: { args: [FFIType.ptr, FFIType.f64, FFIType.bool], returns: FFIType.i32 },
+	})
 	for (const name of frameworks) libc.dlopen(cstring(`/System/Library/Frameworks/${name}.framework/${name}`), 1)
 	type Id = ReturnType<typeof symbols.objc_msgSend>
 	const send = (object: Id, selector: string, arg?: Id | number) =>
 		symbols.objc_msgSend(object, symbols.sel_registerName(cstring(selector)), arg ?? 0)
 	const classOf = (name: string) => symbols.objc_getClass(cstring(name))
 	const nsString = (text: string) => send(classOf('NSString'), 'stringWithUTF8String:', cstring(text))
+	const selector = (name: string) => symbols.sel_registerName(cstring(name))
 	return {
 		send,
 		classOf,
 		nsString,
+		/** `send` with up to three arguments, each an object or none. */
+		// eslint-disable-next-line max-params -- an object, a selector and its three arguments
+		sendAll: (object: Id, name: string, a: Id = null, b: Id = null, c: Id = null) =>
+			wide.objc_msgSend(object, selector(name), a, b, c),
+		/** An object macOS calls back: each of `methods` by its selector, with its Objective-C type encoding and what runs. Its class is its own, so two never share what runs. */
+		objectOf: (methods: Record<string, { types: string; run: JSCallback }>) => {
+			const made = wide.objc_allocateClassPair(
+				classOf('NSObject'),
+				cstring(`Hwio${crypto.randomUUID().replaceAll('-', '')}`),
+				0,
+			)
+			for (const [name, { types, run }] of Object.entries(methods))
+				wide.class_addMethod(made, selector(name), run.ptr, cstring(types))
+			wide.objc_registerClassPair(made)
+			return send(send(made, 'alloc'), 'init')
+		},
+		/** Has macOS hand this thread all it holds for it: what it calls back runs here, during the call. */
+		turn: () => {
+			const mode = nsString('kCFRunLoopDefaultMode')
+			// 4 is `kCFRunLoopRunHandledSource`: something ran, and more may wait.
+			while (loop.CFRunLoopRunInMode(mode, 0, true) === 4);
+		},
 		/** An `NSString`'s text; '' for none. */
 		textOf: (string: Id) => {
 			const bytes = string && send(string, 'UTF8String')

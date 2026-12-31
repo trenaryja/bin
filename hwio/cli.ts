@@ -192,7 +192,7 @@ const usageError = (message: string) => {
 	process.exit(2)
 }
 
-/** For a command that opens this computer's cameras, mics or screens: `becomeApp`, else on as whatever app started it. */
+/** For a command that opens this computer's cameras, mics or screens, or hears what is near it over Bluetooth: `becomeApp`, else on as whatever app started it. */
 const askAsHwio = (log: Log) => {
 	try {
 		becomeApp()
@@ -341,7 +341,10 @@ const pipeFeed = async (
 	const [feed, ...extra] = words.length === 1 ? await parseFeeds(words, devices, command !== 'url') : []
 	if (!feed || extra.length > 0) return usageError(`hwio ${command} takes one feed: ${FEED}`)
 	const options = optionsOf(feed.phone)
-	if (feed.stream === SENSORS) return catReadings(feed.phone, command === 'snap', { options, devices, log: textLog })
+	if (feed.stream === SENSORS) {
+		if (feed.phone === COMPUTER) askAsHwio(textLog)
+		return catReadings(feed.phone, command === 'snap', { options, devices, log: textLog })
+	}
 	if (command === 'url') {
 		const port = Number(options.port)
 		await controlSession(port)

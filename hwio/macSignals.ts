@@ -1,6 +1,8 @@
 import { dlopen, FFIType, ptr } from 'bun:ffi'
 import * as R from 'remeda'
+import { earbudsNear } from './macEarbuds'
 import { cstring, type Objc, objc } from './objc'
+import { isApp } from './ownApp'
 import { type Found, numbered, slug, timed } from './signals'
 
 /** The sensors a Mac gives any program, no admin asked, through calls Apple doesn't document: each kind's HID usage page and usage, and the event type its value comes as. */
@@ -16,8 +18,17 @@ const SMC = { call: 2, info: 9, read: 5, bytes: 80, size: 28, result: 40, questi
 const ABSOLUTE_ZERO_C = -273.15
 /** What a Mac's battery says when it can't tell how long is left. */
 const NO_ESTIMATE = 65_535
+/**
+ * How long a first pass waits to hear the earbuds joined to the Mac.
+ * - A pair joined to a Mac was first heard 1.8 to 4.2 s after hwio started, and spoke every 2.4 s at longest (measured).
+ */
+const EARBUDS_WAIT_MS = 4500
 
 /** What a Mac's body tells, no admin asked: how far its lid is open, how bright each screen that says is, its Wi-Fi link, and the battery of each thing joined to it. */
+const SIDES = ['left', 'right'] as const
+/** The percent between two levels earbuds can say in a broadcast. */
+const LEVEL_STEP = 10
+
 const body = (cocoa: Objc) => {
 	const { symbols: io } = dlopen('/System/Library/Frameworks/IOKit.framework/IOKit', {
 		IOHIDManagerCreate: { args: [FFIType.ptr, FFIType.u32], returns: FFIType.ptr },
@@ -51,6 +62,9 @@ const body = (cocoa: Objc) => {
 	const hinge = cocoa.send(io.IOHIDManagerCopyDevices(hinges), 'anyObject')
 	if (hinge) io.IOHIDDeviceOpen(hinge, 0)
 
+	const near = isApp() ? earbudsNear(cocoa) : undefined
+	const began = Date.now()
+
 	const lid = (): Found[] => {
 		// Feature report 1 is its number, then the angle as 16 bits, low byte first (measured: M4 Pro, 116 at 116°).
 		const [report, length] = [new Uint8Array(8), new BigInt64Array([8n])]
@@ -80,25 +94,76 @@ const body = (cocoa: Objc) => {
 				]
 			: []
 	}
-	/** Each battery of what is joined to the Mac (a mouse, a keyboard, headphones), by the name it goes by, as `pmset -g accps` lists them. */
+	/** Each battery of what is joined to the Mac (a mouse, a keyboard, headphones), by the name it goes by, as `pmset -g accps` lists them; each with whether it is charging, earbuds also by bud and case, and whether each bud is in an ear where a pair of their model is heard near (`earbudsNear`) saying the levels macOS has for them: the strongest such, which with two pairs of one model and like levels near may be the other. */
 	const accessories = () => {
+		type Source = ReturnType<typeof cocoa.send>
+		const of = (source: Source, key: string) =>
+			cocoa.textOf(cocoa.send(cocoa.send(source, 'objectForKey:', cocoa.nsString(key)), 'description'))
+		const battery = (source: Source, name: string): Found[] => {
+			const value = (Number(of(source, 'Current Capacity')) * 100) / Number(of(source, 'Max Capacity'))
+			const parts = cocoa.send(source, 'objectForKey:', cocoa.nsString('Combined Parts'))
+			return Number.isNaN(value)
+				? []
+				: [
+						{ name: `battery.${name}`, value, unit: '%' },
+						{ name: `battery.${name}.charging`, value: Number(of(source, 'Is Charging')) },
+						...R.times(Number(cocoa.send(parts, 'count') ?? 0), (i) => {
+							const part = cocoa.send(parts, 'objectAtIndex:', i)
+							return battery(part, `${name}.${of(part, 'Part Identifier').toLowerCase()}`)
+						}).flat(),
+					]
+		}
 		// 4 is the kind of power source that is an accessory, in Apple's open-source IOPSKeysPrivate.h.
 		const sources = cocoa.send(io.IOPSCopyPowerSourcesByType(4), 'autorelease')
 		const list = cocoa.send(io.IOPSCopyPowerSourcesList(sources), 'autorelease')
-		return Array.from({ length: Number(cocoa.send(list, 'count') ?? 0) }, (_, i) => {
-			const source = io.IOPSGetPowerSourceDescription(sources, cocoa.send(list, 'objectAtIndex:', i))
-			const of = (key: string) =>
-				cocoa.textOf(cocoa.send(cocoa.send(source, 'objectForKey:', cocoa.nsString(key)), 'description'))
-			const value = (Number(of('Current Capacity')) * 100) / Number(of('Max Capacity'))
-			return { name: `battery.${slug(of('Name'))}`, value, unit: '%' }
-		}).filter(({ value }) => !Number.isNaN(value))
+		const all = R.times(Number(cocoa.send(list, 'count') ?? 0), (i) =>
+			io.IOPSGetPowerSourceDescription(sources, cocoa.send(list, 'objectAtIndex:', i)),
+		)
+		// Earbuds apart (one in its case) are a source each, the case's under a name of its own: each goes by a bud's name, as when they are one.
+		const buds = new Map(
+			all
+				.filter((x) => ['Left', 'Right'].includes(of(x, 'Part Identifier')))
+				.map((x) => [of(x, 'Group Identifier'), of(x, 'Name')]),
+		)
+		const heard = near?.() ?? []
+		return all.flatMap((source) => {
+			const part = of(source, 'Part Identifier').toLowerCase()
+			const name = slug(buds.get(of(source, 'Group Identifier')) ?? of(source, 'Name'))
+			// A whole pair is one source, its part "Combined".
+			const sides = SIDES.filter((side) => part === side || part === 'combined')
+			const levels = battery(source, ['left', 'right', 'case'].includes(part) ? `${name}.${part}` : name)
+			const level = (side: string) => Number(levels.find((x) => x.name === `battery.${name}.${side}`)?.value)
+			// A pair says its levels in tenths: one that says other than macOS does of these is another pair.
+			const pair = heard.find(
+				(said) =>
+					said.model === Number(of(source, 'Product ID')) &&
+					sides.every((side) => !(Math.abs((said[side].level ?? level(side)) - level(side)) > LEVEL_STEP)),
+			)
+			return [
+				...levels,
+				...sides
+					.filter((side) => pair?.[side].level !== undefined)
+					.map((side) => ({ name: `battery.${name}.${side}.worn`, value: Number(pair?.[side].worn) })),
+			]
+		})
 	}
-	return () => [...lid(), ...numbered([...brightness(), ...accessories()]), ...wifi()]
+	const read = () => [...lid(), ...numbered([...brightness(), ...accessories()]), ...wifi()]
+	/** Waits, a first pass only, for earbuds joined to the Mac to be heard: they speak seconds apart, and one pass would miss them. */
+	const settle = async () => {
+		for (;;) {
+			const names = near ? cocoa.pooled(accessories).map(({ name }) => name) : []
+			const waits =
+				names.some((name) => /\.(?:left|right)$/.test(name)) && names.every((name) => !name.endsWith('.worn'))
+			if (!waits || Date.now() - began >= EARBUDS_WAIT_MS) return
+			await Bun.sleep(50)
+		}
+	}
+	return { read, settle }
 }
 
 /** Reads a Mac's signals: every temperature sensor and the light sensor, each fan, how hard heat presses, its battery's state, wear and the power it draws, and its `body`. One pass took 140 ms on an M4 MacBook Pro, the first 660 (measured). */
 export const macSignals = () => {
-	const cocoa = objc(['IOKit', 'CoreWLAN'])
+	const cocoa = objc(['IOKit', 'CoreWLAN', 'CoreBluetooth'])
 	const bodily = body(cocoa)
 	const { symbols: io } = dlopen('/System/Library/Frameworks/IOKit.framework/IOKit', {
 		IOHIDEventSystemClientCreate: { args: [FFIType.ptr], returns: FFIType.ptr },
@@ -227,12 +292,14 @@ export const macSignals = () => {
 		]
 	}
 
-	return () =>
-		cocoa.pooled(() => [
+	return async () => {
+		await bodily.settle()
+		return cocoa.pooled(() => [
 			...sensors(),
 			...timed(() => {
 				const state = Number(cocoa.send(cocoa.send(cocoa.classOf('NSProcessInfo'), 'processInfo'), 'thermalState') ?? 0)
-				return [{ name: 'thermal', value: THERMAL[state] ?? String(state) }, ...fans(), ...power(), ...bodily()]
+				return [{ name: 'thermal', value: THERMAL[state] ?? String(state) }, ...fans(), ...power(), ...bodily.read()]
 			}),
 		])
+	}
 }
