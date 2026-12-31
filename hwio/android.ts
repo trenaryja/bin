@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 // Built by build.ts from server/ (`bun run build`); embedded in the compiled binary.
 import serverJar from '../target/android/hwio-server.jar' with { type: 'file' }
-import { adb$, adbEnv, resolvePhone, sweepJars } from './adb'
+import { adb$, adbEnv, backWithin, resolvePhone, sweepJars } from './adb'
 import { CLOCK_EVERY_MS, clockPings } from './clock'
 import { type Refusal, refusedSetting } from './controls'
 import { fallbackStreams, PhoneCameras, SERVER, type Stream } from './core'
@@ -311,10 +311,15 @@ const phoneGroup = ({
 		}
 		const command = (to: string) => serverCommand(to, scid, SERVER.streamArgs(scid, options(streams), streams))
 		let delay = RETRY_MS.first
+		/** The serial the phone last answered at, whether the last try got no further than finding it, and whether the wait before it was cut short. */
+		let reached: string | undefined
+		let [lost, hurried] = [false, false]
 		onState(streams, { state: 'starting' })
 		while (!signal.aborted) {
 			try {
+				lost = true
 				const serial = await resolvePhone(phone, resolve)
+				;[reached, lost] = [serial, false]
 				await assertFree(serial, streams, scid)
 				await ensureServer(serial, scid, owned(), pushed)
 				for (const stream of streams) await forward(serial, stream)
@@ -364,7 +369,9 @@ const phoneGroup = ({
 				once(reason(error))
 				onState(streams, { state: 'retrying', error: reason(error), retryInMs: delay })
 			}
-			await Promise.race([Bun.sleep(delay), aborted])
+			// A phone that can't be found is tried again as soon as adb lists it, once: listed yet not found, it waits like any failure.
+			const wait = lost && !hurried ? backWithin(reached, delay) : Bun.sleep(delay)
+			hurried = (await Promise.race([wait, aborted])) === true
 			delay = Math.min(delay * 2, RETRY_MS.max)
 		}
 		onState(streams, { state: 'stopped' })

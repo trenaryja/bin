@@ -61,6 +61,20 @@ const adbStates = async () =>
 		.map((line) => line.split('\t', 2))
 		.map(([serial = '', state = '']) => ({ serial, state: state.trim() }))
 
+/** How often a phone gone from adb's list is looked for while its stream waits to retry: one look is 10 ms on this computer and nothing on the phone (measured). */
+const BACK_POLL_MS = 1000
+
+/** Waits `ms`, or less: until `serial` is in adb's list, which it says with true. A phone back 10 s after its link dropped streamed 12 s later, at its next retry; so, 3 s later (measured). */
+export const backWithin = async (serial: string | undefined, ms: number) => {
+	const end = Date.now() + ms
+	const listed = async () => (await adbStates()).some((phone) => phone.serial === serial && phone.state === 'device')
+	while (!(await listed())) {
+		if (Date.now() >= end) return false
+		await Bun.sleep(Math.min(BACK_POLL_MS, end - Date.now()))
+	}
+	return true
+}
+
 /** Whether a listed phone still carries commands: one that lost power stays `device` in adb's list, and a feed on it hung (seen). */
 const answers = async (serial: string) =>
 	(await Bun.spawn(['adb', '-s', serial, 'shell', 'true'], {
