@@ -145,10 +145,13 @@ export const commandDriver = (command: string): Driver => ({
 			signal,
 		})
 		const said = new Response(child.stderr).text()
+		// Killed only when the reader leaves first: at its output's end the command is exiting, and a kill then makes a good run look failed.
+		const left = { early: true }
 		try {
 			for await (const line of lines(child.stdout)) yield [{ ...Reading.parse(JSON.parse(line)), device }]
+			left.early = false
 		} finally {
-			child.kill()
+			if (left.early) child.kill()
 		}
 		const code = await child.exited
 		if (code !== 0 && !signal.aborted)
