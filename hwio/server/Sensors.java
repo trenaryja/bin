@@ -46,7 +46,7 @@ final class Sensors implements SensorEventListener {
   private final Handler handler = new Handler(Looper.getMainLooper());
   private final long rearmMs;
   private final Map<Sensor, float[]> newest = new LinkedHashMap<>();
-  private final Map<Sensor, Long> times = new java.util.HashMap<>();
+  private final Map<Sensor, Long> times = new java.util.concurrent.ConcurrentHashMap<>();
   /** Each connected pair of Apple's earbuds' keys by its address, {@code {identity, battery}}, held for this run only and never written or said; none where it gave none. */
   private final Map<String, byte[][]> keys = new java.util.concurrent.ConcurrentHashMap<>();
   /** The earbuds last heard, by the address of the pair whose key knows them, "" for the strongest of the rest: {@code {<levels>\t<states>, <rssi>, <ns>}}. */
@@ -71,7 +71,7 @@ final class Sensors implements SensorEventListener {
       String rate = kinds.getOrDefault(type.substring(type.lastIndexOf('.') + 1).toLowerCase().replaceAll("[^a-z0-9]+", "-"), rest);
       if (rate.equals("off")) continue;
       if (sensor.getReportingMode() == Sensor.REPORTING_MODE_ONE_SHOT) sensors.arm(sensor);
-      else manager.registerListener(sensors, sensor, (int) Math.min(Long.parseLong(rate) * 1000, Integer.MAX_VALUE), (int) Math.min(everyMs * 1000, Integer.MAX_VALUE), handler);
+      else sensors.ask(sensor, Long.parseLong(rate), everyMs);
     }
     String battery = kinds.getOrDefault("battery", rest);
     BluetoothAdapter bluetooth = battery.equals("off") ? null : sensors.listen();
@@ -258,6 +258,23 @@ final class Sensors implements SensorEventListener {
     }, sensor);
   }
 
+  /**
+   * Runs a sensor at {@code rateMs}. One that speaks only of a change is asked again that long later, a pass at least: asked, it says where it stands.
+   * - A Pixel 10 Pro XL's color sensor said nothing more in 90 s of a screen going white, red, green, blue and black against it, and each color when asked again (measured).
+   * - That phone's light sensor, which told of changes alone, missed a hand lifted off it while the color sensor beside it was asked each second (measured): each is asked, not only those that say nothing unasked.
+   * - One that has never said anything has nothing to be asked for.
+   * - Asking that phone's each second took a tenth of one core over the feed's 17% (measured); a kind run slower is asked less.
+   */
+  private void ask(Sensor sensor, long rateMs, long everyMs) {
+    if (sensor.getReportingMode() == Sensor.REPORTING_MODE_ON_CHANGE) {
+      handler.postDelayed(() -> {
+        if (times.containsKey(sensor)) manager.unregisterListener(this, sensor);
+        ask(sensor, rateMs, everyMs);
+      }, Math.max(rateMs, rearmMs));
+    }
+    manager.registerListener(this, sensor, (int) Math.min(rateMs * 1000, Integer.MAX_VALUE), (int) Math.min(everyMs * 1000, Integer.MAX_VALUE), handler);
+  }
+
   private String line(Sensor sensor, long ns, float[] values) {
     StringBuilder line = new StringBuilder(sensor.getStringType()).append('\t').append(sensor.getName()).append('\t')
         .append(sensor.equals(manager.getDefaultSensor(sensor.getType(), sensor.isWakeUpSensor())) ? 1 : 0).append('\t').append(ns).append('\t');
@@ -266,6 +283,7 @@ final class Sensors implements SensorEventListener {
   }
 
   private void heard(Sensor sensor, long ns, float[] values) {
+    times.put(sensor, ns);
     if (each) {
       System.out.println(line(sensor, ns, values));
       System.out.flush();
@@ -275,7 +293,6 @@ final class Sensors implements SensorEventListener {
     float[] kept = newest.get(sensor);
     if (kept == null || kept.length != values.length) newest.put(sensor, values.clone());
     else System.arraycopy(values, 0, kept, 0, values.length);
-    times.put(sensor, ns);
   }
 
   @Override
