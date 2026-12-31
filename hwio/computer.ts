@@ -222,8 +222,8 @@ export const computerDriver: Driver = {
 	},
 	health: () => Promise.resolve(undefined),
 	readings: (args) => {
-		const read = platform().signals?.()
-		return poll(async () => [...((await read?.()) ?? []), ...systemSignals()], args)
+		const [read, system] = [platform().signals?.(), systemSignals()]
+		return poll(async () => [...((await read?.()) ?? []), ...system()], args)
 	},
 	hardware: async () => ({
 		streams: nameSources(await platform().sources()).map(R.pick(['name', 'label', 'id'])),

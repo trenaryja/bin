@@ -1,4 +1,5 @@
-import { freemem, loadavg, totalmem } from 'node:os'
+import { statfsSync } from 'node:fs'
+import { cpus, freemem, loadavg, totalmem } from 'node:os'
 import * as R from 'remeda'
 import { z } from 'zod'
 import type { OptionShape } from './steer'
@@ -103,13 +104,48 @@ export const numbered = <T extends Found>(signals: readonly T[]) => {
 	})
 }
 
-/** What every system tells of the computer it runs: its load (the runnable processes, a minute's mean; none on Windows) and its memory. */
-export const systemSignals = () =>
-	timed(() => [
-		...(process.platform === 'win32' ? [] : [{ name: 'load', value: loadavg()[0] ?? 0 }]),
-		{ name: 'memory.free', value: freemem(), unit: 'By' },
-		{ name: 'memory.total', value: totalmem(), unit: 'By' },
-	])
+const spent = () =>
+	cpus().map(({ times }) => ({ busy: times.user + times.nice + times.sys + times.irq, all: R.sum(R.values(times)) }))
+const use = (busy: number, all: number) => Math.round((busy / all) * 1000) / 10
+
+/**
+ * What every system tells of the computer it runs, pass after pass.
+ * - Its load (the runnable processes, a minute's mean; none on Windows), its memory, and its system disk's room.
+ * - From the second pass, how busy its processor was since the last: `cpu` the whole, `cpu.<n>` each core. One pass has no span to measure over.
+ */
+export const systemSignals = () => {
+	const last = { cores: spent(), first: true }
+	return () =>
+		timed(() => {
+			const cores = spent()
+			const used = cores.map(
+				(core, i) => [core.busy - (last.cores[i]?.busy ?? 0), core.all - (last.cores[i]?.all ?? 0)] as const,
+			)
+			const measured = !last.first && used.every(([, all]) => all > 0)
+			Object.assign(last, { cores, first: false })
+			const disk = statfsSync(process.env.SystemDrive ? `${process.env.SystemDrive}\\` : '/')
+			return [
+				...(process.platform === 'win32' ? [] : [{ name: 'load', value: loadavg()[0] ?? 0 }]),
+				...(measured
+					? [
+							{
+								name: 'cpu',
+								value: use(
+									R.sumBy(used, ([busy]) => busy),
+									R.sumBy(used, ([, all]) => all),
+								),
+								unit: '%',
+							},
+							...used.map(([busy, all], i) => ({ name: `cpu.${i + 1}`, value: use(busy, all), unit: '%' })),
+						]
+					: []),
+				{ name: 'memory.free', value: freemem(), unit: 'By' },
+				{ name: 'memory.total', value: totalmem(), unit: 'By' },
+				{ name: 'disk.free', value: disk.bavail * disk.bsize, unit: 'By' },
+				{ name: 'disk.total', value: disk.blocks * disk.bsize, unit: 'By' },
+			]
+		})
+}
 
 /** A signal as `hwio cat <device>:sensors` prints it, one a line: dated in true time (UTC), `errorMs` how far off that can be, absent while no time server answered. */
 export const Reading = z.object({

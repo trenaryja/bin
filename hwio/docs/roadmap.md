@@ -11,7 +11,8 @@ What [vision.md](vision.md) describes and hwio doesn't do yet. An item leaves wh
   - Each device's clock is already mapped onto this computer's, which `hwio time` checks against time servers.
 - **Every reading a device gives**, without admin rights where the system allows.
   - The `sensors` feed at the session's address and in `status`, `watch` and rules, which read a phone's health apart.
-  - Computers: Windows' sensors; network and disk traffic, disk health and space; power and use by part (CPU, GPU).
+  - Computers: Windows' sensors; network and disk traffic, disk health, room on every disk; power by part, the GPU's use.
+  - A Mac's earbuds by bud and case, as it reads them.
   - A Mac's keyboard light. Linux: its lid, screen, Wi-Fi, light and motion, and the batteries of what is joined to it.
   - Phones: throttling by part, battery health and cycles, signal strength, location.
   - What is joined over Bluetooth and reports of itself: heart rate from a strap or watch, the battery where it tells one.
