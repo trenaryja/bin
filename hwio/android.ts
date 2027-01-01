@@ -18,12 +18,10 @@ import {
 } from './driver'
 import { lines } from './lines'
 import type { Log } from './log'
-import { MEMORY_COMMAND, parseMemory } from './memory'
 import { parseSensor, sensorKinds } from './phoneSensors'
 import { assertFree, ensureServer, ownRun, removeServer, runId, serverCommand } from './phoneServer'
 import { phoneSignals, sensorRates, sensorsAsked } from './phoneSignals'
 import { asker, poll, type ReadingsArgs, type Signal } from './signals'
-import { parseHealth } from './status'
 import { photoFrom } from './still'
 
 /** An error's message; a failed shell command's is what it printed to stderr (Bun's own says only "Failed with exit code 1"). */
@@ -143,15 +141,6 @@ const launch = async (
 	const exited = child.exited.finally(() => signal.removeEventListener('abort', onAbort))
 	clock.round()
 	return { chosen, exited, send, clock, lastError: () => errors.at(-1), beside: () => beside }
-}
-
-/** `serial`'s battery and heat (undefined on an Android without a thermal status, pre-10), and its memory against its camera HAL's (`parseMemory`), in one adb shell; undefined when the phone doesn't answer. */
-const phoneHealth = async (serial: string) => {
-	const result =
-		await adb$`adb -s ${serial} shell ${`dumpsys battery; dumpsys thermalservice | grep "Thermal Status"; ${MEMORY_COMMAND}`}`
-			.nothrow()
-			.quiet()
-	return result.exitCode === 0 ? { health: parseHealth(result.text()), memory: parseMemory(result.text()) } : undefined
 }
 
 /** Resolves once `previous` has, saying so when it takes past two stop graces. */
@@ -334,7 +323,7 @@ const phoneGroup = ({
 	}
 }
 
-/** The phone's sensors (`Sensors.java`) until `stop`: `read` gives what was heard since the last, each dated by its own time on the phone's clock, mapped onto this computer's; with `once`, the server's one pass. */
+/** The phone's sensors (`Sensors.java`) until `stop`: `read` gives what was heard since the last, each dated by its own time on the phone's clock, mapped onto this computer's; with `once`, the server's one pass. Each distinct line it complains of (a refused location or Bluetooth) goes to `args.warn` as it comes. */
 const sensorsRun = async (serial: string, args: ReadingsArgs, runs: Set<string>) => {
 	const run = await ownRun(serial, runs)
 	const child = Bun.spawn(run.command(SERVER.sensorsArgs(args, sensorKinds(sensorRates(args.rates)))), {
@@ -354,13 +343,21 @@ const sensorsRun = async (serial: string, args: ReadingsArgs, runs: Set<string>)
 	clock.round()
 	const pinging = setInterval(clock.round, CLOCK_EVERY_MS)
 	const heard: NonNullable<ReturnType<typeof parseSensor>>[] = []
+	const complaints = new Set<string>()
+	const complained = (async () => {
+		for await (const line of lines(child.stderr)) {
+			if (!line || complaints.has(line)) continue
+			complaints.add(line)
+			args.warn?.(line)
+		}
+	})()
 	const ended = (async () => {
 		for await (const line of lines(child.stdout)) {
 			const event = clock.heard(line) ? undefined : parseSensor(line)
 			if (event) heard.push(event)
 		}
-		const code = await child.exited
-		if (code) throw new Error(`sensors failed: ${(await child.stderr.text()).trim() || `exit ${code}`}`)
+		const [code] = await Promise.all([child.exited, complained])
+		if (code) throw new Error(`sensors failed: ${[...complaints].join('\n') || `exit ${code}`}`)
 	})()
 	// Thrown at the next `read`, not as a rejection nothing handles.
 	ended.catch(() => {})
@@ -395,7 +392,6 @@ export const phoneDriver = (phone: string, resolve: string, runs: Set<string>): 
 		runs.add(group.id)
 		return { ...group, close: () => group.close().finally(() => runs.delete(group.id)) }
 	},
-	health: phoneHealth,
 	async *readings(args) {
 		const serial = await resolvePhone(phone, resolve)
 		const sensors = sensorsAsked(args.rates) ? await sensorsRun(serial, args, runs) : undefined

@@ -220,7 +220,6 @@ export const computerDriver: Driver = {
 		const system = R.once(platform)
 		return processGroup(args, { run: runStream(system), clock: () => system().clock() })
 	},
-	health: () => Promise.resolve(undefined),
 	readings: (args) => {
 		const ask = asker(args.rates)
 		const [read, system] = [platform().signals?.(ask), systemSignals(ask)]

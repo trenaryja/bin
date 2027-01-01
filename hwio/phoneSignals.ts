@@ -1,3 +1,4 @@
+import * as R from 'remeda'
 import { adb$ } from './adb'
 import { type Asker, type Found, numbered, type Rates, slug, THERMAL_STATES, timedLater } from './signals'
 import { THERMAL } from './status'
@@ -30,11 +31,14 @@ const SERVICE_HEADS: ReadonlySet<string> = new Set([
 	'temperature',
 	'thermal',
 	'memory',
+	'swap',
 	'wifi',
 	'cell',
 	'battery.health',
 	'battery.cycles',
 	'battery.voltage',
+	// The phone's own level alone.
+	'battery$',
 ])
 
 /** `rates` less the names of `SERVICE_HEADS`: what the sensors run is asked by, so none of them sets the rate of a kind there (`battery.cycles`: the Bluetooth batteries'). */
@@ -52,6 +56,10 @@ export const sensorsAsked = (rates: Rates) => {
 /** A shell command printing each of `BATTERY_FILES`' `files` that can be read as `path:value`, and nothing of one that can't. */
 const batteryFiles = (...files: string[]) =>
 	`grep -H . ${files.map((file) => `${BATTERY_FILES}/${file}`).join(' ')} 2>/dev/null || true`
+
+/** A shell command printing the size of every camera provider process (`[.]` keeps pgrep from matching this shell's own command line). */
+const CAMERA_MEMORY =
+	'for p in $(pgrep -f "camera[.]provider"); do grep -E "^(VmRSS|VmSwap):" /proc/$p/status 2>/dev/null; done || true'
 
 /** What `dumpsys thermalservice` says the phone's thermal HAL reads now. */
 const halOf = (dump: string) => dump.split('Current temperatures from HAL:', 2)[1]?.split(/^\S/m, 1)[0] ?? ''
@@ -89,7 +97,7 @@ const cellOf = (line: string): Found[] => {
 	return []
 }
 
-/** Any of `dumpsys battery`, `batteryFiles`' lines, `dumpsys thermalservice`, /proc/meminfo's two lines, `cmd wifi status` and `dumpsys telephony.registry` -> what they tell of the phone's signals: battery, every temperature its thermal HAL names, how hard heat presses (`THERMAL_STATES`, and in Android's words), memory, Wi-Fi and each SIM's cell. */
+/** Any of `dumpsys battery`, `batteryFiles`' lines, `dumpsys thermalservice`, /proc/meminfo's three lines, `CAMERA_MEMORY`'s, `cmd wifi status` and `dumpsys telephony.registry` -> what they tell of the phone's signals: battery, every temperature its thermal HAL names, how hard heat presses (`THERMAL_STATES`, and in Android's words), memory and swap, what its camera service holds, Wi-Fi and each SIM's cell. */
 export const parseSignals = (dump: string): Found[] => {
 	const field = (name: string) => Number(new RegExp(String.raw`^\s*${name}:\s+(\S+)`, 'm').exec(dump)?.[1])
 	const file = (name: string) => Number(new RegExp(String.raw`^${BATTERY_FILES}/${name}:(\d+)`, 'm').exec(dump)?.[1])
@@ -99,6 +107,8 @@ export const parseSignals = (dump: string): Found[] => {
 		.matchAll(/mValue=([\d.-]+),.*?mName=([^,}]+)/g)
 		.map(([, value, name = '']) => ({ name: `temperature.${slug(name)}`, value: Number(value), unit: 'Cel' }))
 		.toArray()
+	// Resident plus swapped: a HAL that grows is swapped out as it goes.
+	const camera = R.sumBy(dump.matchAll(/^Vm(?:RSS|Swap):\s+(\d+) kB/gm).toArray(), ([, kb]) => Number(kb))
 	const status = field('Thermal Status')
 	const native = THERMAL[status]
 	const found: Found[] = [
@@ -125,6 +135,8 @@ export const parseSignals = (dump: string): Found[] => {
 			: []),
 		{ name: 'memory.free', value: field('MemAvailable') * KB, unit: 'By' },
 		{ name: 'memory.total', value: field('MemTotal') * KB, unit: 'By' },
+		{ name: 'memory.camera', value: camera > 0 ? camera * KB : NaN, unit: 'By' },
+		{ name: 'swap.free', value: field('SwapFree') * KB, unit: 'By' },
 		...wifiOf(dump),
 		// A SIM is numbered by its line, not as `numbered` counts those with a value: it keeps its number while another has none.
 		...(dump.match(/^\s*mSignalStrength=.*$/gm) ?? []).flatMap((line, sim) =>
@@ -146,7 +158,8 @@ export const phoneSignals = (serial: string, ask: Asker) => {
 		{ command: batteryFiles('charge_full', 'charge_full_design'), due: ask('battery.health').due },
 		{ command: batteryFiles('cycle_count'), due: ask('battery.cycles').due },
 		{ command: 'dumpsys thermalservice', due: ask('temperature', 'thermal').due },
-		{ command: 'grep -E "^(MemAvailable|MemTotal):" /proc/meminfo', due: ask('memory').due },
+		{ command: 'grep -E "^(MemAvailable|MemTotal|SwapFree):" /proc/meminfo', due: ask('memory', 'swap').due },
+		{ command: CAMERA_MEMORY, due: ask('memory.camera').due },
 		// `|| true`: a grep that finds nothing (Wi-Fi not connected) would fail the shell when it runs last.
 		{ command: 'cmd wifi status | grep -F WifiInfo: || true', due: ask('wifi').due },
 		{ command: 'dumpsys telephony.registry | grep -F mSignalStrength= || true', due: ask('cell').due },

@@ -13,7 +13,7 @@ import {
 	type Stream,
 } from './core'
 import type { Log } from './log'
-import { SENSORS } from './signals'
+import { type Reading, SENSORS } from './signals'
 
 /** Where a feed stands in a session. `retrying` keeps trying with backoff until it's turned off: a phone asleep, rebooting or off Wi-Fi comes back by itself. `failed` is a request the phone can never meet (a lens it lacks, cameras it can't stream together); turning the feed off and on tries again. `learned` is what the session found best for the feed's set and applies itself (a relay path), until its entry in the learned file is removed. */
 export const FeedStatus = z.object({
@@ -107,15 +107,15 @@ export const SessionStatus = z.object({
 })
 export type SessionStatus = z.infer<typeof SessionStatus>
 
-/** `dumpsys battery` then `dumpsys thermalservice`'s `Thermal Status:` line -> the phone's health; undefined when either is missing. */
-export const parseHealth = (dumpsys: string): PhoneHealth | undefined => {
-	const field = (name: string) => new RegExp(String.raw`^\s*${name}: (\S+)`, 'm').exec(dumpsys)?.[1]
-	const battery = Number(field('level'))
-	const tenths = Number(field('temperature'))
-	const thermal = THERMAL[Number(field('Thermal Status'))]
-	if (!Number.isFinite(battery) || !Number.isFinite(tenths) || !thermal) return undefined
-	const charging = ['AC', 'USB', 'Wireless', 'Dock'].some((source) => field(`${source} powered`) === 'true')
-	return { battery, charging, temperatureC: tenths / 10, thermal }
+/** A phone's health from its sensors feed's readings by name; undefined until each is read, as on an Android without a thermal status (9 and older). `charging` is any power source present (`plugged`), not the battery taking charge (`charging` in the feed): a full battery on its charger needs no warning. */
+export const healthOf = (readings: ReadonlyMap<string, Reading['value']>): PhoneHealth | undefined => {
+	const battery = readings.get('battery')
+	const charging = readings.get('plugged')
+	const temperature = readings.get('temperature.battery')
+	const thermal = THERMAL.find((word) => word === readings.get('thermal.native'))
+	if (typeof battery !== 'number' || typeof temperature !== 'number' || typeof charging !== 'boolean' || !thermal)
+		return
+	return { battery: Math.round(battery), charging, temperatureC: R.round(temperature, 1), thermal }
 }
 
 /** Below this, unplugged, a phone is close to dying: a little above Android's own low-battery warning (15% by default). */

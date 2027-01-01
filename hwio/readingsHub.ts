@@ -3,10 +3,60 @@ import { RETRY_MAX_MS, RETRY_MS } from './caps'
 import { pause } from './driver'
 import { formatRates, passMsOf, type Rates, type Reading, thinner, uniteRates } from './signals'
 
+type Reader = {
+	who: string
+	since: string
+	rates: Rates
+	thin: ReturnType<typeof thinner>
+	/** The first run it hears: the one under way when it joined, if that reads all it asks, else the one begun for it. */
+	from: number
+	group?: Group
+	hear: (pass: readonly Reading[]) => void
+	fail: (error: unknown) => void
+}
+/** `settled`: a pass brought no new name, so `latest` holds every reading it asks. */
+type Run = { id: number; rates: Rates; every: string; stop: AbortController; settled: boolean }
+/**
+ * Readers of one device that one run reads for.
+ * - `apart`: made by a failed read. Until it has a `run`, no other ask joins it: one that fails and rejoins faster than a first pass would restart it for ever.
+ */
+type Group = {
+	device: string
+	apart: boolean
+	readers: Set<Reader>
+	latest: Map<string, Reading>
+	run?: Run
+	next?: Run
+}
+
+const enter = (group: Group, reader: Reader) => {
+	group.readers.add(reader)
+	reader.group = group
+}
+const unitedOf = (readers: Iterable<Reader>) => uniteRates(Array.from(readers, (reader) => reader.rates))
+/** Whether `run` reads all that `rates` asks, at least as often. */
+const covers = (run: Run, rates: Rates) => formatRates(uniteRates([run.rates, rates])) === run.every
+/** What a run reads for a reader by itself, to tell two asks apart. */
+const alone = (reader: Reader) => formatRates(unitedOf([reader]))
+
+const readingBy = (groups: ReadonlySet<Group>) =>
+	Array.from(
+		Map.groupBy(groups, (group) => group.device),
+		([device, same]) => {
+			const readers = same.flatMap((group) => [...group.readers])
+			return {
+				device,
+				readers: readers.map(({ who, since, rates }) => ({ who, every: formatRates(rates), since })),
+				every: formatRates(unitedOf(readers)),
+			}
+		},
+	)
+
 /**
  * Each device read once, however many read it: `open` runs at what its readers ask between them (`uniteRates`), and each hears what is due by its own rates.
  * - A reader that joins or leaves changes what is asked: the new run's first pass lands before the old one stops, so no other reader waits on it.
  * - One that asks nothing new hears the last reading of each name at once, none older than its own rate allows.
+ * - A read of several asks that fails tells no one: each ask it left unread is read by itself from then on, and only a read of one ask fails its readers.
  * - One pass (`once`) is those last readings when they hold all it asks, else a read of its own that ends: no reader's run changes for it.
  * - A reader that falls behind keeps the newest reading of each name, so what it holds is bounded by the names.
  * - A device no one reads is not read.
@@ -18,59 +68,71 @@ export const readingsHub = (
 		signal: AbortSignal,
 	) => AsyncIterable<readonly Reading[]>,
 ) => {
-	type Reader = {
-		who: string
-		since: string
-		rates: Rates
-		thin: ReturnType<typeof thinner>
-		/** The first run it hears: one begun before it joined reads less than it asked. */
-		from: number
-		hear: (pass: readonly Reading[]) => void
-		fail: (error: unknown) => void
-	}
-	/** `settled`: a pass brought no new name, so `latest` holds every reading it asks. */
-	type Run = { id: number; every: string; stop: AbortController; settled: boolean }
-	const devices = new Map<string, { readers: Set<Reader>; latest: Map<string, Reading>; run?: Run; next?: Run }>()
+	const groups = new Set<Group>()
 	let runs = 0
-	const drop = (device: string, error?: unknown) => {
-		const entry = devices.get(device)
-		devices.delete(device)
-		for (const run of [entry?.run, entry?.next]) run?.stop.abort()
-		if (error !== undefined) for (const reader of entry?.readers ?? []) reader.fail(error)
+	const groupsOf = (device: string) => [...groups].filter((group) => group.device === device)
+	const add = (device: string, apart = false) => {
+		const group: Group = { device, apart, readers: new Set(), latest: new Map() }
+		groups.add(group)
+		return group
 	}
-	/** The run that reads what `device`'s readers ask now: the one under way when it does, else a new one. */
-	const follow = (device: string) => {
-		const entry = devices.get(device)
-		if (!entry) return
-		const rates = uniteRates(Array.from(entry.readers, (reader) => reader.rates))
+	const drop = (group: Group, error?: unknown) => {
+		groups.delete(group)
+		for (const run of [group.run, group.next]) run?.stop.abort()
+		if (error !== undefined) for (const reader of group.readers) reader.fail(error)
+	}
+	/** The run that reads what `group`'s readers ask now: the one under way when it does, else a new one. */
+	const follow = (group: Group) => {
+		const rates = unitedOf(group.readers)
 		const every = formatRates(rates)
-		if (entry.run?.every === every || entry.next?.every !== every) {
-			entry.next?.stop.abort()
-			entry.next = undefined
+		if (group.run?.every === every || group.next?.every !== every) {
+			group.next?.stop.abort()
+			group.next = undefined
 		}
-		const under = [entry.run, entry.next].find((run) => run?.every === every)
+		const under = [group.run, group.next].find((run) => run?.every === every)
 		if (under) return under
-		const run: Run = { id: ++runs, every, stop: new AbortController(), settled: false }
-		entry.next = run
+		const run: Run = { id: ++runs, rates, every, stop: new AbortController(), settled: false }
+		group.next = run
 		const read = async () => {
-			for await (const pass of open(device, { rates, once: false }, run.stop.signal)) {
+			for await (const pass of open(group.device, { rates, once: false }, run.stop.signal)) {
 				if (run.stop.signal.aborted) return
-				if (entry.next === run) {
-					entry.run?.stop.abort()
-					entry.run = run
-					entry.next = undefined
-					entry.latest.clear()
+				if (group.next === run) {
+					group.run?.stop.abort()
+					group.run = run
+					group.next = undefined
+					group.latest.clear()
 				}
-				run.settled ||= pass.length > 0 && pass.every(({ name }) => entry.latest.has(name))
-				for (const reading of pass) entry.latest.set(reading.name, reading)
-				for (const reader of entry.readers) if (reader.from <= run.id) reader.hear(reader.thin(pass))
+				run.settled ||= pass.length > 0 && pass.every(({ name }) => group.latest.has(name))
+				for (const reading of pass) group.latest.set(reading.name, reading)
+				for (const reader of group.readers) if (reader.from <= run.id) reader.hear(reader.thin(pass))
 			}
-			if (!run.stop.signal.aborted) throw new Error(`${device}'s readings ended`)
+			if (!run.stop.signal.aborted) throw new Error(`${group.device}'s readings ended`)
 		}
 		void read().catch((error: unknown) => {
-			if (!run.stop.signal.aborted) drop(device, error)
+			if (!run.stop.signal.aborted) failed(group, run, error)
 		})
 		return run
+	}
+	/** `run` of `group` failed: the readers it leaves unread fail if it read their one ask, else each of their asks is read by itself. */
+	const failed = (group: Group, run: Run, error: unknown) => {
+		if (group.run === run) group.run = undefined
+		// The run due to take over says whether what is asked now can be read.
+		if (group.next && group.next !== run) return
+		group.next = undefined
+		const under = group.run
+		const behind = [...group.readers].filter((reader) => !under || reader.from > under.id)
+		// None behind: `run` was to read less than `under`, which would read on for a reader that left.
+		const unread = behind.length > 0 ? behind : [...group.readers]
+		if ([...group.readers].every((reader) => alone(reader) === run.every)) return void drop(group, error)
+		for (const reader of unread) group.readers.delete(reader)
+		if (group.readers.size === 0) drop(group)
+		else follow(group)
+		for (const same of Map.groupBy(unread, alone).values()) {
+			const own = add(group.device, true)
+			for (const reader of same) enter(own, reader)
+			const { id } = follow(own)
+			for (const reader of same) reader.from = id
+		}
 	}
 	return {
 		/** `device`'s readings at `rates`, pass after pass until `signal` aborts, for a reader that calls itself `who`; `once`, all it asked, one time. Throws what the device's read does. */
@@ -81,10 +143,11 @@ export const readingsHub = (
 		) {
 			passMsOf(rates)
 			if (once) {
-				const entry = devices.get(device)
-				const asked = [...Array.from(entry?.readers ?? [], (reader) => reader.rates), rates]
-				if (entry?.run?.settled && entry.run.every === formatRates(uniteRates(asked)))
-					return void (yield thinner(rates)(entry.latest.values().toArray()))
+				const covering = groupsOf(device).find(({ run, readers }) => {
+					const asked = [...[...readers].map((reader) => reader.rates), rates]
+					return run?.settled && run.every === formatRates(uniteRates(asked))
+				})
+				if (covering) return void (yield thinner(rates)(covering.latest.values().toArray()))
 				return void (yield thinner(rates)((await Array.fromAsync(open(device, { rates, once }, signal))).flat()))
 			}
 			const held = new Map<string, Reading>()
@@ -104,12 +167,18 @@ export const readingsHub = (
 					state.wake()
 				},
 			}
-			const entry = devices.get(device) ?? { readers: new Set<Reader>(), latest: new Map<string, Reading>() }
-			devices.set(device, entry)
-			entry.readers.add(reader)
-			const run = follow(device)
-			reader.from = run?.id ?? 0
-			if (run === entry.run) reader.hear(reader.thin(entry.latest.values().toArray()))
+			const among = groupsOf(device)
+			const ask = alone(reader)
+			const joined =
+				among.find(({ readers }) => [...readers].some((other) => alone(other) === ask)) ??
+				among.find(({ apart, run }) => !apart || run) ??
+				add(device)
+			enter(joined, reader)
+			const run = follow(joined)
+			const under = joined.run
+			const now = under && (under === run || covers(under, rates)) ? under : undefined
+			reader.from = (now ?? run).id
+			if (now) reader.hear(reader.thin(joined.latest.values().toArray()))
 			signal.addEventListener('abort', () => state.wake(), { once: true })
 			try {
 				while (!signal.aborted) {
@@ -124,21 +193,17 @@ export const readingsHub = (
 						})
 				}
 			} finally {
-				entry.readers.delete(reader)
-				if (devices.get(device) === entry)
-					if (entry.readers.size === 0) drop(device)
-					else follow(device)
+				const { group } = reader
+				group?.readers.delete(reader)
+				if (group && groups.has(group))
+					if (group.readers.size === 0) drop(group)
+					else follow(group)
 			}
 		},
 		/** Each device being read: what is asked of it between its readers, as `--every` says it, and each reader as it named itself, with what it asks and since when. */
-		reading: () =>
-			Array.from(devices, ([device, entry]) => ({
-				device,
-				readers: Array.from(entry.readers, ({ who, since, rates }) => ({ who, every: formatRates(rates), since })),
-				every: (entry.next ?? entry.run)?.every ?? '',
-			})),
+		reading: () => readingBy(groups),
 		close: () => {
-			for (const device of devices.keys()) drop(device, new Error('hwio is stopping'))
+			for (const group of groups) drop(group, new Error('hwio is stopping'))
 		},
 	}
 }

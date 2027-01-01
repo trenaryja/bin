@@ -33,3 +33,18 @@ test("the battery's health, its full charge against its design's, and its charge
 		{ name: 'battery.cycles', value: 258 },
 	])
 })
+
+// A Pixel 4 XL's, read while it streamed two lenses.
+test('memory and swap free, and what the camera HAL holds, resident and swapped', () => {
+	const dump = [
+		'MemAvailable:    1258820 kB',
+		'SwapFree:        1483516 kB',
+		'VmRSS:\t  401912 kB',
+		'VmSwap:\t   27944 kB',
+	]
+	expect(parseSignals(dump.join('\n'))).toEqual([
+		{ name: 'memory.free', value: 1_258_820 * 1024, unit: 'By' },
+		{ name: 'memory.camera', value: 429_856 * 1024, unit: 'By' },
+		{ name: 'swap.free', value: 1_483_516 * 1024, unit: 'By' },
+	])
+})

@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import { describeFeed, formatSession, healthWarnings, parseHealth, sessionEvents, SessionStatus } from './status'
+import { parseSignals } from './phoneSignals'
+import { describeFeed, formatSession, healthOf, healthWarnings, sessionEvents, SessionStatus } from './status'
 
 describe('feed status', () => {
 	const live = {
@@ -87,33 +88,24 @@ test('a live feed below its floor says so in ls', () =>
 		}),
 	).toBe('p wide  live 1280x720 24fps ⚠ 24 fps is below its floor of 30'))
 
-describe('parseHealth', () => {
-	// `dumpsys battery` + the `Thermal Status` line, trimmed: a Pixel 7 Pro unplugged, a Pixel 4 XL on its charger.
-	const DUMPSYS_7_PRO = `Current Battery Service state:
-  AC powered: false
-  USB powered: false
-  Wireless powered: false
-  Dock powered: false
- Time when the latest updated value of the Max charging current was sent via battery changed broadcast: +46d4h38m53s945ms
-  level: 15
-  scale: 100
-  temperature: 359
-  Charging state: 1
-Thermal Status: 0`
-	const DUMPSYS_4_XL = `Current Battery Service state:
+// A Pixel 4 XL's on its charger, trimmed; the battery's `status` (4: not charging, as one held below full reads) and `scale` lines as `dumpsys battery` prints them.
+const HELD_ON_CHARGER = `Current Battery Service state:
   AC powered: true
   USB powered: false
   Wireless powered: false
+  status: 4
   level: 79
+  scale: 100
   temperature: 287
 Thermal Status: 4`
-	test('reads level, tenths of °C, power and thermal status', () =>
-		expect(parseHealth(DUMPSYS_7_PRO)).toEqual({ battery: 15, charging: false, temperatureC: 35.9, thermal: 'none' }))
-	test('any powered source counts as charging', () =>
-		expect(parseHealth(DUMPSYS_4_XL)).toEqual({ battery: 79, charging: true, temperatureC: 28.7, thermal: 'critical' }))
-	test('no thermal status (Android 9 and older) reads as unknown', () =>
-		expect(parseHealth(DUMPSYS_7_PRO.replace(/Thermal.*/u, ''))).toBeUndefined())
-})
+
+test('any powered source counts as charging in a phone’s health, whatever its battery’s status', () =>
+	expect(healthOf(new Map(parseSignals(HELD_ON_CHARGER).map(({ name, value }) => [name, value])))).toEqual({
+		battery: 79,
+		charging: true,
+		temperatureC: 28.7,
+		thermal: 'critical',
+	}))
 
 describe('healthWarnings', () => {
 	const cool = { battery: 50, charging: false, temperatureC: 30, thermal: 'light' } as const

@@ -11,9 +11,9 @@ export const SENSORS = 'sensors'
 /** `--every`: how often a device's signals are read, and which. */
 export const EVERY_OPTION = {
 	default: '1',
-	pattern: /^(?:\d+(?:\.\d+)?|off)(?:,[a-z0-9.-]+=(?:\d+(?:\.\d+)?|off))*$/,
+	pattern: /^(?:\d+(?:\.\d+)?|off)(?:,[a-z0-9.-]+\$?=(?:\d+(?:\.\d+)?|off))*$/,
 	expected: 'seconds (0 or more) or off, then any name=seconds or name=off',
-	help: "seconds between two readings of a device's sensors feed; 0 = as fast as the device answers. Readings that should differ follow by name, with their own seconds or off: 1,accelerometer=0,light=5,gyroscope=off. A name covers what it heads (temperature: every temperature.…) and its numbered ones (cell.signal: cell.signal-2), the longest that fits wins, and off first leaves only the named. A device reads only what is asked for, each kind at its own rate. at 1 a MacBook's 120 readings cost 1 to 2% of one core, its light alone (off,light=1) under 0.5% (measured, M4)",
+	help: "seconds between two readings of a device's sensors feed; 0 = as fast as the device answers. Readings that should differ follow by name, with their own seconds or off: 1,accelerometer=0,light=5,gyroscope=off. A name covers what it heads (temperature: every temperature.…) and its numbered ones (cell.signal: cell.signal-2), a name ending in $ only itself (battery$: the device's own, not those paired with it), the longest that fits wins, and off first leaves only the named. A device reads only what is asked for, each kind at its own rate. at 1 a MacBook's 120 readings cost 1 to 2% of one core, its light alone (off,light=1) under 0.5% (measured, M4)",
 } as const satisfies OptionShape
 
 /** `--every` as asked: the rate of what isn't named, and of each name; no rate is off. */
@@ -37,12 +37,23 @@ export const formatRates = ({ everyMs, named }: Rates) =>
 /** The number `numbered` ends a second name with, and any after it. */
 const NUMBER = /-(?:[2-9]|[1-9]\d+)$/
 
-/** The rate asked of a reading by name: the longest name that is it, heads it (`accelerometer` heads `accelerometer.x`) or is what it was numbered from (`cell.signal` of `cell.signal-2`), else the rate of the unnamed. */
+/** Ends a name asked for alone, not what it heads: `battery$` is a device's own, `battery` those paired with it too. */
+const ALONE = '$'
+
+/** `name` without the `ALONE` it may end in: the reading it is of. */
+export const bare = (name: string) => name.replace(ALONE, '')
+
+/** The rate asked of a reading by name: the longest name that is it, is it `ALONE`, heads it (`accelerometer` heads `accelerometer.x`) or is what it was numbered from (`cell.signal` of `cell.signal-2`), else the rate of the unnamed. */
 export const rateOf =
 	({ everyMs, named }: Rates) =>
-	(name: string) => {
+	(asked: string) => {
+		const name = bare(asked)
 		const rule = R.firstBy(
-			named.filter(([head]) => name === head || name.startsWith(`${head}.`) || name.replace(NUMBER, '') === head),
+			named.filter(([head]) =>
+				head.endsWith(ALONE)
+					? head === `${name}${ALONE}`
+					: name === head || name.startsWith(`${head}.`) || name.replace(NUMBER, '') === head,
+			),
 			[([head]) => head.length, 'desc'],
 		)
 		return rule ? rule[1] : everyMs
@@ -60,9 +71,14 @@ export const passMsOf = ({ everyMs, named }: Rates) => {
 export const uniteRates = (all: readonly Rates[]): Rates => {
 	const fastest = (asked: readonly (number | undefined)[]) => R.firstBy(asked.filter(R.isDefined), R.identity())
 	const names = R.unique(all.flatMap(({ named }) => named.map(([name]) => name))).toSorted()
+	// A name asked for alone says nothing of what that name heads, which the united name without `ALONE` asks.
+	const heading = ({ everyMs, named }: Rates, name: string): Rates => ({
+		everyMs,
+		named: name.endsWith(ALONE) ? named : named.filter(([head]) => !head.endsWith(ALONE)),
+	})
 	return {
 		everyMs: fastest(all.map(({ everyMs }) => everyMs)),
-		named: names.map((name) => [name, fastest(all.map((rates) => rateOf(rates)(name)))] as const),
+		named: names.map((name) => [name, fastest(all.map((rates) => rateOf(heading(rates, name))(name)))] as const),
 	}
 }
 
@@ -226,7 +242,7 @@ export const Reading = z.object({
 })
 export type Reading = z.infer<typeof Reading>
 
-/** How a device's readings are asked for: a pass every `everyMs` (the fastest of `rates`) until `signal` aborts, or `once`; dated by `clock`. Readers that can spare the device work by `rates` do; `thinner` holds the rest to them. */
+/** How a device's readings are asked for: a pass every `everyMs` (the fastest of `rates`) until `signal` aborts, or `once`; dated by `clock`, told to `warn`. Readers that can spare the device work by `rates` do; `thinner` holds the rest to them. */
 export type ReadingsArgs = {
 	device: string
 	everyMs: number
@@ -234,6 +250,8 @@ export type ReadingsArgs = {
 	once: boolean
 	clock: TrueClock
 	signal: AbortSignal
+	/** Hears what the device's read complains of while it goes on. */
+	warn?: (line: string) => void
 }
 
 /** `signals` as readings of `device`, dated by `clock`. */

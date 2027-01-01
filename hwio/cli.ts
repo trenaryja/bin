@@ -266,7 +266,7 @@ const up = async (
 		rules: held,
 		chains,
 		lingerMs: Number(options.linger) * 1000,
-		sensors: readings.reading,
+		readings,
 		log,
 	})
 	const server = await serveSession({ session, port: Number(options.port), devices, readings, log })

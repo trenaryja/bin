@@ -26,6 +26,7 @@ import type { HeldRules } from './heldRules'
 import type { Log } from './log'
 import { serialQueue } from './queue'
 import { feedReading, readVerbs } from './reading'
+import type { ReadingsHub } from './readingsHub'
 import { reconciler, settled } from './reconcile'
 import { clearFailure, groupKey, markFeed, recoverFeeds, wanted } from './recover'
 import { type Remembered, rememberedFile } from './remembered'
@@ -242,7 +243,7 @@ const groupUpdater =
 		if (state.state !== 'live') return
 
 		if (groupOf(streams[0] ?? MIC) === 'camera') recovery.ran(phone)
-		health.live(phone, state.serial)
+		health.live(phone)
 		for (const line of settings.replay(phone, streams)) group?.runner.control(line)
 	}
 
@@ -285,7 +286,7 @@ export const startSession = ({
 	chains = new Map(),
 	lingerMs = 0,
 	remembered = rememberedFile(),
-	sensors,
+	readings,
 	rules,
 	log,
 }: {
@@ -297,8 +298,8 @@ export const startSession = ({
 	lingerMs?: number
 	/** Where phones' learned caps and relay paths persist: none, the user's cache. */
 	remembered?: Remembered
-	/** Whose `sensors` feeds are read through the session (`readingsHub`), for its status. */
-	sensors?: () => SessionStatus['sensors']
+	/** The hub the session's `sensors` feeds are read through, listed in its status, and its streaming phones' health is read through; none, and no health is read (a one-shot `cat` or `snap`). */
+	readings?: Pick<ReadingsHub, 'read' | 'reading'>
 	/** The rules the session holds (`heldRules`): judged for each device with a feed; `options` gives a device's with those that hold. */
 	rules?: Pick<HeldRules, 'follow' | 'standing'>
 	log: Log
@@ -325,7 +326,8 @@ export const startSession = ({
 		log,
 	})
 	const phones = () => streamingPhones(groups.values())
-	const health = watchHealth({ phones, driverOf, log, changed })
+	const health = watchHealth({ read: readings?.read, isPhone, streaming: phones, log, changed })
+	listeners.add(health.follow)
 	const recovery = recoveryFor({ feeds, groups, chosen, ...links, options, health, enqueue, log, changed, remembered })
 
 	const seam = sessionSeam({ feeds, groups, enqueue, reconcile: () => reconcile(), changed, log, recovery, options })
@@ -379,7 +381,7 @@ export const startSession = ({
 			orient: { of: orientOf, changed: orients.keys() },
 			...feedNotes(settings, missesOf, recovery),
 		}),
-		...(sensors && { sensors: sensors() }),
+		...(readings && { sensors: readings.reading() }),
 		...(rules && { rules: rules.standing() }),
 	})
 	if (rules)

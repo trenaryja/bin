@@ -133,7 +133,6 @@ export const commandDriver = (command: string): Driver => ({
 			clock: () => R.firstBy(offsets(), ({ errorMs }) => errorMs),
 		})
 	},
-	health: () => Promise.resolve(undefined),
 	// The other computer dates them itself: true time is the same on both.
 	async *readings({ device, rates, once, clock, signal }) {
 		const words = [once ? 'snap' : 'cat', `${LOCAL}:${SENSORS}`, '--every', formatRates(rates), '--time', clock.option]

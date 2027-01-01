@@ -4,7 +4,7 @@ import { z } from 'zod'
 import type { Devices } from './devices'
 import { formula, type Formula, type Read } from './formula'
 import { keepReading, type ReadingsHub, readingsHub } from './readingsHub'
-import { passMsOf, rateOf, type Rates, type Reading, uniteRates } from './signals'
+import { bare, passMsOf, rateOf, type Rates, type Reading, uniteRates } from './signals'
 import { trueClock } from './time'
 
 const heads = (head: string, name: string) => name === head || name.startsWith(`${head}.`)
@@ -80,7 +80,7 @@ const planOf = (
 	{ device, rates, known }: { device: string; rates: Rates; known: readonly string[] },
 ) => {
 	const asked = new Map<string, number>()
-	const own: Rates[] = [{ everyMs: rates.everyMs, named: rates.named.filter(([name]) => !formulas.has(name)) }]
+	const own: Rates[] = [{ everyMs: rates.everyMs, named: rates.named.filter(([name]) => !formulas.has(bare(name))) }]
 	const cross = new Map<string, Rates[]>()
 	const ask = (name: string, everyMs: number) => {
 		if ((asked.get(name) ?? Infinity) <= everyMs) return
@@ -108,7 +108,7 @@ const planOf = (
 	return {
 		signals: order.filter((name) => asked.has(name)),
 		/** The signals `rates` names, whose missing readings are worth telling. */
-		named: new Set(rates.named.map(([name]) => name)),
+		named: new Set(rates.named.map(([name]) => bare(name))),
 		own: uniteRates(own),
 		cross: new Map(cross.entries().map(([from, all]) => [from, uniteRates(all)])),
 	}
@@ -354,7 +354,7 @@ const withSignals = ({
 		}
 	}
 
-/** `readingsHub` over `devices` with their defined signals (`withSignals`), dated by one true clock (`--time` as `time`), asked once a device is first read; `warn` hears why a signal has no value. */
+/** `readingsHub` over `devices` with their defined signals (`withSignals`), dated by one true clock (`--time` as `time`), asked once a device is first read; `warn` hears why a signal has no value, and what a device's read complains of. */
 export const deviceReadings = (
 	{ driverOf, signals, known }: Pick<Devices, 'driverOf' | 'signals' | 'known'>,
 	time: string,
@@ -363,7 +363,15 @@ export const deviceReadings = (
 	let clock: ReturnType<typeof trueClock> | undefined
 	const open: Open = async function* opened(device, { rates, once }, signal) {
 		clock ??= trueClock(time)
-		yield* driverOf(device).readings({ device, everyMs: passMsOf(rates), rates, once, clock: await clock, signal })
+		yield* driverOf(device).readings({
+			device,
+			everyMs: passMsOf(rates),
+			rates,
+			once,
+			clock: await clock,
+			signal,
+			warn: (line) => warn(line, device),
+		})
 	}
 	const hub: ReadingsHub = readingsHub(
 		withSignals({ signals, known, open, read: (...args) => hub.read(...args), warn }),
