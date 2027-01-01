@@ -51,7 +51,7 @@ final class Screen {
   private static void mirrorScreen(String scid, int maxLong, int maxShort, int maxFps, int bitrate, List<HwioServer.Held> held) throws Exception {
     Shape shape = Shape.read();
     if (shape.refresh < 1) HwioServer.fail(HwioServer.EXIT_UNSUPPORTED, "this phone's display lists no modes, so no frame rate to stream it at");
-    MediaCodecInfo.VideoCapabilities encoder = HwioServer.encoderCapabilities();
+    MediaCodecInfo.VideoCapabilities encoder = HwioServer.encoderCapabilities(HwioServer.mime).getVideoCapabilities();
     Size size = fit(shape, maxLong, maxShort, encoder);
     List<Integer> rates = rates(Math.min(maxFps, shape.refresh));
     // The vendor's table gates a rate only under the opt-in budget: it undersells encoders (HwioServer.MAX_LOAD).
@@ -196,8 +196,7 @@ final class Screen {
         Shape now = Shape.read();
         if (told[0] == null || told[0] != now.dark) {
           told[0] = now.dark;
-          System.out.println(NAME + " display " + (now.dark ? "off" : "on"));
-          System.out.flush();
+          HwioServer.say(NAME + " display " + (now.dark ? "off" : "on"));
         }
         if (!now.same(start)) HwioServer.fail(HwioServer.EXIT_TURNED, "screen turned to " + now.width + "x" + now.height + " (rotation " + now.rotation * 90 + ")");
       } catch (ReflectiveOperationException e) {

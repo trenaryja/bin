@@ -154,8 +154,7 @@ public final class HwioServer {
     if (withPlayback) PlaybackAudio.start(scid);
     if (withScreen) Screen.start(scid, maxLong, maxShort, maxFps, bitrate, held);
     if (streams.isEmpty()) {
-      System.out.println("ready");
-      System.out.flush();
+      say("ready");
       Looper.loop();
     }
     CameraManager manager = cameraManager();
@@ -195,8 +194,7 @@ public final class HwioServer {
     for (Device device : devices.values()) device.stream(handler, streaming);
     if (!streaming.await(10, TimeUnit.SECONDS)) fail(1, "cameras did not start streaming within 10 s");
     control = line -> handler.post(() -> command(line, outputs));
-    System.out.println("ready");
-    System.out.flush();
+    say("ready");
     orientation.follow(rotation);
     Looper.loop();
   }
@@ -258,22 +256,21 @@ public final class HwioServer {
     /** Whether the phone's default HEVC encoder, the one {@link #mime} streams with, takes this profile. */
     boolean encodes() throws IOException {
       if (!mime.equals(MediaFormat.MIMETYPE_VIDEO_HEVC)) return false;
-      MediaCodec probe = MediaCodec.createEncoderByType(mime);
-      try {
-        for (MediaCodecInfo.CodecProfileLevel level : probe.getCodecInfo().getCapabilitiesForType(mime).profileLevels) if (level.profile == hevcProfile) return true;
-        return false;
-      } finally {
-        probe.release();
-      }
+      for (MediaCodecInfo.CodecProfileLevel level : encoderCapabilities(mime).profileLevels) if (level.profile == hevcProfile) return true;
+      return false;
+    }
+
+    /** The profiles a camera offers, each a {@code DynamicRangeProfiles} constant; empty before Android 13, which tells none. */
+    static Set<Long> offered(CameraCharacteristics characteristics) {
+      DynamicRangeProfiles profiles = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ? characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES) : null;
+      return profiles == null ? Set.of() : profiles.getSupportedProfiles();
     }
 
     /** What camera {@code id} streams in for {@link #dynamicRangeAsked}; a profile it or the encoder can't carry, asked by name, exits {@link #EXIT_UNSUPPORTED} naming what it can. */
     static DynamicRange of(String id, CameraCharacteristics characteristics) throws IOException {
       String asked = dynamicRangeAsked;
       if (asked.equals(STANDARD.name)) return STANDARD;
-      Set<Long> offered = new java.util.HashSet<>();
-      DynamicRangeProfiles profiles = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ? characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES) : null;
-      if (profiles != null) offered.addAll(profiles.getSupportedProfiles());
+      Set<Long> offered = offered(characteristics);
       List<String> carried = new ArrayList<>(List.of(STANDARD.name));
       for (DynamicRange range : TEN_BIT) {
         if (!offered.contains(range.profile) || !range.encodes()) continue;
@@ -292,17 +289,18 @@ public final class HwioServer {
     return false;
   }
 
-  /** What the phone's default encoder for {@link #mime}, the one every stream gets, can take. */
-  static MediaCodecInfo.VideoCapabilities encoderCapabilities() throws IOException {
-    MediaCodec probe = MediaCodec.createEncoderByType(mime);
-    MediaCodecInfo.VideoCapabilities encoder =
-        probe.getCodecInfo().getCapabilitiesForType(mime).getVideoCapabilities();
-    probe.release();
-    return encoder;
+  /** What the phone's default encoder for {@code type}, the one a stream of it gets, can take. */
+  static MediaCodecInfo.CodecCapabilities encoderCapabilities(String type) throws IOException {
+    MediaCodec probe = MediaCodec.createEncoderByType(type);
+    try {
+      return probe.getCodecInfo().getCapabilitiesForType(type);
+    } finally {
+      probe.release();
+    }
   }
 
   private static void fitEncoder(List<Output> cameras, List<Held> held) throws Exception {
-    MediaCodecInfo.VideoCapabilities encoder = encoderCapabilities();
+    MediaCodecInfo.VideoCapabilities encoder = encoderCapabilities(mime).getVideoCapabilities();
     double taken = Held.load(held, encoder);
     while (true) {
       double load = taken;
@@ -373,11 +371,16 @@ public final class HwioServer {
         named.add(one.starting ? "the starting " + one.stream + ", which may ask for up to " + size : "the " + one.stream + " " + size + " the phone streams");
         names.add(one.stream);
       }
-      System.out.println("refused-beside " + String.join(",", names));
-      System.out.flush();
+      say("refused-beside " + String.join(",", names));
       return " beside " + String.join(", ", named) + " (load " + String.format(java.util.Locale.ROOT, "%.2f of %.2f", load, MAX_LOAD) + "); turn off "
           + String.join(", ", names) + ", or " + repair;
     }
+  }
+
+  /** One line to the computer on stdout, sent at once. */
+  static void say(String line) {
+    System.out.println(line);
+    System.out.flush();
   }
 
   static void fail(int code, String message) {
@@ -414,21 +417,17 @@ public final class HwioServer {
 
   /** Closes every open camera and runs {@link #ON_EXIT}, then exits. Left to process death, the camera service frees them only once it notices, and the server replacing this one meanwhile got "too many cameras open" (ERROR_MAX_CAMERAS_IN_USE, measured on the Pixel 5a); close() tells it at once. */
   static void exit(int code) {
-    for (CameraDevice camera : OPEN) {
-      try {
-        camera.close();
-      } catch (RuntimeException ignored) {
-        // Already gone: nothing left to free.
-      }
-    }
-    for (Runnable free : ON_EXIT) {
-      try {
-        free.run();
-      } catch (RuntimeException ignored) {
-        // Already gone: nothing left to free.
-      }
-    }
+    for (CameraDevice camera : OPEN) free(camera::close);
+    ON_EXIT.forEach(HwioServer::free);
     System.exit(code);
+  }
+
+  private static void free(Runnable free) {
+    try {
+      free.run();
+    } catch (RuntimeException ignored) {
+      // Already gone: nothing left to free.
+    }
   }
 
   /** Each physical camera id's lens name, to log which glass a zooming camera is on. */
@@ -439,7 +438,7 @@ public final class HwioServer {
 
   /** stdin carries clock pings ({@link #clock}) and control lines ({@link #command}), and closes when the adb shell that started this ends; without a tty, nothing else would stop it. */
   private static void watchStdin() {
-    Thread watcher = new Thread(() -> {
+    startThread("stdin", () -> {
       try {
         java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(System.in));
         for (String line; (line = in.readLine()) != null; ) {
@@ -450,15 +449,12 @@ public final class HwioServer {
       }
       exit(0);
     });
-    watcher.setDaemon(true);
-    watcher.start();
   }
 
   /** {@code clock <id>} -> {@code clock <id> <ns>} on stdout, answered on the stdin thread whatever the cameras are doing: the boot clock every stream's PTS is stamped on and the monotonic clock ({@code System.nanoTime}) a camera may really stamp on, read together as the reply leaves, so hwio can map either onto its own. */
   private static void clock(String ping) {
     long boot = SystemClock.elapsedRealtimeNanos(), monotonic = System.nanoTime();
-    System.out.println(ping + " " + boot + " " + monotonic);
-    System.out.flush();
+    say(ping + " " + boot + " " + monotonic);
   }
 
   /**
@@ -531,23 +527,20 @@ public final class HwioServer {
     for (String id : manager.getCameraIdList()) {
       CameraCharacteristics characteristics = manager.getCameraCharacteristics(id);
       JSONArray sizes = new JSONArray();
-      for (Size size : characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP).getOutputSizes(MediaCodec.class))
+      android.hardware.camera2.params.StreamConfigurationMap map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+      for (Size size : map.getOutputSizes(MediaCodec.class))
         sizes.put(size.toString());
       Set<Integer> rates = new TreeSet<>();
       for (Range<Integer> range : characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES))
         rates.add(range.getUpper());
       JSONArray highSpeed = new JSONArray();
-      android.hardware.camera2.params.StreamConfigurationMap map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
       for (Size size : map.getHighSpeedVideoSizes()) {
         Set<Integer> fast = new TreeSet<>();
         for (Range<Integer> range : map.getHighSpeedVideoFpsRangesFor(size)) if (range.getLower().equals(range.getUpper())) fast.add(range.getUpper());
         for (int fps : fast) highSpeed.put(size + "@" + fps);
       }
       JSONArray dynamicRange = new JSONArray();
-      android.hardware.camera2.params.DynamicRangeProfiles profiles =
-          Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ? characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES) : null;
-      if (profiles != null)
-        for (long profile : profiles.getSupportedProfiles()) dynamicRange.put(DynamicRange.spelling(profile));
+      for (long profile : DynamicRange.offered(characteristics)) dynamicRange.put(DynamicRange.spelling(profile));
       cameras.put(new JSONObject()
           .put("id", id)
           .put("facing", facingOf(characteristics))
@@ -567,11 +560,9 @@ public final class HwioServer {
     JSONObject encoders = new JSONObject();
     for (String[] codec : new String[][] {{"h264", MediaFormat.MIMETYPE_VIDEO_AVC, "AVCProfile"}, {"hevc", MediaFormat.MIMETYPE_VIDEO_HEVC, "HEVCProfile"}}) {
       if (!hasEncoder(codec[1], false)) continue;
-      MediaCodec probe = MediaCodec.createEncoderByType(codec[1]);
       Set<String> names = new TreeSet<>();
-      for (MediaCodecInfo.CodecProfileLevel level : probe.getCodecInfo().getCapabilitiesForType(codec[1]).profileLevels)
+      for (MediaCodecInfo.CodecProfileLevel level : encoderCapabilities(codec[1]).profileLevels)
         names.add(constantName(MediaCodecInfo.CodecProfileLevel.class, codec[2], level.profile));
-      probe.release();
       encoders.put(codec[0], new JSONArray(names));
     }
     return new JSONObject().put("cameras", cameras).put("concurrent", concurrent).put("lenses", lenses).put("encoders", encoders);
@@ -1741,9 +1732,7 @@ public final class HwioServer {
     Client(LocalSocket socket, String facing, int frames) {
       this.socket = socket;
       this.queue = new ArrayBlockingQueue<>(frames);
-      Thread writer = new Thread(this::write, "send-" + facing);
-      writer.setDaemon(true);
-      writer.start();
+      startThread("send-" + facing, this::write);
     }
 
     boolean offer(byte[] frame) {

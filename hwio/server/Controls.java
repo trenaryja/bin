@@ -283,15 +283,11 @@ final class Controls {
     if (has(c.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES), CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION)) stabilize.put("preview");
     Integer levels = !Boolean.TRUE.equals(c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE)) ? Integer.valueOf(0)
         : Build.VERSION.SDK_INT >= 35 ? c.get(CameraCharacteristics.FLASH_TORCH_STRENGTH_MAX_LEVEL) : null;
-    Object blur = JSONObject.NULL;
-    Capability[] capabilities = c.get(CameraCharacteristics.CONTROL_AVAILABLE_EXTENDED_SCENE_MODE_CAPABILITIES);
-    if (capabilities != null)
-      for (Capability capability : capabilities)
-        if (capability.getMode() == CaptureRequest.CONTROL_EXTENDED_SCENE_MODE_BOKEH_CONTINUOUS) blur = capability.getMaxStreamingSize().toString();
+    Capability blur = continuousBokeh(c);
     return new JSONObject()
         .put("stabilize", stabilize)
         .put("torchLevels", levels == null ? 1 : levels)
-        .put("blur", blur)
+        .put("blur", blur == null ? JSONObject.NULL : blur.getMaxStreamingSize().toString())
         .put("lowlight", Build.VERSION.SDK_INT >= 35 && has(c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES), CaptureRequest.CONTROL_AE_MODE_ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY));
   }
 
@@ -303,12 +299,18 @@ final class Controls {
     return (int) Math.max(1, Math.round(share * max));
   }
 
-  /** Refuses continuous bokeh unless this camera offers it at {@code frame}'s size, and says where its zoom holds it. */
-  private void bokeh(Size frame) {
+  /** What a camera blurs the background with, its continuous bokeh; null without. */
+  private static Capability continuousBokeh(CameraCharacteristics c) {
     Capability[] capabilities = c.get(CameraCharacteristics.CONTROL_AVAILABLE_EXTENDED_SCENE_MODE_CAPABILITIES);
     Capability found = null;
     if (capabilities != null)
       for (Capability capability : capabilities) if (capability.getMode() == CaptureRequest.CONTROL_EXTENDED_SCENE_MODE_BOKEH_CONTINUOUS) found = capability;
+    return found;
+  }
+
+  /** Refuses continuous bokeh unless this camera offers it at {@code frame}'s size, and says where its zoom holds it. */
+  private void bokeh(Size frame) {
+    Capability found = continuousBokeh(c);
     if (found == null) throw refused("has no background blur (continuous bokeh)");
     if (face) throw refused("runs face priority or background blur, not both: set face=off first");
     Size most = found.getMaxStreamingSize();

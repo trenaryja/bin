@@ -140,8 +140,7 @@ final class Sensors implements SensorEventListener {
 
   private void told() {
     if (untold.decrementAndGet() > 0) return;
-    System.out.println("told");
-    System.out.flush();
+    HwioServer.say("told");
   }
 
   /**
@@ -484,8 +483,7 @@ final class Sensors implements SensorEventListener {
   private void heard(Sensor sensor, long ns, float[] values) {
     times.put(sensor, ns);
     if (each) {
-      System.out.println(line(sensor, ns, values));
-      System.out.flush();
+      HwioServer.say(line(sensor, ns, values));
       return;
     }
     // A steady sensor's events are kept by their own times, each its rate after the last: the newest of a pass alone lost 1 in 10 of an accelerometer's at 20 ms, the pass and the sensor drifting past each other (measured).
