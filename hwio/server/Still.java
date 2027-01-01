@@ -10,6 +10,7 @@ import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.DngCreator;
 import android.hardware.camera2.TotalCaptureResult;
+import android.hardware.camera2.params.BlackLevelPattern;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.StreamConfigurationMap;
@@ -29,16 +30,19 @@ import android.util.Range;
 import android.util.Size;
 import android.view.Surface;
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.channels.Channels;
 import java.nio.channels.WritableByteChannel;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -225,8 +229,7 @@ final class Still {
     }
 
     void say(String what) {
-      System.out.println(NAME + " " + id + " " + what.replaceAll("\\s+", " "));
-      System.out.flush();
+      HwioServer.say(NAME + " " + id + " " + what.replaceAll("\\s+", " "));
     }
 
     @Override
@@ -432,18 +435,40 @@ final class Still {
     int[] upright = {ExifInterface.ORIENTATION_NORMAL, ExifInterface.ORIENTATION_ROTATE_90, ExifInterface.ORIENTATION_ROTATE_180, ExifInterface.ORIENTATION_ROTATE_270};
     // Not closed: that would close `out`, which the next size down still needs when this one is refused.
     BufferedOutputStream buffered = new BufferedOutputStream(out);
-    CaptureResult told = telling(result, CaptureResult.SENSOR_NEUTRAL_COLOR_POINT);
-    try (DngCreator dng = new DngCreator(shot.maximum ? maximumResolution() : own, shot.maximum && samples.shift > 0 ? leveled(told, samples.shift) : told)) {
+    Leveled leveled = shot.maximum && samples.shift > 0 ? new Leveled(buffered, samples, ordinaryBlack()) : null;
+    try (DngCreator dng = new DngCreator(shot.maximum ? maximumResolution() : own, telling(result, CaptureResult.SENSOR_NEUTRAL_COLOR_POINT))) {
       dng.setOrientation(upright[turns]);
       if (shot.format == ImageFormat.RAW_SENSOR && samples.filter.equals(PLAIN)) dng.writeImage(buffered, image);
-      else dng.writeInputStream(buffered, shot.size, samples, 0);
+      else dng.writeInputStream(leveled == null ? buffered : leveled, shot.size, samples, 0);
     } catch (ReflectiveOperationException | IllegalArgumentException | IllegalStateException | AssertionError refused) {
       // DngCreator checks the size and the metadata before it writes a byte, and throws an IOException for what fails after.
       note.accept(lens.name + "'s " + shot.size + " raw makes no dng: " + refused);
       return false;
     }
+    String doubt = leveled == null ? null : leveled.finish();
+    if (doubt != null) note.accept(lens.name + "'s " + shot.size + " dng may tell its black level wrong, and so look tinted: " + doubt);
     buffered.flush();
     return true;
+  }
+
+  /**
+   * The black level of the camera's ordinary mode as a share of its white level, averaged over its colors; null when it tells neither the last frame's nor a fixed one.
+   * - The larger of the two: a level counted in fewer bits than the white level beside it reads as too small a share.
+   */
+  private Double ordinaryBlack() {
+    Integer white = own.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL);
+    TotalCaptureResult last = frame;
+    CaptureResult ordinary = last == null ? null : telling(last, CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL);
+    float[] dynamic = ordinary == null ? null : ordinary.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL);
+    Integer dynamicWhite = ordinary == null ? null : ordinary.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL);
+    BlackLevelPattern fixed = own.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN);
+    if (dynamic == null && fixed == null) return null;
+    double ofFrame = 0, ofCamera = 0;
+    for (int i = 0; i < 4; i++) {
+      if (dynamic != null) ofFrame += dynamic[i] / 4.0 / (dynamicWhite == null ? white : dynamicWhite);
+      if (fixed != null) ofCamera += fixed.getOffsetForIndex(i % 2, i / 2) / 4.0 / white;
+    }
+    return Math.max(ofFrame, ofCamera);
   }
 
   /** {@code own} with the maximum-resolution mode's sensor sizes as its ordinary ones. {@code DngCreator} looks those up itself only for a camera with the {@code ULTRA_HIGH_RESOLUTION_SENSOR} capability, and refuses the size from one that lists the mode without it. Through Android's hidden setters: the SDK has none. */
@@ -453,35 +478,6 @@ final class Still {
     set.invoke(metadata, CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE, own.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE_MAXIMUM_RESOLUTION));
     set.invoke(metadata, CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE, own.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE_MAXIMUM_RESOLUTION));
     return CameraCharacteristics.class.getConstructor(metadata.getClass()).newInstance(metadata);
-  }
-
-  /**
-   * {@code result} with its black level counted up to the white level, as samples shifted by {@code shift} are; {@code DngCreator} writes it as told.
-   * - Android doesn't say whether a maximum-resolution result counts it in the packed 10 bits, and one phone does: 64, where its ordinary mode tells 255.75 for the same white level of 4095. So it is taken on the scale that brings it nearer the ordinary mode's.
-   * - Through Android's hidden setters: the SDK has none.
-   */
-  private CaptureResult leveled(CaptureResult result, int shift) throws ReflectiveOperationException {
-    TotalCaptureResult last = frame;
-    float[] told = black(result), ordinary = black(last == null ? null : telling(last, CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)), shifted = new float[told.length];
-    double asTold = 0, asShifted = 0;
-    for (int i = 0; i < told.length; i++) {
-      shifted[i] = told[i] * (1 << shift);
-      asTold += Math.abs(told[i] - ordinary[i]);
-      asShifted += Math.abs(shifted[i] - ordinary[i]);
-    }
-    if (asTold <= asShifted) return result;
-    Object metadata = CaptureResult.class.getMethod("getNativeCopy").invoke(result);
-    metadata.getClass().getMethod("set", CaptureResult.Key.class, Object.class).invoke(metadata, CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL, shifted);
-    return CaptureResult.class.getConstructor(metadata.getClass(), int.class).newInstance(metadata, result.getSequenceId());
-  }
-
-  /** The black level a DNG of {@code result} gets from {@code DngCreator}: the result's own, else the camera's fixed one. */
-  private float[] black(CaptureResult result) {
-    float[] dynamic = result == null ? null : result.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL);
-    if (dynamic != null) return dynamic;
-    int[] fixed = new int[4];
-    own.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN).copyTo(fixed, 0);
-    return new float[] {fixed[0], fixed[1], fixed[2], fixed[3]};
   }
 
   /** A camera opened for a photo: a small preview runs until it is taken, and the process ends with it. */
@@ -613,6 +609,90 @@ final class Still {
   }
 
   /**
+   * A DNG on its way to {@code out}, its black level counted on the scale of {@code samples}, which are shifted up to the white level.
+   * - Android doesn't say whether a maximum-resolution result counts it in the packed 10 bits, and one phone does: 64, in a file whose black pixels are at 256. So pixels that go down to the level as told keep it ({@link Samples#reach}); a frame with nothing that dark can't tell, and the ordinary mode's level decides, each as a share of its own white level: 64 of 1023 is 256 of 4095.
+   * - In the file's own bytes, which {@code DngCreator} starts with its tags: correcting the result through Android's hidden setters raised no error and left that phone's file as it was.
+   */
+  private static final class Leveled extends OutputStream {
+    /** TIFF's numbers for the tag and for a fraction of two 32-bit numbers. */
+    private static final int BLACK_LEVEL = 50714, RATIONAL = 5;
+    private static final int HEADER_BYTES = 8, ENTRY_BYTES = 12, RATIONAL_BYTES = 8;
+    private final OutputStream out;
+    private final Samples samples;
+    /** The file so far, until its black level has come; null from then on. */
+    private ByteArrayOutputStream held = new ByteArrayOutputStream();
+    /** The ordinary mode's black level as a share of its white level; null when the camera tells none. */
+    private final Double ordinary;
+    /** Why the black level sent on may be wrong; null when nothing says so. */
+    private String doubt = "hwio found none to correct in the file";
+
+    Leveled(OutputStream out, Samples samples, Double ordinary) {
+      this.out = out;
+      this.samples = samples;
+      this.ordinary = ordinary;
+    }
+
+    @Override
+    public void write(int one) throws IOException {
+      write(new byte[] {(byte) one}, 0, 1);
+    }
+
+    @Override
+    public void write(byte[] bytes, int offset, int length) throws IOException {
+      if (held == null) {
+        out.write(bytes, offset, length);
+        return;
+      }
+      held.write(bytes, offset, length);
+      byte[] file = held.toByteArray();
+      if (level(file)) release(file);
+    }
+
+    /** Sends on what is still held, and gives {@link #doubt}. */
+    String finish() throws IOException {
+      if (held != null) release(held.toByteArray());
+      return doubt;
+    }
+
+    private void release(byte[] file) throws IOException {
+      held = null;
+      out.write(file);
+    }
+
+    /** Corrects the black level in {@code file}, the start of one; false while more of it is needed. */
+    private boolean level(byte[] file) {
+      if (file.length < HEADER_BYTES) return false;
+      ByteBuffer tiff = ByteBuffer.wrap(file).order(file[0] == 'I' ? ByteOrder.LITTLE_ENDIAN : ByteOrder.BIG_ENDIAN);
+      int tags = tiff.getInt(4);
+      if (file.length < tags + 2) return false;
+      int count = tiff.getShort(tags) & 0xffff;
+      if (file.length < tags + 2 + count * ENTRY_BYTES) return false;
+      for (int entry = tags + 2; entry < tags + 2 + count * ENTRY_BYTES; entry += ENTRY_BYTES) {
+        if ((tiff.getShort(entry) & 0xffff) != BLACK_LEVEL || tiff.getShort(entry + 2) != RATIONAL) continue;
+        int levels = tiff.getInt(entry + 4), at = tiff.getInt(entry + 8);
+        if (file.length < at + levels * RATIONAL_BYTES) return false;
+        double told = 0;
+        for (int i = 0; i < levels; i++) told += (double) tiff.getInt(at + i * RATIONAL_BYTES) / tiff.getInt(at + i * RATIONAL_BYTES + 4) / levels;
+        if (!asTold(told))
+          for (int i = 0; i < levels; i++) tiff.putInt(at + i * RATIONAL_BYTES, tiff.getInt(at + i * RATIONAL_BYTES) << samples.shift);
+      }
+      return true;
+    }
+
+    /** Whether {@code told} is on the samples' scale already; sets {@link #doubt}. */
+    private boolean asTold(double told) {
+      doubt = null;
+      if (told == 0 || samples.reach(told)) return true;
+      if (ordinary == null) {
+        doubt = String.format(Locale.ROOT, "the camera told %.2f, and neither it nor the photo shows on which scale; it is written %d times that", told, 1 << samples.shift);
+        return false;
+      }
+      double share = told / samples.white;
+      return Math.abs(share - ordinary) <= Math.abs(share * (1 << samples.shift) - ordinary);
+    }
+  }
+
+  /**
    * A raw image as the little-endian 16-bit samples {@code DngCreator} reads, a row at a time: all of 8160x6144 would be 100 MB of heap.
    * - {@code RAW10} packs four pixels in five bytes: the high 8 bits of each, then the low 2 bits of all four, the first pixel's lowest.
    * - A DNG carries the camera's one white level, so where that is past 10 bits the packed samples are shifted up to it.
@@ -622,6 +702,7 @@ final class Still {
     /** How much closer the pixels must fit one layout than the other: simulated frames averaging one level above black fit the right one over 1000 times closer, and black ones fit both alike. */
     private static final int CLEARLY = 10;
     private final ByteBuffer raw;
+    private final Integer white;
     private final int stride, rows, shift;
     private final boolean packed;
     private final byte[] from, samples;
@@ -632,6 +713,7 @@ final class Still {
 
     Samples(Image.Plane plane, Shot shot, Integer white) {
       raw = plane.getBuffer().duplicate();
+      this.white = white;
       stride = plane.getRowStride();
       rows = shot.size.getHeight();
       packed = shot.format == ImageFormat.RAW10;
@@ -660,6 +742,17 @@ final class Still {
       for (int y = 0; y < down; y++) for (int x = 0; x < across; x++) means[y][x] = sums[y][x] / ((double) line.length / across * (rows / down));
       double asPlain = misfit(means, PLAIN), asGroup = misfit(means, group);
       return asGroup * CLEARLY < asPlain ? group : asPlain * CLEARLY < asGroup ? PLAIN : null;
+    }
+
+    /** Whether the pixels go down to {@code black} as it is, rather than to {@code black} shifted as they are: more than one in a hundred lies nearer it. Of the pixels sampled from the one frame measured, black at 256, none was below 228. False too for a frame with nothing dark in it. */
+    boolean reach(double black) {
+      double between = (black + black * (1 << shift)) / 2;
+      long below = 0;
+      for (int y = 0; y < rows; y++) {
+        load(y);
+        for (int sample : line) if (sample < between) below++;
+      }
+      return below * 100 > (long) rows * line.length;
     }
 
     /** How far {@code means} lie from their own color's, were each filter to cover {@code filter} pixels: summed squares. */
