@@ -2,6 +2,7 @@ import { statfsSync } from 'node:fs'
 import { cpus, freemem, loadavg, totalmem } from 'node:os'
 import * as R from 'remeda'
 import { z } from 'zod'
+import { pause } from './driver'
 import type { OptionShape } from './steer'
 import { systemMs, TIME_OPTION, type TrueClock } from './time'
 
@@ -344,17 +345,7 @@ export async function* poll(
 		const startMs = performance.now()
 		yield readingsOf(device, await read(), clock)
 		if (once) return
-		await new Promise<void>((resolve) => {
-			const timer = setTimeout(resolve, Math.max(0, everyMs - (performance.now() - startMs)))
-			signal.addEventListener(
-				'abort',
-				() => {
-					clearTimeout(timer)
-					resolve()
-				},
-				{ once: true },
-			)
-		})
+		await pause(Math.max(0, everyMs - (performance.now() - startMs)), signal)
 	}
 }
 
