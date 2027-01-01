@@ -1,9 +1,12 @@
 import { messageOf } from '@trenaryja/config'
 import * as R from 'remeda'
 import { z } from 'zod'
+import { channel } from './channel'
+import { newestOf, readOnce } from './computedOnce'
 import type { Devices } from './devices'
 import { formula, type Formula, type Read } from './formula'
 import { keepReading, type ReadingsHub, readingsHub } from './readingsHub'
+import { heads, shaped } from './shaped'
 import {
 	asksAny,
 	asksFor,
@@ -18,8 +21,6 @@ import {
 	uniteRates,
 } from './signals'
 import { type TrueClock, trueClock } from './time'
-
-const heads = (head: string, name: string) => name === head || name.startsWith(`${head}.`)
 
 /** The defined signals `read` takes of its own device, for the signal `of`; its own value of the pass before is none. */
 const needed = (read: Read, of: string, names: readonly string[]) =>
@@ -87,10 +88,11 @@ export type ComputedSignals = ReturnType<typeof computedSignals>
  * - A signal is asked at the rate `rates` gives its name, and each reading it names at that rate, so one nobody asks for reads nothing.
  * - What a signal nobody named reads is `filled` in, not asked for.
  * - `known` are the devices `devices` holds beside this one.
+ * - `once` has no pass before, so it asks no other device for one: two that read each other's would never end.
  */
 const planOf = (
 	{ formulas, order }: ComputedSignals,
-	{ device, rates, known }: { device: string; rates: Rates; known: readonly string[] },
+	{ device, rates, known, once }: { device: string; rates: Rates; known: readonly string[]; once?: boolean },
 ) => {
 	const askedFor = new Map<string, number>()
 	const filled = new Map<string, number>()
@@ -112,7 +114,7 @@ const planOf = (
 				if (from === device) {
 					for (const next of needed(read, name, order)) ask(next, everyMs, byName)
 					if (read.name === undefined || !formulas.has(read.name)) own.push(wanted)
-				} else cross.set(from, [...(cross.get(from) ?? []), crossed])
+				} else if (!once || !read.previous) cross.set(from, [...(cross.get(from) ?? []), crossed])
 		}
 	}
 	const rate = rateOf(rates)
@@ -153,27 +155,13 @@ export const askedOf = (
 
 const takes = (read: Read, name: string) => read.all ?? (read.name !== undefined && heads(read.name, name))
 
-type Value = Reading['value']
-/** `entries`, readings by whole name, as a formula takes them: `tree`, each a variable and what it heads a map, a name that is also a reading staying the reading; `reading`, each by whole name, and by `heads` where one heads a single reading (`light`: `light.als`). */
-const shaped = (entries: readonly (readonly [string, Value])[], named: readonly string[]) => {
-	const whole = new Map(entries)
-	const tree: Record<string, unknown> = {}
-	for (const [name, value] of entries) {
-		const parts = name.split('.')
-		if (parts.some((_, count) => count > 0 && whole.has(parts.slice(0, count).join('.')))) continue
-		const under = parts.slice(0, -1).reduce<Record<string, unknown>>((node, part) => {
-			const next = R.isPlainObject(node[part]) ? node[part] : {}
-			node[part] = next
-			return next
-		}, tree)
-		under[parts.at(-1) ?? ''] = value
-	}
-	const sole = named.flatMap((head) => {
-		const headed = entries.filter(([name]) => heads(head, name))
-		return !whole.has(head) && headed.length === 1 && headed[0] ? [[head, headed[0][1]] as const] : []
-	})
-	return { ...tree, reading: Object.fromEntries([...sole, ...entries]) }
-}
+/** The readings of its own device that `reads` name and `held`, the names it has, lacks. */
+const lacking = (reads: readonly Read[], held: readonly string[]) =>
+	reads
+		.filter((read) => !read.every && !read.device && !read.previous)
+		.map((read) => read.name)
+		.filter(R.isDefined)
+		.filter((head) => held.every((name) => !heads(head, name)))
 
 /**
  * The signals of one read of `device` (`planOf`), worked out as readings arrive: `heard` takes a pass `from` a device and gives the signals it changes, as readings of `device` dated as the newest of the pass.
@@ -239,21 +227,6 @@ const computing = (
 		told.add(`${name} ${why}`)
 		warn(`signal ${name} has no value: ${why}`)
 	}
-	/** The readings of its own that `reads` name and `device` lacks. */
-	const lacking = (reads: readonly Read[]) =>
-		reads
-			.filter((read) => !read.every && !read.device && !read.previous)
-			.map((read) => read.name)
-			.filter(R.isDefined)
-			.filter(
-				(head) =>
-					!(
-						latest
-							.get(device)
-							?.keys()
-							.some((held) => heads(head, held)) ?? false
-					),
-			)
 	const work = (name: string, { reads, evaluate }: Formula, { at, errorMs }: Reading): Reading | undefined => {
 		const atMs = Date.parse(at)
 		const before = last.get(name)
@@ -264,7 +237,7 @@ const computing = (
 			last.set(name, { atMs, context })
 			// A formula that reads the pass before has none at its first.
 			const first = !before && reads.some((read) => read.previous)
-			const missing = 'unknown' in outcome && lacking(reads)
+			const missing = 'unknown' in outcome && lacking(reads, latest.get(device)?.keys().toArray() ?? [])
 			if ('fault' in outcome) tell(name, outcome.fault)
 			else if (plan.named.has(name) && !first)
 				tell(name, missing && missing.length > 0 ? `${device} has no reading ${missing.join(', ')}` : outcome.unknown)
@@ -275,8 +248,29 @@ const computing = (
 		last.set(name, { atMs, context: { ...context, ...own } })
 		return { at, ...(errorMs !== undefined && { errorMs }), device, name, value }
 	}
+	/** Signal `name` worked out from what is held, dated as `newest`; one with no value drops the one it had. */
+	const workOut = (name: string, signal: Formula, newest: Reading) => {
+		const reading = work(name, signal, newest)
+		if (!reading) latest.get(device)?.delete(name)
+		store(device, reading ? [reading] : [])
+		return reading
+	}
 	return {
 		store,
+		held: () => latest.get(device)?.values().toArray() ?? [],
+		/** The signals `name` is worked out after, each with its device: its own, and of those `signalsOf` each other. */
+		after: (name: string, signalsOf: (from: string) => readonly string[]) =>
+			(formulas.get(name)?.reads ?? []).flatMap((read) =>
+				fromOf(read).flatMap((from) => {
+					const names =
+						from === device ? needed(read, name, plan.signals) : signalsOf(from).filter((next) => takes(read, next))
+					return names.map((next) => [from, next] as const)
+				}),
+			),
+		settle: (name: string, dated: Reading) => {
+			const signal = formulas.get(name)
+			return signal && workOut(name, signal, dated)
+		},
 		sources: (sources: readonly ReadSource[]) => {
 			tells.sources = sources
 		},
@@ -290,15 +284,12 @@ const computing = (
 			return held.length > 0 && named.every((head) => held.some((name) => heads(head, name)))
 		},
 		forget: (from: string) => latest.delete(from),
-		/** `every`: all the signals, whatever `pass` holds. */
-		heard: (from: string, pass: readonly Reading[], every = false) => {
+		heard: (from: string, pass: readonly Reading[]) => {
 			store(from, pass)
 			const arrived = pass.map(({ name }) => name)
 			const steady = from === device && arrived.some(paced)
 			// At a steady pass, what came since the one before counts too: it can be newer than a slow shell's answer.
-			const held = every ? latest.values().toArray() : [steady ? latest.get(device) : undefined].filter(R.isDefined)
-			const among = every || steady ? held.flatMap((one) => one.values().toArray()) : pass
-			const newest = R.firstBy(among, [({ at }) => at, 'desc'])
+			const newest = newestOf(steady ? (latest.get(device)?.values().toArray() ?? []) : pass)
 			if (!newest) return []
 			const made: Reading[] = []
 			for (const name of plan.signals) {
@@ -308,45 +299,12 @@ const computing = (
 						(fromOf(read).includes(from) && arrived.some((came) => takes(read, came))) ||
 						(fromOf(read).includes(device) && made.some((reading) => takes(read, reading.name))),
 				)
-				if (!signal || (!every && !touched)) continue
-				if (!every && waits(name, signal, steady)) continue
-				const reading = work(name, signal, newest)
+				if (!signal || !touched || waits(name, signal, steady)) continue
+				const reading = workOut(name, signal, newest)
 				if (reading && !steady) unpaced.add(name)
 				if (reading) made.push(reading)
-				else latest.get(device)?.delete(name)
-				store(device, reading ? [reading] : [])
 			}
 			return made
-		},
-	}
-}
-
-/** What several push, read in the order it came, until `end` or `fail`. */
-const channel = <T>() => {
-	const queue: T[] = []
-	const state: { wake: () => void; ended?: true; failed?: { error: unknown } } = { wake: R.doNothing() }
-	const settle = (how: Partial<typeof state>) => {
-		Object.assign(state, how)
-		state.wake()
-	}
-	return {
-		push: (item: T) => {
-			queue.push(item)
-			state.wake()
-		},
-		end: () => settle({ ended: true }),
-		fail: (error: unknown) => settle({ failed: { error } }),
-		read: async function* read() {
-			for (;;) {
-				const item = queue.shift()
-				if (item !== undefined) yield item
-				else if (state.failed) throw state.failed.error
-				else if (state.ended) return
-				else
-					await new Promise<void>((resolve) => {
-						state.wake = resolve
-					})
-			}
 		},
 	}
 }
@@ -368,41 +326,47 @@ const withSignals = ({
 	known,
 	open,
 	read,
+	latest,
 	warn,
 }: {
 	signals: ComputedSignals
 	known: readonly string[]
 	open: Open
 	read: ReadingsHub['read']
+	latest: ReadingsHub['latest']
 	warn: (line: string, device: string) => void
 }): Open =>
 	async function* opened(device, query, signal) {
 		const { rates, once } = query
-		const plan = planOf(signals, { device, rates, known })
+		const plan = planOf(signals, { device, rates, known, once })
 		if (plan.signals.length === 0) return void (yield* open(device, query, signal))
-		const work = computing(signals, { device, known, plan, warn: (line) => warn(line, device) })
-		const who = `${device}'s signals`
+		const computingFor = (at: string, its: typeof plan) =>
+			computing(signals, { device: at, known, plan: its, warn: (line) => warn(line, at) })
 		const physical = (pass: readonly Reading[]) => pass.filter(({ name }) => !signals.formulas.has(name))
-		const unread = (from: string) => (error: unknown, waitMs?: number) => {
-			work.forget(from)
+		const warnUnread = (asker: string, from: string, error: unknown, waitMs?: number) =>
 			warn(
 				`signals can't read ${from}, so they take its readings as missing${waitMs === undefined ? '' : `; trying again in ${waitMs / 1000} s`}: ${messageOf(error)}`,
-				device,
+				asker,
 			)
+		if (once)
+			return void (yield await readOnce({
+				device,
+				rates,
+				planOf: (at, asked) => planOf(signals, { device: at, rates: asked, known, once }),
+				computing: computingFor,
+				open,
+				latest,
+				physical,
+				unread: warnUnread,
+				signal,
+			}))
+		const work = computingFor(device, plan)
+		const who = `${device}'s signals`
+		const unread = (from: string) => (error: unknown, waitMs?: number) => {
+			work.forget(from)
+			warnUnread(device, from, error, waitMs)
 		}
 		const reads = asksAny(plan.own)
-		if (once) {
-			const [own] = await Promise.all([
-				reads ? Array.fromAsync(open(device, { rates: plan.own, once }, signal)) : [],
-				...Array.from(plan.cross, ([from, asked]) =>
-					Array.fromAsync(read(from, asked, { once, signal, who }))
-						.then((crossed) => work.store(from, crossed.flat()))
-						.catch(unread(from)),
-				),
-			])
-			const kept = physical(own.flat())
-			return void (yield [...kept, ...work.heard(device, kept, true)])
-		}
 		const passes = channel<Reading[]>()
 		const stop = new AbortController()
 		signal.addEventListener('abort', passes.end, { once: true })
@@ -481,7 +445,14 @@ export const deviceReadings = (
 		}
 	}
 	const hub: ReadingsHub = readingsHub(
-		withSignals({ signals, known, open, read: (...args) => hub.read(...args), warn }),
+		withSignals({
+			signals,
+			known,
+			open,
+			read: (...args) => hub.read(...args),
+			latest: (...args) => hub.latest(...args),
+			warn,
+		}),
 	)
 	return {
 		...hub,

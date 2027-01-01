@@ -78,6 +78,12 @@ const answering = ({ run, readers }: Group, rates: Rates) => {
 	const asked = uniteRates([...Array.from(readers, (reader) => reader.rates), rates])
 	return run?.sources?.every(({ reported }) => reported) && run.key === keyOf(asked) ? run : undefined
 }
+/** What a run of `groups` under way last read of all that `rates` asks; throws where `rates` asks nothing. */
+const latestOf = (groups: readonly Group[], rates: Rates) => {
+	passMsOf(rates)
+	const covering = groups.flatMap((group) => answering(group, rates) ?? [])[0]
+	return covering && thinner(rates)(covering.latest.values().toArray())
+}
 /** What a run reads for a reader by itself, to tell two asks apart. */
 const alone = (reader: Reader) => keyOf(unitedOf([reader]))
 
@@ -188,6 +194,8 @@ export const readingsHub = (
 		}
 	}
 	return {
+		/** What a run under way for `device` last read of all that `rates` asks, where it reads all of it; throws where `rates` asks nothing. */
+		latest: (device: string, rates: Rates) => latestOf(groupsOf(device), rates),
 		/** `device`'s readings at `rates`, pass after pass until `signal` aborts, for a reader that calls itself `who`; `once`, all it asked, one time. Throws what the device's read does. */
 		read: async function* read(
 			device: string,
@@ -196,8 +204,8 @@ export const readingsHub = (
 		) {
 			passMsOf(rates)
 			if (once) {
-				const covering = groupsOf(device).flatMap((group) => answering(group, rates) ?? [])[0]
-				if (covering) return void (yield thinner(rates)(covering.latest.values().toArray()))
+				const covered = latestOf(groupsOf(device), rates)
+				if (covered) return void (yield covered)
 				return void (yield thinner(rates)((await Array.fromAsync(open(device, { rates, once }, signal))).flat()))
 			}
 			const held = new Map<string, Reading>()
