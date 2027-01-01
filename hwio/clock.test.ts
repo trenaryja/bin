@@ -119,11 +119,6 @@ describe('latency', () => {
 		book.heard('4xl wide', 1_030_000, 132_150, clock)
 		expect(book.of('4xl wide', 132_200)).toEqual({ p50: 120, p95: 120, error: 4 })
 	})
-	test('a feed whose frames fit neither clock has no latency', () => {
-		const book = latencyBook()
-		book.heard('odd', 0, 50_000, { offsetMs: 0, monotonicOffsetMs: 10_000, errorMs: 4 })
-		expect(book.of('odd', 50_000)).toBeUndefined()
-	})
 	test('once decided a feed stays on its clock through a slow frame', () => {
 		const book = latencyBook()
 		const clock = { offsetMs: 0, monotonicOffsetMs: 131_000, errorMs: 4 }

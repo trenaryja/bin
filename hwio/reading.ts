@@ -91,6 +91,7 @@ export const feedReading = ({
 			const status = feeds.get(name)
 			return latencies.offsetMs(name, status && runnerOf(status.feed)?.clock())
 		},
+		doubt: latencies.doubt,
 		/** What recovery reads of each feed's frames: how fast they arrive, and whether they came late lately (`lateness`): a shortfall then is its link's, which its device's bitrate answers, not its camera's. */
 		links: {
 			rate: hub.rate,
@@ -116,14 +117,29 @@ const carriedOf = (
 	{
 		readings,
 		offsetMs,
+		doubt,
 		log,
-	}: { readings?: Pick<DeviceReadings, 'read' | 'whenMs'>; log: Log } & Pick<Carried, 'offsetMs'>,
+	}: {
+		readings?: Pick<DeviceReadings, 'read' | 'whenMs'>
+		/** Why the feed `from`'s readings are held back or may be dated wrong (`latencyBook`). */
+		doubt: (from: string) => string | undefined
+		log: Log
+	} & Pick<Carried, 'offsetMs'>,
 ): Carried | undefined => {
 	if (!asksAny(rates)) return
 	if (!readings) throw new Error('this session reads no sensors')
+	const said = new Set<string>()
 	return {
 		...R.pick(readings, ['whenMs']),
-		offsetMs,
+		// Asked only while readings wait to go, so a doubt is said by the stream it touches, once.
+		offsetMs: (from) => {
+			const why = doubt(from)
+			if (why && !said.has(why)) {
+				said.add(why)
+				log(why, { ...feed, level: 'warning' })
+			}
+			return offsetMs(from)
+		},
 		follow: (heard) => {
 			const over = new AbortController()
 			let failing = false

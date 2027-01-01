@@ -144,8 +144,13 @@ type Domain = 'boot' | 'monotonic'
 /** The longest a frame may take from glass to Mac for its clock to be taken as the one it is stamped on: measured 116 to 300 ms on the 7 Pro and 5a, against the 131 s the 4 XL's wrong clock reads. */
 const PLAUSIBLE_LATENCY_MS = 1000
 
-/** A feed's glass-to-Mac latency over its last frames, ms: median, 95th percentile, and how far the clock mapping under them may be off. */
-export const Latency = z.object({ p50: z.number(), p95: z.number(), error: z.number() })
+/** A feed's glass-to-Mac latency over its last frames, ms: median, 95th percentile, and how far the clock mapping under them may be off. `guessed`: which of its device's clocks stamps them is not known, so all of it may be off by the gap between the two. */
+export const Latency = z.object({
+	p50: z.number(),
+	p95: z.number(),
+	error: z.number(),
+	guessed: z.boolean().optional(),
+})
 export type Latency = z.infer<typeof Latency>
 
 /** The window latency percentiles are taken over: 300 frames at 30 fps, 150 at the 15 fps a hot Pixel 5a held (measured), 7 of them above its p95; long enough to ride out a Wi-Fi burst, short enough to show a change within seconds. */
@@ -153,8 +158,39 @@ const LATENCY_WINDOW_MS = 10_000
 
 const DOMAINS: readonly Domain[] = ['boot', 'monotonic']
 
-/** A frame read on `domain`, `ms` late, that settles its feed there: below zero within the clock error reads 0, as no frame lands before its capture. */
-const settled = (domain: Domain, ms: number) => ({ domain, ms: Math.max(0, ms), open: false })
+/** How a frame reads: on `domain`, `ms` late. `open`: counted on the clock from before its stream restarted. `guessed`: on the least late of two clocks, neither plausible, with none known before. */
+type Read = { domain: Domain; ms: number; open: boolean; guessed: boolean }
+
+/** Below zero within the clock error reads 0, as no frame lands before its capture. */
+const readAs = (domain: Domain, ms: number, doubt: Partial<Pick<Read, 'open' | 'guessed'>> = {}): Read => ({
+	domain,
+	ms: Math.max(0, ms),
+	open: false,
+	guessed: false,
+	...doubt,
+})
+
+/** Why a feed's readings can't be dated, or may be dated wrong, in the words its stream says it (`latencyBook`'s `doubt`). */
+const DOUBTS = {
+	unanswered:
+		'its readings are held back: its device has answered no clock ping, so no moment in its picture is known for them; start the stream again to ping it afresh',
+	ahead:
+		'its readings are held back: its frames are stamped later than either of its device’s clocks reads as they arrive, so no moment in its picture is known for them; start the stream again',
+	guessed: `its readings are dated by a guessed clock and may be out of step with its picture: no frame since its stream started has landed within ${PLAUSIBLE_LATENCY_MS} ms of its capture, which is what tells which of its device’s clocks stamps it; a steadier link settles it`,
+}
+
+const offsetIn = (domain: Domain, { offsetMs, monotonicOffsetMs }: ClockOffset) =>
+	domain === 'boot' ? offsetMs : monotonicOffsetMs
+
+const readIn = (domain: Domain, ptsUs: number, arrivalMs: number, clock: ClockOffset) =>
+	latencyMs(ptsUs, arrivalMs, { ...clock, offsetMs: offsetIn(domain, clock) })
+
+/** The clocks a frame reads no earlier than its capture on, least late first; one where the two agree within the clock error (a computer's), as there is nothing to tell apart. */
+const sinceCapture = (ptsUs: number, arrivalMs: number, clock: ClockOffset) =>
+	(Math.abs(clock.offsetMs - clock.monotonicOffsetMs) > clock.errorMs ? DOMAINS : DOMAINS.slice(0, 1))
+		.map((domain) => ({ domain, ms: readIn(domain, ptsUs, arrivalMs, clock) }))
+		.filter(({ ms }) => ms >= -clock.errorMs)
+		.toSorted((a, b) => a.ms - b.ms)
 
 /** Nearest-rank percentile `p` (0–1) of `sorted`, ascending and non-empty. */
 const percentile = (sorted: readonly number[], p: number) => sorted[Math.max(0, Math.ceil(p * sorted.length) - 1)] ?? 0
@@ -162,105 +198,105 @@ const percentile = (sorted: readonly number[], p: number) => sorted[Math.max(0, 
 /**
  * Each feed's frame latencies (`latencyMs`) over `LATENCY_WINDOW_MS`, by feed name; `of` reads a feed's rolling `Latency`, undefined once none landed within the window.
  * - A feed's clock is decided by its first frame that reads plausibly, 0 to `PLAUSIBLE_LATENCY_MS`, under one of the phone's clocks: the camera's claimed clock can't be trusted, so that clock, the smaller latency when both fit, becomes the feed's
+ * - Before that, a frame that reads after its capture on one clock only can't be on the other, which decides it too; on both, it is counted on the least late one as a guess, which a plausible frame replaces
+ * - The clock outlasts the window: a feed's readings go on while its picture is gone
  * - A late frame on the feed's clock is counted at its lateness there, however it reads on the other: congestion delays a frame by any amount, so lateness alone never moves a feed
  * - A frame reading before its capture beyond the clock mapping's error can't be on the feed's clock: it moves the feed to the other clock when it fits there (a stream restarted from the monotonic clock onto the boot clock reads the gap below zero), else it is never counted; within that error it reads 0
- * - `restarted` says a feed's stream started afresh, where its clock may have changed (a camera straight to its encoder is stamped monotonic by default): until a frame fits a clock the feed's stays open, kept while it fits, else moved to the other where that fits
+ * - `restarted` says a feed's stream started afresh, where its clock may have changed (a camera straight to its encoder is stamped monotonic by default): until a frame fits a clock the feed's stays open, kept while it fits, else moved to the other where that fits or is the only one read after capture
  */
 export const latencyBook = () => {
 	const feeds = new Map<
 		string,
-		{ domain: Domain; open: boolean; frames: { atMs: number; ms: number }[]; errorMs: number }
+		Omit<Read, 'ms'> & { restarted: boolean; frames: { atMs: number; ms: number }[]; errorMs: number }
 	>()
-	/** The clock each feed was last decided on, kept past its window: a feed's readings go on while its picture is gone. */
-	const domains = new Map<string, Domain>()
-	/** For a feed not decided yet, as one late from its start: the clock its last frame reads least late on. Its readings alone go by it; `ls` and the shared delay wait for a plausible frame. */
-	const guesses = new Map<string, Domain>()
-	const offsetIn = (domain: Domain, { offsetMs, monotonicOffsetMs }: ClockOffset) =>
-		domain === 'boot' ? offsetMs : monotonicOffsetMs
+	/** Feeds whose latest frames gave their readings no date, and since when. */
+	const undated = new Map<string, { why: 'unanswered' | 'ahead'; sinceMs: number; atMs: number }>()
 	const recent = (name: string, nowMs: number) => {
 		const entry = feeds.get(name)
 		const cut = entry?.frames.findIndex(({ atMs }) => atMs >= nowMs - LATENCY_WINDOW_MS) ?? -1
 		entry?.frames.splice(0, cut === -1 ? entry.frames.length : cut)
-		if (entry?.frames.length === 0) feeds.delete(name)
-		return feeds.get(name)
+		return entry
 	}
-	const readIn = (domain: Domain, ptsUs: number, arrivalMs: number, clock: ClockOffset) =>
-		latencyMs(ptsUs, arrivalMs, { ...clock, offsetMs: offsetIn(domain, clock) })
-	/** The clocks a frame reads no earlier than its capture on, least late first. */
-	const sinceCapture = (ptsUs: number, arrivalMs: number, clock: ClockOffset) =>
-		DOMAINS.map((domain) => ({ domain, ms: readIn(domain, ptsUs, arrivalMs, clock) }))
-			.filter(({ ms }) => ms >= -clock.errorMs)
-			.toSorted((a, b) => a.ms - b.ms)
-	const fitting = (ptsUs: number, arrivalMs: number, clock: ClockOffset) =>
-		sinceCapture(ptsUs, arrivalMs, clock).filter(({ ms }) => ms <= PLAUSIBLE_LATENCY_MS)
-	/** The clock a frame of `name` reads on, its latency there, and whether that settles the feed's clock. */
+	/** How a frame of `name` reads; undefined when its phone's clock is unknown or it fits no clock and reads before its capture. */
 	const reading = (name: string, ptsUs: number, arrivalMs: number, clock: ClockOffset | undefined) => {
 		if (!clock) return
 		const entry = recent(name, arrivalMs)
-		const fits = fitting(ptsUs, arrivalMs, clock)
-		if (!entry) {
-			const first = fits[0]
-			return first && settled(first.domain, first.ms)
+		const readable = sinceCapture(ptsUs, arrivalMs, clock)
+		const fits = readable.filter(({ ms }) => ms <= PLAUSIBLE_LATENCY_MS)
+		const [least, more] = readable
+		if (!entry || entry.guessed) {
+			const [first] = fits
+			if (first) return readAs(first.domain, first.ms)
+			return least && readAs(least.domain, least.ms, { guessed: Boolean(more) })
 		}
 		const kept = fits.find(({ domain }) => domain === entry.domain)
-		if (kept) return settled(kept.domain, kept.ms)
+		if (kept) return readAs(kept.domain, kept.ms)
 		const keptMs = readIn(entry.domain, ptsUs, arrivalMs, clock)
 		const other = fits.find(({ domain }) => domain !== entry.domain)
-		if (other && (entry.open || keptMs < -clock.errorMs)) return settled(other.domain, other.ms)
-		return keptMs > 0 ? { domain: entry.domain, ms: keptMs, open: entry.open } : undefined
+		if (other && (entry.open || keptMs < -clock.errorMs)) return readAs(other.domain, other.ms)
+		if (entry.open && least && !more) return readAs(least.domain, least.ms)
+		return keptMs > 0 ? readAs(entry.domain, keptMs, { open: entry.open }) : undefined
+	}
+	const noteUndated = (name: string, atMs: number, clock: ClockOffset | undefined) => {
+		const entry = feeds.get(name)
+		// A clock decided since the stream started still dates its readings, whatever one frame reads.
+		if (clock && entry && !entry.restarted) return
+		const why = clock ? 'ahead' : 'unanswered'
+		const was = undated.get(name)
+		undated.set(name, { why, sinceMs: was?.why === why ? was.sinceMs : atMs, atMs })
 	}
 	return {
-		/** A frame's glass-to-Mac latency on the clock its feed is decided on (`PLAUSIBLE_LATENCY_MS`), the one mapping every capture-time reading goes through; undefined while its phone's clock or its feed's is undecided, or when it fits no clock and reads before its capture. */
+		/** A frame's glass-to-Mac latency on the clock its feed is on (`reading`), the one mapping every capture-time reading goes through; undefined while its phone's clock is unknown, or when it fits no clock and reads before its capture. */
 		age: (name: string, ptsUs: number, arrivalMs: number, clock: ClockOffset | undefined) =>
 			reading(name, ptsUs, arrivalMs, clock)?.ms,
 		heard: (name: string, ptsUs: number, arrivalMs: number, clock: ClockOffset | undefined) => {
-			if (!clock) return
-			if (!domains.has(name)) {
-				const [least] = sinceCapture(ptsUs, arrivalMs, clock)
-				if (least) guesses.set(name, least.domain)
-			}
 			const read = reading(name, ptsUs, arrivalMs, clock)
-			if (!read) return
-			const entry = recent(name, arrivalMs) ?? {
-				domain: read.domain,
-				open: read.open,
-				frames: [],
-				errorMs: clock.errorMs,
-			}
-			entry.domain = read.domain
-			if (!read.open) domains.set(name, read.domain)
-			entry.open = read.open
-			entry.frames.push({ atMs: arrivalMs, ms: read.ms })
-			entry.errorMs = clock.errorMs
-			feeds.set(name, entry)
+			if (!read || !clock) return void noteUndated(name, arrivalMs, clock)
+			undated.delete(name)
+			const { ms, ...on } = read
+			const entry = feeds.get(name)
+			// A guess given up leaves nothing measured on its clock.
+			const frames = !entry || (entry.guessed && entry.domain !== on.domain) ? [] : entry.frames
+			frames.push({ atMs: arrivalMs, ms })
+			feeds.set(name, { ...on, restarted: false, frames, errorMs: clock.errorMs })
 		},
-		/** What to take from this Mac's clock, ms, for the clock feed `name`'s frames are stamped on, a guess until one is decided (`guesses`); undefined while its phone's clock is unknown or no frame since `restarted` reads after its capture. */
+		/** What to take from this Mac's clock, ms, for the clock feed `name`'s frames are stamped on; undefined while its phone's clock is unknown or no frame since its stream started has been counted. */
 		offsetMs: (name: string, clock: ClockOffset | undefined) => {
-			const domain = domains.get(name) ?? guesses.get(name)
-			return clock && domain && offsetIn(domain, clock)
+			const entry = feeds.get(name)
+			return clock && entry && !entry.restarted ? offsetIn(entry.domain, clock) : undefined
+		},
+		/** Why feed `name`'s readings are held back or may be dated wrong; undefined while neither, and until frames have gone undated for `PLAUSIBLE_LATENCY_MS`, long past a ping's answer (50 ms over Wi-Fi, measured). */
+		doubt: (name: string) => {
+			const stuck = undated.get(name)
+			if (stuck) return stuck.atMs - stuck.sinceMs > PLAUSIBLE_LATENCY_MS ? DOUBTS[stuck.why] : undefined
+			const entry = feeds.get(name)
+			return entry && !entry.restarted && (entry.guessed || entry.open) ? DOUBTS.guessed : undefined
 		},
 		/** Feed `name`'s stream started afresh (its phone connection dropped and came back): its next frames may sit on the other clock. Its window's frames still count. */
 		restarted: (name: string) => {
+			undated.delete(name)
 			const entry = feeds.get(name)
-			if (entry) entry.open = true
-			domains.delete(name)
-			guesses.delete(name)
+			if (!entry) return
+			entry.open = true
+			entry.restarted = true
 		},
 		of: (name: string, nowMs: number): Latency | undefined => {
 			const entry = recent(name, nowMs)
-			if (!entry) return
+			if (!entry || entry.frames.length === 0) return
 			const sorted = entry.frames.map(({ ms }) => ms).toSorted((a, b) => a - b)
 			return {
 				p50: Math.round(percentile(sorted, 0.5)),
 				p95: Math.round(percentile(sorted, 0.95)),
 				error: Math.round(entry.errorMs),
+				...((entry.guessed || entry.open) && { guessed: true }),
 			}
 		},
 	}
 }
 
-/** `ls`'s words for a feed's latency: `latency 150 ms (p95 190, ±4)`. */
-export const describeLatency = ({ p50, p95, error }: Latency) => `latency ${p50} ms (p95 ${p95}, ±${error})`
+/** `ls`'s words for a feed's latency: `latency 150 ms (p95 190, ±4)`, ending `, on a guessed clock)` while `guessed`. */
+export const describeLatency = ({ p50, p95, error, guessed }: Latency) =>
+	`latency ${p50} ms (p95 ${p95}, ±${error}${guessed ? ', on a guessed clock' : ''})`
 
 /** How often the shared delay is reconsidered: half `LATENCY_WINDOW_MS`, so each look at the feeds' p95 holds at least half new frames, and a delay that moved every frame would pump the picture. */
 export const SYNC_EVERY_MS = LATENCY_WINDOW_MS / 2
@@ -306,7 +342,7 @@ export const alignment = ({
 /** One frame at `fps`, ms: the spread `--sync aligned` aims within. */
 export const frameMs = (fps: number) => MS_PER_S / fps
 
-/** How long a frame of `name` waits under `shared`: its age from `book.age`, so the hold and `ls` read one clock decision; 0 (shown at once) while its clock is undecided. */
+/** How long a frame of `name` waits under `shared`: its age from `book.age`, so the hold and `ls` read one clock decision; 0 (shown at once) while it reads on no clock. */
 export const holdOf = (
 	book: Pick<ReturnType<typeof latencyBook>, 'age'>,
 	shared: Pick<ReturnType<typeof alignment>, 'hold'>,
