@@ -103,14 +103,16 @@ const serverCommand = (serial: string, id: string, args: string[]) => [
 ]
 
 /** The phone's cameras and which can stream at once, from the phone's own camera service. */
-const listCameras = async (serial: string) => {
+const listCameras = async (serial: string, runs: Set<string>) => {
 	const id = runId()
-	await pushServer(serial, id, [])
+	runs.add(id)
 	try {
+		await pushServer(serial, id, [...runs])
 		const result = await adb$`${serverCommand(serial, id, SERVER.listArgs)}`.nothrow().quiet()
 		if (result.exitCode !== 0) throw new Error(`camera list failed: ${result.stderr.toString().trim()}`)
 		return PhoneCameras.parse(JSON.parse(result.stdout.toString().trim().split('\n').at(-1) ?? ''))
 	} finally {
+		runs.delete(id)
 		await removeServer(serial, id)
 	}
 }
@@ -411,9 +413,13 @@ const phoneGroup = ({
 }
 
 /** The phone's sensors (`Sensors.java`) until `stop`: `read` gives what was heard since the last, each dated by its own time on the phone's clock, mapped onto this computer's; with `once`, the server's one pass. */
-const sensorsRun = async (serial: string, args: ReadingsArgs) => {
+const sensorsRun = async (serial: string, args: ReadingsArgs, runs: Set<string>) => {
 	const id = runId()
-	await pushServer(serial, id, [])
+	runs.add(id)
+	await pushServer(serial, id, [...runs]).catch((error: unknown) => {
+		runs.delete(id)
+		throw error
+	})
 	const child = Bun.spawn(serverCommand(serial, id, SERVER.sensorsArgs(args, sensorKinds(args.rates))), {
 		stdin: 'pipe',
 		stdout: 'pipe',
@@ -460,18 +466,23 @@ const sensorsRun = async (serial: string, args: ReadingsArgs) => {
 			await child.stdin.end()
 			await Promise.race([child.exited, Bun.sleep(STOP_GRACE_MS)])
 			child.kill()
+			runs.delete(id)
 			await removeServer(serial, id)
 		},
 	}
 }
 
-/** `phone` over adb, wherever `resolve` finds it. */
-export const phoneDriver = (phone: string, resolve: string): Driver => ({
-	group: (args) => phoneGroup({ ...args, resolve }),
+/** `phone` over adb, wherever `resolve` finds it. `runs` holds the ids of every run this process has on phones, so no run's sweep takes the jars another just pushed: the caller's, one for all its drivers. */
+export const phoneDriver = (phone: string, resolve: string, runs: Set<string>): Driver => ({
+	group: (args) => {
+		const group = phoneGroup({ ...args, resolve, owned: () => [...args.owned(), ...runs] })
+		runs.add(group.id)
+		return { ...group, close: () => group.close().finally(() => runs.delete(group.id)) }
+	},
 	health: phoneHealth,
 	async *readings(args) {
 		const serial = await resolvePhone(phone, resolve)
-		const sensors = await sensorsRun(serial, args)
+		const sensors = await sensorsRun(serial, args, runs)
 		try {
 			const told = phoneSignals(serial, asker(args.rates))
 			yield* poll(async () => [...(await told()), ...(await sensors.read())], args)
@@ -479,5 +490,5 @@ export const phoneDriver = (phone: string, resolve: string): Driver => ({
 			await sensors.stop()
 		}
 	},
-	hardware: async () => ({ cameras: await listCameras(await resolvePhone(phone, resolve)) }),
+	hardware: async () => ({ cameras: await listCameras(await resolvePhone(phone, resolve), runs) }),
 })

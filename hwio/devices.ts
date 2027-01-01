@@ -16,10 +16,11 @@ export type Offer = z.infer<typeof Offer>
 export const openDevices = (config: Pick<ConfigFile, 'devices'>, resolve: string) => {
 	const isPhone = isPhoneIn(config)
 	const computers = computersIn(config)
+	const runs = new Set<string>()
 	const driverOf = (device: string) => {
 		if (device === COMPUTER) return computerDriver
 		const command = config.devices?.[device]?.command
-		return command ? commandDriver(command) : phoneDriver(device, resolve)
+		return command ? commandDriver(command) : phoneDriver(device, resolve, runs)
 	}
 	return {
 		isPhone,
