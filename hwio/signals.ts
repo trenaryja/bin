@@ -78,8 +78,9 @@ export const parseRates = (every: string): Rates => {
 export const formatRates = ({ everyMs, named }: Rates) =>
 	[wordOf(everyMs), ...named.map(([name, ms]) => `${name}=${wordOf(ms)}`)].join(',')
 
-/** The number `numbered` ends a second name with, and any after it. */
-const NUMBER = /-(?:[2-9]|[1-9]\d+)$/
+/** The number `numbered` ends a second name with, and any after it, as a pattern to build on. */
+export const NUMBERED = String.raw`-(?:[2-9]|[1-9]\d+)`
+const NUMBER = new RegExp(`${NUMBERED}$`)
 
 /** Ends a name asked for alone, not what it heads: `battery$` is a device's own, `battery` those paired with it too. */
 const ALONE = '$'

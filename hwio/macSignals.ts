@@ -1,6 +1,6 @@
 import { dlopen, FFIType, ptr } from 'bun:ffi'
 import * as R from 'remeda'
-import { askedOfItself } from './computed'
+import { askedOf } from './computed'
 import { COMPUTER } from './computerName'
 import type { Feed } from './core'
 import type { Devices } from './devices'
@@ -10,9 +10,9 @@ import { cstring, type Objc, objc } from './objc'
 import { isApp } from './ownApp'
 import {
 	type Asker,
-	bare,
 	type Found,
 	numbered,
+	NUMBERED,
 	parseRates,
 	rateOf,
 	type Rates,
@@ -45,21 +45,60 @@ const SIDES = ['left', 'right'] as const
 const LEVEL_STEP = 10
 
 /** The Mac's own battery, by `power`'s names: any other name under `battery` is of something joined to it. */
-const OWN_BATTERY = new Set(
-	['', '.health', '.cycles', '.voltage', '.current', '.remaining'].map((part) => `battery${part}`),
+const OWN_BATTERY = new Set(['health', 'cycles', 'voltage', 'current', 'remaining'].map((part) => `battery.${part}`))
+/** A name that heads whether something joined is in an ear: its own, a bud's, or that reading's. */
+const HEADS_WORN = new RegExp(
+	String.raw`^battery\.(?:[^.$]+(?:\.(?:left|right))?|[^.]+\.(?:left|right)\.worn(?:${NUMBERED})?\$?)$`,
 )
-/** Whether `rates` asks of something joined to the Mac, where earbuds say whether they are worn over Bluetooth, heard only as the app (`earbudsNear`). */
-const asksJoined = (rates: Rates) =>
-	rateOf(rates)('battery.*') !== undefined ||
-	rates.named.some(([name, ms]) => ms !== undefined && name.startsWith('battery.') && !OWN_BATTERY.has(bare(name)))
-/** Whether reading `feed` takes a leave macOS files under the app that asks (`becomeApp`): this Mac's feeds do, but its sensors only for what is joined to it. */
-export const needsLeave = ({ phone, stream }: Feed, every: string, devices: Pick<Devices, 'signals' | 'known'>) =>
-	phone === COMPUTER &&
-	(stream !== SENSORS_FEED || askedOfItself(devices, COMPUTER, parseRates(every)).some(asksJoined))
+/** Whether `rates` may ask whether a bud is worn, which earbuds say over Bluetooth alone, heard only as the app (`earbudsNear`). */
+const asksWorn = (rates: Rates) =>
+	rateOf(rates)('battery.*.left.worn') !== undefined ||
+	rates.named.some(([name, ms]) => ms !== undefined && HEADS_WORN.test(name) && !OWN_BATTERY.has(name))
+/** Whether reading `feed`, its sensors at `every` or its picture or sound carrying `readings`, takes a leave macOS files under the app that asks (`becomeApp`): this Mac's feeds do, its sensors and any device's readings only where they ask whether its earbuds are worn. */
+export const needsLeave = (
+	{ phone, stream }: Feed,
+	{ every, readings }: { every: string; readings: string },
+	devices: Pick<Devices, 'signals' | 'known'>,
+) => {
+	if (phone === COMPUTER && stream !== SENSORS_FEED) return true
+	const rates = parseRates(stream === SENSORS_FEED ? every : readings)
+	return askedOf(devices, { device: phone, rates, of: COMPUTER }).some(asksWorn)
+}
 
 const thermal = (cocoa: Objc) => {
 	const state = Number(cocoa.send(cocoa.send(cocoa.classOf('NSProcessInfo'), 'processInfo'), 'thermalState') ?? 0)
 	return THERMAL_STATES[state] ?? String(state)
+}
+
+/** What the earbuds joined to the Mac say of whether they are worn: Bluetooth starts at the first of their buds that is asked it, nothing else needing it. */
+const wornBuds = (cocoa: Objc, ask: Asker) => {
+	let near: ReturnType<typeof earbudsNear> | undefined
+	let began = 0
+	let isFirst = true
+	/** Whether the being worn of any of `buds` is asked, each by the name `numbered` gives it: pairs of one name are `-2`, `-3` and on. */
+	const isAsked = (buds: readonly string[]) =>
+		numbered(buds.map((bud) => ({ name: `${bud}.worn` }))).some(({ name }) => ask.wants(name))
+	/** Each pair heard near; listens once any of `buds` is asked. */
+	const heard = (buds: readonly string[]) => {
+		if (!near && isApp() && isAsked(buds)) [near, began] = [earbudsNear(cocoa), Date.now()]
+		return near?.() ?? []
+	}
+	/** Waits, a first pass only, for the pairs `names` reads to be heard: they speak seconds apart, and one pass would miss them. */
+	const settle = async (names: () => readonly string[]) => {
+		if (!isFirst) return
+		isFirst = false
+		for (;;) {
+			const read = names()
+			const waits =
+				near &&
+				Date.now() - began < EARBUDS_WAIT_MS &&
+				isAsked(read.filter((name) => /\.(?:left|right)$/.test(name))) &&
+				read.every((name) => !name.endsWith('.worn'))
+			if (!waits) return
+			await Bun.sleep(50)
+		}
+	}
+	return { heard, settle, close: () => near?.close() }
 }
 
 /** What a Mac's body tells, no admin asked: how far its lid is open, how bright each screen that says is, its Wi-Fi link, and the battery of each thing joined to it. */
@@ -101,9 +140,7 @@ const body = (cocoa: Objc, ask: Asker) => {
 	if (hinge) io.IOHIDDeviceOpen(hinge, 0)
 
 	const joined = ask('battery')
-	const near = joined.wanted && isApp() ? earbudsNear(cocoa) : undefined
-	const began = Date.now()
-
+	const earbuds = wornBuds(cocoa, ask)
 	const lid = (): Found[] => {
 		// Feature report 1 is its number, then the angle as 16 bits, low byte first (measured: M4 Pro, 116 at 116°).
 		const [report, length] = [new Uint8Array(8), new BigInt64Array([8n])]
@@ -164,12 +201,14 @@ const body = (cocoa: Objc, ask: Asker) => {
 				.filter((x) => ['Left', 'Right'].includes(of(x, 'Part Identifier')))
 				.map((x) => [of(x, 'Group Identifier'), of(x, 'Name')]),
 		)
-		const heard = near?.() ?? []
-		return all.flatMap((source) => {
+		const parted = all.map((source) => {
 			const part = of(source, 'Part Identifier').toLowerCase()
 			const name = slug(buds.get(of(source, 'Group Identifier')) ?? of(source, 'Name'))
 			// A whole pair is one source, its part "Combined".
-			const sides = SIDES.filter((side) => part === side || part === 'combined')
+			return { source, part, name, sides: SIDES.filter((side) => part === side || part === 'combined') }
+		})
+		const heard = earbuds.heard(parted.flatMap(({ name, sides }) => sides.map((side) => `battery.${name}.${side}`)))
+		return parted.flatMap(({ source, part, name, sides }) => {
 			const levels = battery(source, ['left', 'right', 'case'].includes(part) ? `${name}.${part}` : name)
 			const level = (side: string) => Number(levels.find((x) => x.name === `battery.${name}.${side}`)?.value)
 			// A pair says its levels in tenths: one that says other than macOS does of these is another pair.
@@ -192,19 +231,11 @@ const body = (cocoa: Objc, ask: Asker) => {
 		...numbered([...(bright?.() ? brightness() : []), ...(joined.due() ? accessories() : [])]),
 		...(linked?.() ? wifi() : []),
 	]
-	/** Waits, a first pass only, for earbuds joined to the Mac to be heard: they speak seconds apart, and one pass would miss them. */
 	const settle = async () => {
-		for (;;) {
-			if (!near || Date.now() - began >= EARBUDS_WAIT_MS) return
-			const names = cocoa.pooled(accessories).map(({ name }) => name)
-			const waits =
-				names.some((name) => /\.(?:left|right)$/.test(name)) && names.every((name) => !name.endsWith('.worn'))
-			if (!waits) return
-			await Bun.sleep(50)
-		}
+		if (joined.wanted) await earbuds.settle(() => cocoa.pooled(accessories).map(({ name }) => name))
 	}
 	const close = () => {
-		near?.close()
+		earbuds.close()
 		if (hinge) io.IOHIDDeviceClose(hinge, 0)
 		io.IOHIDManagerClose(hinges, 0)
 		for (const object of [hingeSet, hinges]) if (object) cocoa.send(object, 'release')

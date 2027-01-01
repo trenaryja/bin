@@ -118,8 +118,11 @@ const planOf = (
 	}
 }
 
-/** All that reading `device` at `rates` asks of it: for itself, its defined signals' reads included, and for each other device's signals that read it back. */
-export const askedOfItself = ({ signals, known }: Pick<Devices, 'signals' | 'known'>, device: string, rates: Rates) => {
+/** All that reading `device` at `rates` asks of `of`, itself unless said: its defined signals' reads included, and each other device's signals that read it back. */
+export const askedOf = (
+	{ signals, known }: Pick<Devices, 'signals' | 'known'>,
+	{ device, rates, of = device }: { device: string; rates: Rates; of?: string },
+) => {
 	const seen = new Set<string>()
 	// Two devices' passes before can read each other without end, so each device is planned once at the same rates.
 	const walk = (from: string, at: Rates): Rates[] => {
@@ -131,7 +134,7 @@ export const askedOfItself = ({ signals, known }: Pick<Devices, 'signals' | 'kno
 			.entries()
 			.flatMap(([to, asked]) => walk(to, asked))
 			.toArray()
-		return from === device ? [own, ...crossed] : crossed
+		return from === of ? [own, ...crossed] : crossed
 	}
 	return walk(device, rates)
 }

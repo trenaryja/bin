@@ -44,11 +44,10 @@ import {
 import { type Devices, openDevices } from './devices'
 import { heldRules } from './heldRules'
 import { formatLog, type Log, LOG_FORMATS } from './log'
-import { needsLeave } from './macSignals'
 import { runMenu } from './menu'
 import { obsRequest, offerFeeds } from './obs'
 import { becomeApp } from './ownApp'
-import { catFeed, catReadings, snapFeed, snapPhoto, snapReadings, stopSignal, watchEvents } from './pipes'
+import { catFeed, catReadings, readsAsApp, snapFeed, snapPhoto, snapReadings, stopSignal, watchEvents } from './pipes'
 import { serveSession } from './serve'
 import { startSession } from './session'
 import { CARRIED_HELP, checkReadings, SENSORS } from './signals'
@@ -338,7 +337,7 @@ const pipeFeed = async (
 	if (!feed || extra.length > 0) return usageError(`hwio ${command} takes one feed: ${FEED}`)
 	const options = optionsOf(feed.phone)
 	if (command === 'snap' && values.photo) return snapPhoto(feed, values, { options, devices, log: textLog })
-	if (command !== 'url' && needsLeave(feed, options.every, devices)) askAsHwio(textLog)
+	if (await readsAsApp(command, feed, { options, devices, log: textLog })) askAsHwio(textLog)
 	if (feed.stream === SENSORS) {
 		const setup = { options, devices, log: textLog }
 		return command === 'snap' ? snapReadings(feed.phone, values.timeout, setup) : catReadings(feed.phone, setup)

@@ -32,6 +32,7 @@ import {
 import type { Devices } from './devices'
 import type { Within } from './driver'
 import type { Log } from './log'
+import { needsLeave } from './macSignals'
 import { tsDemuxer } from './mpegts'
 import { startSession } from './session'
 import { asksAny, parseRates, passMsOf, READINGS_OPTION, SENSORS } from './signals'
@@ -54,6 +55,12 @@ export type PipeSetup = { options: UpOptions; devices: Devices; log: Log }
 
 /** What opening a feed needs of `PipeSetup`. */
 type FeedSetup = Omit<PipeSetup, 'devices'> & { devices: Pick<Devices, 'driverOf' | 'isPhone' | 'known' | 'signals'> }
+
+/** Whether `command` reading `feed` must first become macOS's app: it needs a leave (`needsLeave`), and this process does the reading, no `hwio up` running. */
+export const readsAsApp = async (command: 'cat' | 'url' | 'snap', feed: Feed, { options, devices }: PipeSetup) =>
+	command !== 'url' &&
+	needsLeave(feed, { every: options.every, readings: command === 'cat' ? options.readings : 'off' }, devices) &&
+	!(await sessionRunning(Number(options.port)))
 
 /** Says of a feed being opened what another hwio reading it needs: the size it streams at (`SERVER.chosen`) and that its camera's exposure settled (`SERVER.settled`), or why it doesn't stream. */
 const tellReader = async (
