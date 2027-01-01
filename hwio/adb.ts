@@ -20,6 +20,36 @@ export const adbEnv =
 export const adb$ = new $.Shell()
 adb$.env(adbEnv)
 
+/** `command` with `adbEnv`, run to its end; killed once `signal` aborts, which is then what it throws (Bun's shell takes no signal). */
+export const adbRun = async (command: string[], signal?: AbortSignal) => {
+	signal?.throwIfAborted()
+	const child = Bun.spawn(command, { env: adbEnv, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
+	const over = new AbortController()
+	// Thrown without waiting on the pipes: a resolve command killed here can leave a child of its own holding them open.
+	const killed = new Promise<never>((_, fail) => {
+		const kill = () => {
+			child.kill('SIGKILL')
+			fail(signal?.reason)
+		}
+		// Taken off again at the end: a stream's signal outlives thousands of commands.
+		signal?.addEventListener('abort', kill, { once: true, signal: over.signal })
+	})
+	const done = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+	try {
+		const [stdout, stderr, code] = await Promise.race([done, killed])
+		return { stdout, stderr, code }
+	} finally {
+		over.abort()
+	}
+}
+
+/** `adbRun`'s output; a command that fails throws what it printed. */
+export const adbText = async (command: string[], signal?: AbortSignal) => {
+	const { stdout, stderr, code } = await adbRun(command, signal)
+	if (code !== 0) throw new Error(stderr.trim() || `exit ${code}`)
+	return stdout
+}
+
 /** Where a phone's wireless debugging listens: Linux's default ephemeral range (net.ipv4.ip_local_port_range), a new port each boot. */
 const DEBUG_PORTS = { first: 32_768, last: 60_999 } as const
 /** Ports probed at once and how long each may take: a closed port refuses within a round trip, so a sweep is ~55 of them. */
@@ -38,7 +68,7 @@ const knock = (host: string, port: number) =>
 		socket.once('error', (error: NodeJS.ErrnoException) => end(error.code === 'ECONNREFUSED' ? 'refused' : 'silent'))
 	})
 
-const openPorts = async (host: string) => {
+const openPorts = async (host: string, signal?: AbortSignal) => {
 	// A phone that is up refuses a closed port, so silence from these few means it is off or away: a full sweep of timeouts would take ~2 min.
 	const first = await Promise.all(Array.from({ length: 8 }, async (_, i) => knock(host, DEBUG_PORTS.first + i)))
 	if (first.every((x) => x === 'silent'))
@@ -46,12 +76,13 @@ const openPorts = async (host: string) => {
 	const open: number[] = []
 	let next: number = DEBUG_PORTS.first
 	const worker = async () => {
-		while (next <= DEBUG_PORTS.last) {
+		while (next <= DEBUG_PORTS.last && !signal?.aborted) {
 			const port = next++
 			if ((await knock(host, port)) === 'open') open.push(port)
 		}
 	}
 	await Promise.all(Array.from({ length: SWEEP.width }, worker))
+	signal?.throwIfAborted()
 	return open
 }
 
@@ -68,8 +99,8 @@ export const hasBurst = async () => {
 	return stdout.toString().includes('delayed_ack')
 }
 
-const adbStates = async () =>
-	(await adb$`adb devices`.quiet().text())
+const adbStates = async (signal?: AbortSignal) =>
+	(await adbText(['adb', 'devices'], signal))
 		.split('\n')
 		.slice(1)
 		.map((line) => line.split('\t', 2))
@@ -81,7 +112,8 @@ const BACK_POLL_MS = 1000
 /** Waits `ms`, or less: until `signal` aborts, or `serial` is in adb's list, which it says with true. A phone back 10 s after its link dropped streamed 12 s later, at its next retry; so, 3 s later (measured). */
 export const backWithin = async (serial: string | undefined, ms: number, signal: AbortSignal) => {
 	const end = Date.now() + ms
-	const listed = async () => (await adbStates()).some((phone) => phone.serial === serial && phone.state === 'device')
+	const listed = async () =>
+		(await adbStates(signal).catch(() => [])).some((phone) => phone.serial === serial && phone.state === 'device')
 	while (!(await listed())) {
 		if (signal.aborted || Date.now() >= end) return false
 		await pause(Math.min(BACK_POLL_MS, end - Date.now()), signal)
@@ -90,35 +122,38 @@ export const backWithin = async (serial: string | undefined, ms: number, signal:
 }
 
 /** Whether a listed phone still carries commands: one that lost power stays `device` in adb's list, and a feed on it hung (seen). */
-const answers = async (serial: string) =>
-	(await Bun.spawn(['adb', '-s', serial, 'shell', 'true'], {
-		env: adbEnv,
-		stdin: 'ignore',
-		stdout: 'ignore',
-		stderr: 'ignore',
-		timeout: 5000,
-	}).exited) === 0
+const answers = async (serial: string, signal?: AbortSignal) => {
+	const timeout = AbortSignal.timeout(5000)
+	return adbRun(['adb', '-s', serial, 'shell', 'true'], signal ? AbortSignal.any([signal, timeout]) : timeout)
+		.then(({ code }) => code === 0)
+		.catch(() => {
+			signal?.throwIfAborted()
+			return false
+		})
+}
 
 /** Whether `adb connect` put `serial` (ip:port) on the server, ready; else it is dropped again. */
-const connects = async (serial: string) => {
-	await Bun.spawn(['adb', 'connect', serial], { env: adbEnv, stdout: 'ignore', stderr: 'ignore', timeout: 10_000 })
-		.exited
-	if ((await adbStates()).some((x) => x.serial === serial && x.state === 'device')) return true
-	await adb$`adb disconnect ${serial}`.nothrow().quiet()
+const connects = async (serial: string, signal?: AbortSignal) => {
+	const timeout = AbortSignal.timeout(10_000)
+	await adbRun(['adb', 'connect', serial], signal ? AbortSignal.any([signal, timeout]) : timeout).catch(() =>
+		signal?.throwIfAborted(),
+	)
+	if ((await adbStates(signal)).some((x) => x.serial === serial && x.state === 'device')) return true
+	await adbRun(['adb', 'disconnect', serial], signal)
 	return false
 }
 
 /** The phone at `host` on whatever port its wireless debugging took this boot, connected; its old port's dead entry dropped first. */
-const findPhone = async (host: string) => {
-	const own = (await adbStates()).filter((x) => x.serial.startsWith(`${host}:`))
+const findPhone = async (host: string, signal?: AbortSignal) => {
+	const own = (await adbStates(signal)).filter((x) => x.serial.startsWith(`${host}:`))
 	for (const { serial, state } of own) {
-		if (state === 'device' && (await answers(serial))) return serial
-		await adb$`adb disconnect ${serial}`.nothrow().quiet()
+		if (state === 'device' && (await answers(serial, signal))) return serial
+		await adbRun(['adb', 'disconnect', serial], signal)
 	}
-	const ports = await openPorts(host)
+	const ports = await openPorts(host, signal)
 	for (const port of ports) {
 		const serial = `${host}:${port}`
-		if (await connects(serial)) return serial
+		if (await connects(serial, signal)) return serial
 	}
 	throw new Error(
 		ports.length === 0
@@ -128,21 +163,25 @@ const findPhone = async (host: string) => {
 }
 
 /** An adb serial or ip:port adb already knows passes through, a bare host is swept for its port; anything else goes to the resolve command. */
-export const resolvePhone = async (phone: string, resolve: string) => {
-	if ((await adbStates()).some((x) => x.serial === phone)) return phone
-	if (isPhoneHost(phone)) return findPhone(phone)
+export const resolvePhone = async (phone: string, resolve: string, signal?: AbortSignal) => {
+	if ((await adbStates(signal)).some((x) => x.serial === phone)) return phone
+	if (isPhoneHost(phone)) return findPhone(phone, signal)
 	// A stopped server forgets its connections (`releasing`), so an ip:port an earlier command listed is connected again.
-	if (/:\d+$/.test(phone) && isPhoneHost(phone.replace(/:\d+$/, '')) && (await connects(phone))) return phone
+	if (/:\d+$/.test(phone) && isPhoneHost(phone.replace(/:\d+$/, '')) && (await connects(phone, signal))) return phone
 	if (!existsSync(resolve))
 		throw new Error(
 			`${phone}: not in \`adb devices\`, and ${resolve ? `no resolve command at ${resolve}` : 'no resolve command is set to find it by name'} — give its address, or set "resolve" in the config`,
 		)
-	const found = await adb$`${resolve} ${phone}`.nothrow().quiet()
-	if (found.exitCode !== 0)
+	// One that can't be run at all is refused as a shell would say it: 126.
+	const found = await adbRun([resolve, phone], signal).catch(() => {
+		signal?.throwIfAborted()
+		return { code: 126, stdout: '' }
+	})
+	if (found.code !== 0)
 		throw new Error(
-			`${phone}: ${resolve} could not reach it (exit ${found.exitCode}) — wake its screen, or check wireless debugging`,
+			`${phone}: ${resolve} could not reach it (exit ${found.code}) — wake its screen, or check wireless debugging`,
 		)
-	return found.text().trim()
+	return found.stdout.trim()
 }
 
 /** Phone names the resolve command knows (`<resolve> --list`), for completion; none when it is missing or lists nothing. */
@@ -270,14 +309,13 @@ export const staleJars = (files: readonly string[], running: readonly string[], 
 	})
 
 /** Removes the jars a killed session left behind, never one a running server (this computer's or another's) holds, nor one of `owned` (this process's runs, whose server may be down at this instant). */
-export const sweepJars = async (serial: string, owned: readonly string[]) => {
+export const sweepJars = async (serial: string, owned: readonly string[], signal?: AbortSignal) => {
 	const [listing, ps] = await Promise.all([
-		adb$`adb -s ${serial} shell ls /data/local/tmp`.nothrow().quiet(),
-		adb$`adb -s ${serial} shell ps -A -o ARGS`.nothrow().quiet(),
+		adbRun(['adb', '-s', serial, 'shell', 'ls', '/data/local/tmp'], signal),
+		adbRun(['adb', '-s', serial, 'shell', 'ps', '-A', '-o', 'ARGS'], signal),
 	])
-	if (listing.exitCode !== 0 || ps.exitCode !== 0) return
-	const running = ps
-		.text()
+	if (listing.code !== 0 || ps.code !== 0) return
+	const running = ps.stdout
 		.split('\n')
 		.map((line) => {
 			const args = /app_process \/ \S+ (.*)$/.exec(line)?.[1]
@@ -285,13 +323,10 @@ export const sweepJars = async (serial: string, owned: readonly string[]) => {
 		})
 		.filter((scid) => scid !== undefined)
 	const stale = staleJars(
-		listing
-			.text()
-			.split('\n')
-			.map((file) => file.trim()),
+		listing.stdout.split('\n').map((file) => file.trim()),
 		running,
 		owned,
 	)
 	if (stale.length === 0) return
-	await adb$`adb -s ${serial} shell rm -f ${stale.map((file) => `/data/local/tmp/${file}`)}`.nothrow().quiet()
+	await adbRun(['adb', '-s', serial, 'shell', 'rm', '-f', ...stale.map((file) => `/data/local/tmp/${file}`)], signal)
 }

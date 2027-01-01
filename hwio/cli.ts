@@ -48,7 +48,7 @@ import { formatLog, type Log, LOG_FORMATS } from './log'
 import { runMenu } from './menu'
 import { obsRequest, offerFeeds } from './obs'
 import { becomeApp } from './ownApp'
-import { catFeed, catReadings, snapFeed, snapPhoto, stopSignal, watchEvents } from './pipes'
+import { catFeed, catReadings, snapFeed, snapPhoto, snapReadings, stopSignal, watchEvents } from './pipes'
 import { serveSession } from './serve'
 import { startSession } from './session'
 import { SENSORS } from './signals'
@@ -339,7 +339,8 @@ const pipeFeed = async (
 	if (command === 'snap' && values.photo) return snapPhoto(feed, values, { options, devices, log: textLog })
 	if (feed.stream === SENSORS) {
 		if (feed.phone === COMPUTER) askAsHwio(textLog)
-		return catReadings(feed.phone, command === 'snap', { options, devices, log: textLog })
+		const setup = { options, devices, log: textLog }
+		return command === 'snap' ? snapReadings(feed.phone, values.timeout, setup) : catReadings(feed.phone, setup)
 	}
 	if (command === 'url') {
 		const port = Number(options.port)
@@ -347,7 +348,8 @@ const pipeFeed = async (
 		return void console.log(tsUrl(port, feed, !values.mute))
 	}
 	if (feed.phone === COMPUTER) askAsHwio(textLog)
-	await warnNoBurst([feed], devices, textLog)
+	// One frame needs no frame rate, and asking adb could stall before `snap`'s --timeout starts.
+	if (command === 'cat') await warnNoBurst([feed], devices, textLog)
 	const setup = { options, devices, log: textLog }
 	return command === 'cat' ? catFeed(feed, values, setup) : snapFeed(feed, values, setup)
 }

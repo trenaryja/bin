@@ -30,9 +30,14 @@ export type GroupArgs = {
 	onRefused: (streams: readonly Stream[], refusal: Refusal) => void
 	/** The hardware couldn't run `streams` as `chosen` (`SERVER.exit.overloaded`): whether a step down was learned, so the next start asks for less; none left fails them. */
 	onOverloaded: (streams: readonly Stream[], chosen: ReadonlyMap<Stream, Chosen>, why: string) => boolean
+	/** A one-shot's limit; a group with none runs until it is closed. */
+	within?: Within
 	/** Every runner's `id` in this process: a sweep by one spares the rest, whose servers may be down at that instant. */
 	owned: () => readonly string[]
 }
+
+/** A one-shot's limit on reaching a device: it gives up once `deadline` aborts, and each step it starts is told to `onStep`, for the refusal to name. A wait that was asked for is told to `onWait`, which puts `deadline` off by it. */
+export type Within = { deadline: AbortSignal; onStep: (step: string) => void; onWait: (ms: number) => void }
 
 /** One device's streams that start and stop together (`groupOf`), re-targetable while they run. */
 export type DeviceGroup = {
@@ -54,11 +59,11 @@ export type DeviceGroup = {
 export type Driver = {
 	group: (args: GroupArgs) => DeviceGroup
 	/** Each pass over what the device reports of itself (`sensors`), dated in true time. */
-	readings: (args: ReadingsArgs) => AsyncIterable<Reading[]>
+	readings: (args: ReadingsArgs & Partial<Pick<Within, 'onStep' | 'onWait'>>) => AsyncIterable<Reading[]>
 	/** What the device has to stream, for `hwio status`. */
 	hardware: () => Promise<Hardware>
 	/** One photo from a camera nothing streams from, as its file; a device that takes none leaves it out. */
-	photo?: (args: PhotoArgs & { log: Log; signal: AbortSignal }) => Promise<Uint8Array>
+	photo?: (args: PhotoArgs & { log: Log; signal: AbortSignal; onStep?: Within['onStep'] }) => Promise<Uint8Array>
 }
 
 /** How long a run gets to let go of its hardware before it is killed. */
@@ -74,6 +79,16 @@ export const endedWithin = async (child: { exited: Promise<unknown> }, ms: numbe
 	const ended = new AbortController()
 	void child.exited.then(() => ended.abort())
 	await pause(ms, ended.signal)
+}
+
+/** Aborts `STOP_GRACE_MS` after `signal` does: how long what stops or cleans up behind it has. */
+export const graceAfter = (signal: AbortSignal) => {
+	const over = new AbortController()
+	// Unreferenced: waiting out the grace is never why a process stays.
+	const start = () => void setTimeout(() => over.abort(), STOP_GRACE_MS).unref()
+	if (signal.aborted) start()
+	else signal.addEventListener('abort', start, { once: true })
+	return over.signal
 }
 
 /** Restart pacing for a stream that won't start or keeps dying: doubles from `first` up to `max`; the cap brings a device back within half a minute of returning, which a home-security feed needs, without retrying every couple of seconds for hours. */

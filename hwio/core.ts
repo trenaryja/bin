@@ -232,7 +232,7 @@ export const SNAP_OPTIONS = {
 	timeout: {
 		type: 'string',
 		default: '20',
-		help: 'seconds to wait for a frame before failing: a cold start took up to 5 s, retries back off to 8 s, keyframes come every 2 s (measured)',
+		help: 'seconds to wait for a frame, a photo or a pass of readings before failing: a cold start took up to 5 s, retries back off to 8 s, keyframes come every 2 s (measured)',
 	},
 } as const
 

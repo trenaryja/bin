@@ -1,5 +1,5 @@
 import * as R from 'remeda'
-import { adb$ } from './adb'
+import { adbText } from './adb'
 import { type Asker, type Found, numbered, type Rates, slug, THERMAL_STATES, timedLater } from './signals'
 import { THERMAL } from './status'
 
@@ -150,8 +150,8 @@ export const parseSignals = (dump: string): Found[] => {
 	return numbered(found.filter(({ value }) => !Number.isNaN(value)))
 }
 
-/** `serial`'s signals that are due, in one adb shell of only the commands that tell them, none where none is: dated to the middle of the trip there and back. */
-export const phoneSignals = (serial: string, ask: Asker) => {
+/** `serial`'s signals that are due, in one adb shell of only the commands that tell them, none where none is: dated to the middle of the trip there and back. The shell is killed once `signal` aborts. */
+export const phoneSignals = (serial: string, ask: Asker, signal: AbortSignal) => {
 	// `only`: `battery` heads names `dumpsys battery` doesn't tell, whose rates are not its.
 	const levels = ask.only('battery', 'charging', 'plugged', 'battery.voltage').due
 	const spare = ask('temperature').due
@@ -179,7 +179,7 @@ export const phoneSignals = (serial: string, ask: Asker) => {
 		timedLater(async () => {
 			const commands = parts.filter(({ due }) => due()).map(({ command }) => command)
 			if (commands.length === 0) return []
-			const dump = await adb$`adb -s ${serial} shell ${commands.join('; ')}`.text()
+			const dump = await adbText(['adb', '-s', serial, 'shell', commands.join('; ')], signal)
 			hal.named ||= /mName=battery[,}]/.test(halOf(dump))
 			camera.pids = /^CameraProviders:((?: \d+)*)$/m.exec(dump)?.[1]?.trim() ?? camera.pids
 			return parseSignals(dump)

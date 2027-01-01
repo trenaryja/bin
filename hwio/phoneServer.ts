@@ -1,9 +1,10 @@
 import { existsSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import * as R from 'remeda'
 // Built by build.ts from server/ (`bun run build`); embedded in the compiled binary.
 import serverJar from '../target/android/hwio-server.jar' with { type: 'file' }
-import { adb$, sweepJars } from './adb'
+import { adbRun, adbText, sweepJars } from './adb'
 import { SERVER, type Stream } from './core'
 import { toolPath } from './tools'
 
@@ -24,35 +25,53 @@ const scrcpyJar = () => {
 }
 
 /** Copies both jars to the phone; adb can't read the copy embedded in the compiled binary, so that one goes via tmp. */
-const pushServer = async (serial: string, id: string, owned: readonly string[]) => {
+const pushServer = async (serial: string, id: string, owned: readonly string[], signal?: AbortSignal) => {
 	const local = join(tmpdir(), 'hwio-server.jar')
 	await Bun.write(local, Bun.file(serverJar))
 	const [server, scrcpy] = deviceJars(id)
 	// The sweep is told `id`: its jars arrive while it looks, in no server's hold yet.
 	await Promise.all([
-		sweepJars(serial, [...owned, id]),
-		adb$`adb -s ${serial} push ${local} ${server}`.quiet(),
-		adb$`adb -s ${serial} push ${scrcpyJar()} ${scrcpy}`.quiet(),
+		sweepJars(serial, [...owned, id], signal),
+		adbText(['adb', '-s', serial, 'push', local, server], signal),
+		adbText(['adb', '-s', serial, 'push', scrcpyJar(), scrcpy], signal),
 	])
 }
 
 /** Whether both of run `id`'s jars are on the phone: another run's sweep can remove them under a runner that pushed once. */
-const jarsPresent = async (serial: string, id: string) =>
-	(await adb$`adb -s ${serial} shell ls ${deviceJars(id)}`.nothrow().quiet()).exitCode === 0
+const jarsPresent = async (serial: string, id: string, signal?: AbortSignal) =>
+	(await adbRun(['adb', '-s', serial, 'shell', 'ls', ...deviceJars(id)], signal)).code === 0
+
+/** What ends a step of reaching a phone: `signal` the step itself, `cleanup` the removal of what it left there. */
+export type Bounds = { signal?: AbortSignal; cleanup?: AbortSignal }
+
+/** Takes run `id`'s jars off the phone, as far as it answers before `signal` aborts. */
+export const removeServer = (serial: string, id: string, signal?: AbortSignal) =>
+	adbRun(['adb', '-s', serial, 'shell', 'rm', '-f', ...deviceJars(id)], signal)
+		.then(R.doNothing())
+		.catch(R.doNothing())
 
 /** Pushes run `id`'s jars unless this runner already did and both are still there; `pushed` remembers the phones. */
-export const ensureServer = async (serial: string, id: string, owned: readonly string[], pushed: Set<string>) => {
-	if (!pushed.has(serial) || !(await jarsPresent(serial, id))) await pushServer(serial, id, owned)
+export const ensureServer = async (
+	serial: string,
+	id: string,
+	{ owned, pushed, signal, cleanup }: { owned: readonly string[]; pushed: Set<string> } & Bounds,
+) => {
+	if (!pushed.has(serial) || !(await jarsPresent(serial, id, signal)))
+		await pushServer(serial, id, owned, signal).catch(async (error: unknown) => {
+			await removeServer(serial, id, cleanup)
+			throw error
+		})
 	pushed.add(serial)
 }
 
-export const removeServer = (serial: string, id: string) =>
-	adb$`adb -s ${serial} shell rm -f ${deviceJars(id)}`.nothrow().quiet()
-
 /** Refuses a phone where another server (another `hwio up`, this computer or another) already streams one that `clashes`: two servers evict each other's cameras in a loop (measured: both runs restart every few seconds and neither streams). `own` is this runner's id, whose dying predecessor may still be exiting. */
-export const assertFree = async (serial: string, clashes: (stream: Stream) => boolean, own?: string) => {
-	const ps = await adb$`adb -s ${serial} shell ps -A -o PID,STIME,ARGS`.nothrow().quiet()
-	for (const line of ps.text().split('\n')) {
+export const assertFree = async (
+	serial: string,
+	clashes: (stream: Stream) => boolean,
+	{ own, signal }: { own?: string; signal?: AbortSignal },
+) => {
+	const ps = await adbRun(['adb', '-s', serial, 'shell', 'ps', '-A', '-o', 'PID,STIME,ARGS'], signal)
+	for (const line of ps.stdout.split('\n')) {
 		const match = /^\s*(\d+)\s+(\S+)\s+app_process \/ (\S+) (.*)$/.exec(line)
 		if (match?.[3] !== SERVER.main) continue
 		const running = SERVER.parseArgs(match[4] ?? '')
@@ -78,14 +97,16 @@ export const serverCommand = (serial: string, id: string, args: string[]) => [
 ]
 
 /** A server run that does one thing and ends: `command` starts it with its arguments, `end` takes its jars off the phone. */
-export const ownRun = async (serial: string, runs: Set<string>) => {
+export const ownRun = async (serial: string, runs: Set<string>, { signal, cleanup }: Bounds = {}) => {
 	const id = runId()
-	const end = async () => {
+	let ended: Promise<void> | undefined
+	/** Once, however often asked. */
+	const end = () => {
 		runs.delete(id)
-		await removeServer(serial, id)
+		return (ended ??= removeServer(serial, id, cleanup))
 	}
 	runs.add(id)
-	await pushServer(serial, id, [...runs]).catch(async (error: unknown) => {
+	await pushServer(serial, id, [...runs], signal).catch(async (error: unknown) => {
 		await end()
 		throw error
 	})

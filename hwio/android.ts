@@ -1,6 +1,7 @@
 import { messageOf } from '@trenaryja/config'
 import { $ } from 'bun'
-import { adb$, adbEnv, backWithin, resolvePhone } from './adb'
+import * as R from 'remeda'
+import { adb$, adbEnv, adbRun, adbText, backWithin, resolvePhone } from './adb'
 import { CLOCK_EVERY_MS, clockPings } from './clock'
 import { type Refusal, refusedSetting } from './controls'
 import { fallbackStreams, groupOf, PhoneCameras, SERVER, type Stream } from './core'
@@ -10,6 +11,7 @@ import {
 	type DeviceGroup,
 	type Driver,
 	endedWithin,
+	graceAfter,
 	type GroupArgs,
 	type GroupState,
 	pause,
@@ -18,10 +20,10 @@ import {
 } from './driver'
 import { lines } from './lines'
 import type { Log } from './log'
-import { parseSensor, sensorKinds } from './phoneSensors'
 import { assertFree, ensureServer, ownRun, removeServer, runId, serverCommand } from './phoneServer'
-import { phoneSignals, sensorRates, sensorsAsked } from './phoneSignals'
-import { asker, poll, type ReadingsArgs, type Signal } from './signals'
+import { phoneSignals, sensorsAsked } from './phoneSignals'
+import { sensorsRun } from './sensorsRun'
+import { asker, poll } from './signals'
 import { photoFrom } from './still'
 
 /** An error's message; a failed shell command's is what it printed to stderr (Bun's own says only "Failed with exit code 1"). */
@@ -180,6 +182,77 @@ const afterRefusal = (
 	return kept
 }
 
+/** Readies the phone at `serial` for run `id` of `streams`: refused where another server has one, its jars there, a local port forwarded to each stream (`ports`, kept from run to run). */
+const readyServer = async (
+	serial: string,
+	{
+		id,
+		streams,
+		ports,
+		onStep,
+		signal,
+		...jars
+	}: {
+		id: string
+		streams: readonly Stream[]
+		ports: Map<Stream, number>
+		onStep: (step: string) => void
+		signal: AbortSignal
+		owned: readonly string[]
+		pushed: Set<string>
+		cleanup: AbortSignal
+	},
+) => {
+	onStep('checking what the phone streams already')
+	await assertFree(serial, (stream) => streams.includes(stream), { own: id, signal })
+	onStep("copying hwio's server to the phone")
+	await ensureServer(serial, id, { ...jars, signal })
+	onStep("forwarding the phone's ports")
+	for (const stream of streams) {
+		const known = ports.get(stream)
+		const target = `localabstract:${SERVER.socket(id, stream)}`
+		const printed = await adbText(['adb', '-s', serial, 'forward', `tcp:${known ?? 0}`, target], signal)
+		if (known === undefined) ports.set(stream, Number(printed))
+	}
+	onStep("starting hwio's server on the phone")
+}
+
+/** Takes what run `id` left off the phones it was pushed to: its jars, then the forwards to its streams. */
+const clearRuns = async ({
+	id,
+	pushed,
+	ports,
+	signal,
+}: {
+	id: string
+	pushed: Set<string>
+	ports: ReadonlyMap<Stream, number>
+	signal?: AbortSignal
+}) => {
+	for (const serial of pushed) {
+		// Forgotten as it is taken: a later pass does only what arrived since.
+		pushed.delete(serial)
+		// Side by side: a removal the phone never answers must not use up the time the forwards have.
+		await Promise.all([
+			removeServer(serial, id, signal),
+			...Array.from(ports.values(), (port) =>
+				adbRun(['adb', '-s', serial, 'forward', '--remove', `tcp:${port}`], signal).catch(R.doNothing()),
+			),
+		])
+	}
+}
+
+/** `clearRuns` for a group's `close`, begun already as `deadline` aborts: a server that no longer ends on its own takes the whole grace to stop. */
+const clearer = (run: Parameters<typeof clearRuns>[0], deadline?: AbortSignal) => {
+	let early: Promise<void> | undefined
+	deadline?.addEventListener('abort', () => void (early = clearRuns(run)), { once: true })
+	return async () => {
+		await early
+		// With no deadline (`cat`, `up`), a phone that stopped answering gets the stop grace from here.
+		await clearRuns({ ...run, signal: run.signal ?? graceAfter(AbortSignal.abort()) })
+	}
+}
+
 /** One phone's server process for one group (its cameras, its mic, its screen or the sound it plays), re-targetable while it runs: `set` restarts it with other streams, or stops it on none. Its id stays fixed for the runner's life, so its readers stay put; each attempt resolves the phone anew, so a phone back on a new ip:port is found again. */
 const phoneGroup = ({
 	phone,
@@ -190,8 +263,11 @@ const phoneGroup = ({
 	onRefused,
 	onOverloaded,
 	owned,
+	within,
 }: GroupArgs & { resolve: string }): DeviceGroup => {
 	const scid = runId()
+	const cleanup = within && graceAfter(within.deadline)
+	const onStep = within?.onStep ?? R.doNothing()
 	const ports = new Map<Stream, number>()
 	const live = new Set<Stream>()
 	/** The live run's control line (`launch`'s `send`), while one is live. */
@@ -203,12 +279,6 @@ const phoneGroup = ({
 	let current: { controller: AbortController; done: Promise<void> } | undefined
 	/** The streams of the last run that went live: what to fall back to when the phone refuses a bigger set. */
 	let lastLive: readonly Stream[] = []
-	const forward = async (to: string, stream: Stream) => {
-		const known = ports.get(stream)
-		const target = `localabstract:${SERVER.socket(scid, stream)}`
-		const printed = await adb$`adb -s ${to} forward tcp:${known ?? 0} ${target}`.quiet().text()
-		if (known === undefined) ports.set(stream, Number(printed))
-	}
 	const run = async (requested: readonly Stream[], signal: AbortSignal) => {
 		let streams = requested
 		const aborted = new Promise<void>((done) => {
@@ -222,6 +292,7 @@ const phoneGroup = ({
 			seen.add(line)
 		}
 		const command = (to: string) => serverCommand(to, scid, SERVER.streamArgs(scid, options(streams), streams))
+		const clearBy = cleanup ?? graceAfter(signal)
 		let delay = RETRY_MS.first
 		/** The serial the phone last answered at, whether the last try got no further than finding it, and whether the wait before it was cut short. */
 		let reached: string | undefined
@@ -230,17 +301,26 @@ const phoneGroup = ({
 		while (!signal.aborted) {
 			try {
 				lost = true
-				const serial = await resolvePhone(phone, resolve)
+				onStep('finding the phone')
+				const serial = await resolvePhone(phone, resolve, signal)
 				;[reached, lost] = [serial, false]
 				const running = streams
-				await assertFree(serial, (stream) => running.includes(stream), scid)
-				await ensureServer(serial, scid, owned(), pushed)
-				for (const stream of streams) await forward(serial, stream)
+				await readyServer(serial, {
+					id: scid,
+					streams,
+					ports,
+					onStep,
+					signal,
+					owned: owned(),
+					pushed,
+					cleanup: clearBy,
+				})
 				const server = await launch(command(serial), once, signal, {
 					refused: (refusal) => onRefused(running, refusal),
 					display: (stream, off) => onState([stream], { state: 'display', off }),
 					settled: (stream) => onState([stream], { state: 'settled' }),
 				})
+				onStep("waiting for a frame from hwio's server on the phone")
 				for (const stream of streams) live.add(stream)
 				send = server.send
 				clock = server.clock
@@ -290,6 +370,8 @@ const phoneGroup = ({
 		onState(streams, { state: 'stopped' })
 	}
 
+	const clear = clearer({ id: scid, pushed, ports, signal: cleanup }, within?.deadline)
+
 	return {
 		id: scid,
 		control: (line: string) => {
@@ -315,72 +397,7 @@ const phoneGroup = ({
 		close: async () => {
 			current?.controller.abort()
 			await current?.done
-			for (const serial of pushed) {
-				for (const port of ports.values()) await adb$`adb -s ${serial} forward --remove tcp:${port}`.nothrow().quiet()
-				await removeServer(serial, scid)
-			}
-		},
-	}
-}
-
-/** The phone's sensors (`Sensors.java`) until `stop`: `read` gives what was heard since the last, each dated by its own time on the phone's clock, mapped onto this computer's; with `once`, the server's one pass. Each distinct line it complains of (a refused location or Bluetooth) goes to `args.warn` as it comes. */
-const sensorsRun = async (serial: string, args: ReadingsArgs, runs: Set<string>) => {
-	const run = await ownRun(serial, runs)
-	const child = Bun.spawn(run.command(SERVER.sensorsArgs(args, sensorKinds(sensorRates(args.rates)))), {
-		stdin: 'pipe',
-		stdout: 'pipe',
-		stderr: 'pipe',
-		env: adbEnv,
-	})
-	const clock = clockPings({
-		send: (line) => {
-			if (child.exitCode !== null) return
-			void child.stdin.write(`${line}\n`)
-			void child.stdin.flush()
-		},
-		now: () => performance.now(),
-	})
-	clock.round()
-	const pinging = setInterval(clock.round, CLOCK_EVERY_MS)
-	const heard: NonNullable<ReturnType<typeof parseSensor>>[] = []
-	const complaints = new Set<string>()
-	const complained = (async () => {
-		for await (const line of lines(child.stderr)) {
-			if (!line || complaints.has(line)) continue
-			complaints.add(line)
-			args.warn?.(line)
-		}
-	})()
-	const ended = (async () => {
-		for await (const line of lines(child.stdout)) {
-			const event = clock.heard(line) ? undefined : parseSensor(line)
-			if (event) heard.push(event)
-		}
-		const [code] = await Promise.all([child.exited, complained])
-		if (code) throw new Error(`sensors failed: ${[...complaints].join('\n') || `exit ${code}`}`)
-	})()
-	// Thrown at the next `read`, not as a rejection nothing handles.
-	ended.catch(() => {})
-	return {
-		read: async (): Promise<Signal[]> => {
-			if (args.once || child.exitCode !== null) await ended
-			const offset = clock.offset()
-			if (!offset) return []
-			return heard.splice(0).flatMap(({ phoneMs, found }) =>
-				found.map((signal) => ({
-					...signal,
-					atMs: performance.timeOrigin + phoneMs + offset.offsetMs,
-					withinMs: offset.errorMs,
-				})),
-			)
-		},
-		/** Closing stdin ends the server on the phone. */
-		stop: async () => {
-			clearInterval(pinging)
-			await child.stdin.end()
-			await endedWithin(child, STOP_GRACE_MS)
-			child.kill()
-			await run.end()
+			await clear()
 		},
 	}
 }
@@ -393,20 +410,34 @@ export const phoneDriver = (phone: string, resolve: string, runs: Set<string>): 
 		return { ...group, close: () => group.close().finally(() => runs.delete(group.id)) }
 	},
 	async *readings(args) {
-		const serial = await resolvePhone(phone, resolve)
+		const { onStep } = args
+		onStep?.('finding the phone')
+		const serial = await resolvePhone(phone, resolve, args.signal)
 		const sensors = sensorsAsked(args.rates) ? await sensorsRun(serial, args, runs) : undefined
 		try {
-			const told = phoneSignals(serial, asker(args.rates))
-			yield* poll(async () => [...(await told()), ...((await sensors?.read()) ?? [])], args)
+			const told = phoneSignals(serial, asker(args.rates), args.signal)
+			yield* poll(async () => {
+				onStep?.("asking the phone's services")
+				const services = await told()
+				onStep?.("waiting for the readings from hwio's server on the phone")
+				return [...services, ...((await sensors?.read()) ?? [])]
+			}, args)
 		} finally {
 			await sensors?.stop()
 		}
 	},
 	hardware: async () => ({ cameras: await listCameras(await resolvePhone(phone, resolve), runs) }),
 	photo: async (args) => {
-		const serial = await resolvePhone(phone, resolve)
-		await assertFree(serial, (stream) => groupOf(stream) === 'camera')
-		const run = await ownRun(serial, runs)
+		const { signal, onStep } = args
+		const cleanup = graceAfter(signal)
+		onStep?.('finding the phone')
+		const serial = await resolvePhone(phone, resolve, signal)
+		onStep?.('checking what the phone streams already')
+		await assertFree(serial, (stream) => groupOf(stream) === 'camera', { signal })
+		onStep?.("copying hwio's server to the phone")
+		const run = await ownRun(serial, runs, { signal, cleanup })
+		onStep?.("waiting for the photo from hwio's server on the phone")
+		signal.addEventListener('abort', () => void run.end(), { once: true })
 		return photoFrom(run.command(SERVER.photoArgs(args)), args).finally(run.end)
 	},
 })

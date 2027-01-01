@@ -22,10 +22,11 @@ import {
 	type UpOptions,
 } from './core'
 import type { Devices } from './devices'
+import type { Within } from './driver'
 import type { Log } from './log'
 import { tsDemuxer } from './mpegts'
 import { startSession } from './session'
-import { parseRates, type Reading } from './signals'
+import { parseRates, passMsOf, SENSORS } from './signals'
 import { formatEvent, type SessionStatus } from './status'
 import { assertUnheld, photoOf } from './still'
 import { toolPath } from './tools'
@@ -42,6 +43,9 @@ export const stopSignal = () => {
 
 /** What a pipe verb reads its feed with: the feed's device's options, every device, and where to log. */
 export type PipeSetup = { options: UpOptions; devices: Devices; log: Log }
+
+/** What opening a feed needs of `PipeSetup`. */
+type FeedSetup = Omit<PipeSetup, 'devices'> & { devices: Pick<Devices, 'driverOf' | 'isPhone'> }
 
 /** Says of a feed being opened what another hwio reading it needs: the size it streams at (`SERVER.chosen`) and that its camera's exposure settled (`SERVER.settled`), or why it doesn't stream. */
 const tellReader = async (
@@ -66,7 +70,7 @@ const tellReader = async (
 /** `feed` as MPEG-TS, with its sound when `sound` (`soundOf`): through the `hwio up` running on `options.port` when there is one, sharing its stream, else from a session of this process's own. `close` ends the read, and the session when it's this process's. */
 const openFeed = async (
 	feed: Feed,
-	{ options, devices, log }: PipeSetup,
+	{ options, devices, log }: FeedSetup,
 	{ sound = false, tell = false, signal }: { sound?: boolean; tell?: boolean; signal: AbortSignal },
 ) => {
 	const port = Number(options.port)
@@ -133,23 +137,34 @@ const answerClock = async (signal: AbortSignal) => {
 	}
 }
 
-/** `hwio cat|snap <device>:sensors`: each reading a JSON line on stdout (`Reading`), pass after pass until Ctrl+C or the reader closes; `once`, one pass. Through the `hwio up` running on `options.port` when there is one, which reads a device once for all its readers and dates by its own `--time`. */
-export const catReadings = async (device: string, once: boolean, { options, devices }: PipeSetup) => {
-	const signal = stopSignal()
+/** `device`'s readings, a JSON line each (`Reading`), through the `hwio up` running on `options.port` when there is one, which reads a device once for all its readers and dates by its own `--time`. */
+const readingLines = async function* readingLines(
+	device: string,
+	{ once, signal, onWait }: { once: boolean; signal: AbortSignal; onWait?: Within['onWait'] },
+	{ options, devices }: PipeSetup,
+) {
 	const port = Number(options.port)
-	const shared = await sessionRunning(port)
-	const readings = shared ? undefined : deviceReadings(devices, options.time)
+	if (await sessionRunning(port)) {
+		// The session doesn't say when its pass's wait starts.
+		if (once) onWait?.(passMsOf(parseRates(options.every)))
+		return yield* readingsFromSession(port, { device, every: options.every, once }, signal)
+	}
+	const readings = deviceReadings(devices, options.time)
 	try {
-		const lines = readings
-			? Readable.from(readings.read(device, parseRates(options.every), { once, signal })).map((pass: Reading[]) =>
-					pass.map((reading) => `${JSON.stringify(reading)}\n`).join(''),
-				)
-			: Readable.from(readingsFromSession(port, { device, every: options.every, once }, signal))
-		await pipeline(lines, process.stdout, { signal })
+		for await (const pass of readings.read(device, parseRates(options.every), { once, signal }))
+			yield pass.map((reading) => `${JSON.stringify(reading)}\n`).join('')
+	} finally {
+		await readings.close()
+	}
+}
+
+/** `hwio cat <device>:sensors`: its readings on stdout, pass after pass until Ctrl+C or the reader closes. */
+export const catReadings = async (device: string, setup: PipeSetup) => {
+	const signal = stopSignal()
+	try {
+		await pipeline(Readable.from(readingLines(device, { once: false, signal }, setup)), process.stdout, { signal })
 	} catch (error) {
 		if (!signal.aborted && !isClosedPipe(error)) throw error
-	} finally {
-		await readings?.close()
 	}
 }
 
@@ -228,19 +243,74 @@ const parseTimeout = (timeout: string) => {
 	return { timeoutS, patienceMs: Math.round(timeoutS * 500) }
 }
 
-/** The picture `take` resolves to, on stdout: nothing on Ctrl+C, and `late` as the error once `timeoutS` is up. */
-const printPicture = async (
-	{ timeoutS, late }: { timeoutS: number; late: string },
-	take: (signal: AbortSignal) => Promise<Uint8Array>,
+/** A signal that aborts `ms` from now, later by the longest wait told to `onWait` before then: waits run side by side. */
+const limitOf = (ms: number) => {
+	const over = new AbortController()
+	const abort = () => over.abort()
+	// Not `setTimeout`, which fires at once past 2^31 ms: a huge `--timeout` would end as it began.
+	const first = AbortSignal.timeout(ms)
+	let waitedMs = 0
+	first.addEventListener('abort', () => {
+		if (waitedMs) AbortSignal.timeout(waitedMs).addEventListener('abort', abort)
+		else abort()
+	})
+	const onWait = (waitMs: number) => {
+		if (!first.aborted) waitedMs = Math.max(waitedMs, waitMs)
+	}
+	return { signal: over.signal, onWait, waitedS: () => waitedMs / 1000 }
+}
+
+/** What `take` resolves to (a picture, a pass of readings), on stdout: nothing on Ctrl+C, and once `timeoutS` is up, not counting a wait `take` told, `late` as the error, of the last step it told (`first` until it tells one). */
+const printTaken = async (
+	{ timeoutS, first, late }: { timeoutS: number; first: string; late: (step: string, waitedS: number) => string },
+	take: (within: Within) => Promise<Uint8Array | string>,
 ) => {
 	const stopped = stopSignal()
-	const overdue = AbortSignal.timeout(timeoutS * 1000)
-	try {
-		process.stdout.write(await take(AbortSignal.any([stopped, overdue])))
-	} catch (error) {
-		if (stopped.aborted) return
-		throw overdue.aborted ? new Error(late, { cause: error }) : error
+	const limit = limitOf(timeoutS * 1000)
+	const overdue = limit.signal
+	let step = first
+	const onStep = (next: string) => {
+		// What stopping starts afterwards is not what took the time.
+		if (!overdue.aborted) step = next
 	}
+	try {
+		const taken = await take({ deadline: AbortSignal.any([stopped, overdue]), onStep, onWait: limit.onWait })
+		// Not `stdout.write`, whose closed pipe no `catch` hears.
+		await pipeline(Readable.from([taken]), process.stdout)
+	} catch (error) {
+		if (stopped.aborted || isClosedPipe(error)) return
+		throw overdue.aborted ? new Error(late(step, limit.waitedS()), { cause: error }) : error
+	}
+}
+
+/** `devices` whose every stream and reading is held to `within`. */
+const heldTo = (devices: Devices, within: Within): Devices => ({
+	...devices,
+	driverOf: (device: string) => {
+		const driver = devices.driverOf(device)
+		return {
+			...driver,
+			group: (args) => driver.group({ ...args, within }),
+			readings: (args) => driver.readings({ ...args, onStep: within.onStep, onWait: within.onWait }),
+		}
+	},
+})
+
+/** `hwio snap <device>:sensors`: one pass of its readings on stdout, within `timeout` seconds besides the pass's own `--every` wait. */
+export const snapReadings = async (device: string, timeout: string, setup: PipeSetup) => {
+	const { timeoutS } = parseTimeout(timeout)
+	const late = (step: string, waitedS: number) =>
+		`no reading from ${device}:${SENSORS} within ${timeoutS} s${waitedS ? ` besides its ${waitedS} s pass` : ''}, still ${step}: raise --timeout`
+	await printTaken({ timeoutS, first: 'reading', late }, async (within) => {
+		const signal = within.deadline
+		const limited = { ...setup, devices: heldTo(setup.devices, within) }
+		const text = (
+			await Array.fromAsync(readingLines(device, { once: true, signal, onWait: within.onWait }, limited))
+		).join('')
+		// A driver may end quietly when aborted; a pass that did come is kept, however long the cleanup took.
+		if (!text) signal.throwIfAborted()
+		return text
+	})
 }
 
 export const snapFeed = async (
@@ -252,12 +322,15 @@ export const snapFeed = async (
 	const known = SNAP_FORMATS.frame.find((name) => name === format)
 	if (!known) throw new Error(`bad --format "${format}": ${SNAP_OPTIONS.format.help}`)
 	const { timeoutS, patienceMs } = parseTimeout(timeout)
-	const late = `no frame from ${feedSpec(feed)} within ${timeoutS} s — \`hwio ls\` shows why, or raise --timeout`
-	await printPicture({ timeoutS, late }, async (signal) => {
+	const late = (step: string) =>
+		`no frame from ${feedSpec(feed)} within ${timeoutS} s, still ${step} — \`hwio ls\` shows why, or raise --timeout`
+	await printTaken({ timeoutS, first: 'waiting for a frame', late }, async (within) => {
+		const signal = within.deadline
 		const patience = AbortSignal.timeout(patienceMs)
 		const done = new AbortController()
 		const reading = AbortSignal.any([signal, done.signal])
-		const { body, status, close } = await openFeed(feed, setup, { signal: reading })
+		const limited = { ...setup, devices: heldTo(setup.devices, within) }
+		const { body, status, close } = await openFeed(feed, limited, { signal: reading })
 		const ready = async () => (await isSettled(feed, status)) || patience.aborted
 		return heldUntil(body, { stream: feed.stream, ready, signal: reading })
 			.then(({ held, earlyS }) => decodeFrame(held, { format: known, earlyS, signal }))
@@ -280,8 +353,10 @@ export const snapPhoto = async (
 	const turned = orient ?? session?.orient[feed.phone] ?? options.orient
 	const { args, take } = photoOf(feed, devices.driverOf(feed.phone), { format, orient: turned, patienceMs })
 	if (session) assertUnheld(feed, session, port)
-	const late = `no photo from ${feedSpec(feed)} within ${timeoutS} s: raise --timeout`
-	await printPicture({ timeoutS, late }, (signal) => take({ ...args, log, signal }))
+	const late = (step: string) => `no photo from ${feedSpec(feed)} within ${timeoutS} s, still ${step}: raise --timeout`
+	await printTaken({ timeoutS, first: 'finding the phone', late }, ({ deadline, onStep }) =>
+		take({ ...args, log, signal: deadline, onStep }),
+	)
 }
 
 export const watchEvents = async (port: number, json: boolean) => {
