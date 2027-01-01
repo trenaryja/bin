@@ -91,7 +91,7 @@ test.skipIf(!Bun.which('ffmpeg'))(
 				}
 			},
 		}
-		const all = openDevices({}, '')
+		const all = openDevices({}, { resolve: '', 'location-lift': 'off' })
 		const devices = { ...all, isPhone: () => false, driverOf: () => ({ ...all.driverOf('porch'), ...driver }) }
 		const options = parseStreamOptions(R.mapValues(UP_OPTIONS, R.prop('default')), AUTO)
 		const readings = deviceReadings(devices, 'none')

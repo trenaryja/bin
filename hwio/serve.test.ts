@@ -10,7 +10,7 @@ const log = () => undefined
 
 test('only its own page and programs here reach the feeds, never another site open in the browser', async () => {
 	const options = parseStreamOptions(R.mapValues(UP_OPTIONS, R.prop('default')), AUTO)
-	const devices = openDevices({}, '')
+	const devices = openDevices({}, { resolve: '', 'location-lift': 'off' })
 	const session = startSession({ devices, options: () => options, log })
 	const { url, stop } = await serveSession({
 		session,

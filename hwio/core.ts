@@ -254,7 +254,7 @@ export const COMMANDS = {
 	orient: { values: ['port'], switches: [], takes: 'phone' },
 	set: { values: ['port', ...R.keys(SET_OPTIONS)], switches: R.keys(SET_SWITCHES), takes: 'feeds' },
 	status: { values: ['resolve'], switches: ['json'], takes: 'devices' },
-	rules: { values: ['resolve', 'time'], switches: ['json'] },
+	rules: { values: ['resolve', 'time', 'location-lift'], switches: ['json'] },
 	time: { values: ['time'], switches: ['json'] },
 	config: { values: R.keys(UP_OPTIONS), switches: ['json', 'schema'], takes: 'devices' },
 	obs: { values: SESSION_FLAGS, switches: [] },

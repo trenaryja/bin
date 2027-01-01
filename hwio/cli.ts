@@ -75,7 +75,7 @@ const USAGE = `Usage: hwio up [${FEED}...] [options]
        hwio orient <phone> [auto|follow|portrait|landscape|0|90|180|270] [--port <n>]
        hwio set ${FEED} [<setting>=<value>...] [--over <ms>] [--port <n>]
        hwio status [<device>...] [--json]
-       hwio rules [<device>...] [--json] [--resolve <command>] [--time <servers>]
+       hwio rules [<device>...] [--json] [--resolve <command>] [--time <servers>] [--location-lift <on|off>]
        hwio time [--json] [--time <servers>]
        hwio config [<device>...] [--json] [--schema] [options]
        hwio obs [options]
@@ -300,7 +300,7 @@ const up = async (
 
 const status = async (names: string[], { json, resolve }: { json: boolean; resolve?: string }, reach: () => void) => {
 	const file = readConfig()
-	const devices = openDevices(file, resolve ?? resolveOptions(file, {}).resolve, reach)
+	const devices = openDevices(file, resolveOptions(file, resolve === undefined ? {} : { resolve }), reach)
 	const asked =
 		names.length > 0 ? names.map((name) => ({ serial: deviceOf(name), model: '' })) : await everyDevice(devices, warn)
 	const found = await Promise.all(asked.map(({ serial, model }) => devices.statusOf(serial, model)))
@@ -449,7 +449,7 @@ const run = async (
 	const file = loadConfig(path)
 	const options = resolveOptions(file, flags)
 	const optionsOf: UpSetup['optionsOf'] = (device, held) => resolveOptions(file, flags, device, held)
-	const devices = openDevices(file, options.resolve, reach)
+	const devices = openDevices(file, options, reach)
 	if (command === 'up' || command === 'obs') {
 		const setup = { options, optionsOf, rules: file.rules, devices, chains: failoverChains(file) }
 		return command === 'up' ? up(rest, setup) : obs(setup)

@@ -15,7 +15,7 @@ export const EVERY_OPTION = {
 	default: '1',
 	pattern: /^(?:\d+(?:\.\d+)?|off)(?:,[a-z0-9.-]+\$?=(?:\d+(?:\.\d+)?|off))*$/,
 	expected: 'seconds (0 or more) or off, then any name=seconds or name=off',
-	help: "seconds between two readings of a device's sensors feed; 0 = as fast as the device answers. Readings that should differ follow by name, with their own seconds or off: 1,accelerometer=0,light=5,gyroscope=off. A name covers what it heads (temperature: every temperature.…) and its numbered ones (cell.signal: cell.signal-2), a name ending in $ only itself (battery$: the device's own, not those paired with it), the longest that fits wins, and off first leaves only the named. A device reads only what is asked for, each kind at its own rate. A phone's location keeps its rate only when it, or a signal that reads it, is named (off,location=1), which puts adb's shell in the phone's setting location_background_throttle_package_whitelist until the feed ends; unnamed, a fix comes only when Android gives a background app one, each 10 min (measured, Pixel 10 Pro XL). at 1 a MacBook's 120 readings cost 1 to 2% of one core, its light alone (off,light=1) under 0.5% (measured, M4)",
+	help: "seconds between two readings of a device's sensors feed; 0 = as fast as the device answers. Readings that should differ follow by name, with their own seconds or off: 1,accelerometer=0,light=5,gyroscope=off. A name covers what it heads (temperature: every temperature.…) and its numbered ones (cell.signal: cell.signal-2), a name ending in $ only itself (battery$: the device's own, not those paired with it), the longest that fits wins, and off first leaves only the named. A device reads only what is asked for, each kind at its own rate. A phone's location keeps its rate only when it, or a signal that reads it, is named (off,location=1) and --location-lift is on. At 1 a MacBook's 120 readings cost 1 to 2% of one core, its light alone (off,light=1) under 0.5% (measured, M4)",
 } as const satisfies OptionShape
 
 /** A name and its rate; `filled` where nobody asked for that name: hwio wrote it in, at the rate its asker gives the unnamed. */
@@ -194,8 +194,15 @@ export const asker = (rates: Rates) => {
 }
 export type Asker = ReturnType<typeof asker>
 
+/** `--location-lift`: whether a run may change the phone's setting that holds location back (`Sensors.Throttle`). */
+const LOCATION_LIFT_OPTION = {
+	default: 'on',
+	help: "whether a phone gives its location as often as asked. Android gives a background app, as hwio is to it, a fix each 10 min (measured, Pixel 10 Pro XL). on: while a feed names location (off,location=1) or a signal that reads it, or a rule reads it, adb's shell is added to the phone's setting location_background_throttle_package_whitelist, and the setting is put back when the last such feed ends; what a killed run left there, the next run that starts hwio's program on that phone puts back, on or off, as off,location=1 does and readings of only what the phone's services tell (off,charging=1) don't. off: the setting is left alone and location comes at Android's background rate. Feeds read through a running `hwio up` go by the one it was started with",
+	choices: ['on', 'off'],
+} as const satisfies OptionShape
+
 /** The options a sensors feed is read with. */
-export const READ_OPTIONS = { every: EVERY_OPTION, time: TIME_OPTION } as const
+export const READ_OPTIONS = { every: EVERY_OPTION, time: TIME_OPTION, 'location-lift': LOCATION_LIFT_OPTION } as const
 
 /**
  * One thing a device reports of itself, read once.

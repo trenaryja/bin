@@ -27,7 +27,7 @@ const asReadings = async function* asReadings(passes: AsyncIterable<Signal[]>, {
 /** `phone`'s readings (`Driver.readings`): what its services tell and what hwio's server hears of its sensors, each pass as it comes, or both in one with `once`. */
 export const phoneReadings = async function* phoneReadings(
 	args: Parameters<Driver['readings']>[0],
-	{ phone, resolve, runs }: { phone: string; resolve: string; runs: Set<string> },
+	{ phone, resolve, ...run }: { phone: string; resolve: string; lift: boolean; runs: Set<string> },
 ) {
 	const { onStep } = args
 	const services = serviceRates(args.rates)
@@ -36,7 +36,7 @@ export const phoneReadings = async function* phoneReadings(
 	const [ofServices = R.doNothing(), ofSensors = ofServices] = sourcesOf(both ? 2 : 1, args.sources)
 	onStep?.('finding the phone')
 	const serial = await resolvePhone(phone, resolve, args.signal)
-	const sensors = sensorsAsked(args.rates) ? await sensorsRun(serial, args, runs) : undefined
+	const sensors = sensorsAsked(args.rates) ? await sensorsRun(serial, args, run) : undefined
 	// Aborted as the reader leaves, so neither source reads on.
 	const left = new AbortController()
 	try {

@@ -328,7 +328,7 @@ final class Sensors implements SensorEventListener {
   }
 
   /**
-   * The shell's place, for as long as a run asks for location by name, in the phone's own setting of the apps Android gives fixes in the background at the rate they ask.
+   * The shell's place, for as long as a run asks for location by name with `--location-lift` on, in the phone's own setting of the apps Android gives fixes in the background at the rate they ask.
    * - Without it a 1 s ask became 10 min on a Pixel 10 Pro XL; with it that phone, still and indoors, gave a fix each 10 s (measured).
    * - {@link #RECORD} keeps what the setting was, from before it is changed until it is put back, so a run killed in between leaves the next one what to put back. A shell already in the setting is the user's own: nothing is recorded or changed.
    * - Runs share it through two locks on that file, which Linux drops however a run ends: {@link #TURN}, held by the one reading or changing either, and {@link #USE}, shared by all who need the shell there. The last to end puts the setting back.
@@ -390,7 +390,7 @@ final class Sensors implements SensorEventListener {
         }
         use = null;
       } catch (IOException | RuntimeException e) {
-        System.err.println("location: the phone's setting " + SETTING + " may still list " + SHELL + ", which the next hwio run takes out: " + e.getMessage());
+        System.err.println("location: the phone's setting " + SETTING + " may still list " + SHELL + ", which the next run that starts this program takes out, as --every off,location=1 does: " + e.getMessage());
       } finally {
         letGo();
       }

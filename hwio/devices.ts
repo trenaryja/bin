@@ -8,7 +8,7 @@ import { computedSignals } from './computed'
 import { computerDriver } from './computer'
 import { COMPUTER } from './computerName'
 import { computersIn, type ConfigFile, isPhoneIn } from './config'
-import { COMPUTER_STREAMS, computerStreams, type DeviceStatus, STREAM_NAMES } from './core'
+import { COMPUTER_STREAMS, computerStreams, type DeviceStatus, STREAM_NAMES, type UpOptions } from './core'
 
 /** A device and the streams it offers, by the names its feeds go by. */
 export const Offer = z.object({ device: z.string(), streams: z.array(z.string()).readonly() })
@@ -17,7 +17,7 @@ export type Offer = z.infer<typeof Offer>
 /** Every device `config` lets hwio reach: this computer, those it gives a `command`, and any other name, a phone over adb that `resolve` finds. `reach` hears before adb is first needed (`releasing`). */
 export const openDevices = (
 	config: Pick<ConfigFile, 'devices' | 'signals'>,
-	resolve: string,
+	{ resolve, 'location-lift': lift }: Pick<UpOptions, 'resolve' | 'location-lift'>,
 	reach: () => void = R.doNothing(),
 ) => {
 	const isPhone = isPhoneIn(config)
@@ -28,7 +28,7 @@ export const openDevices = (
 		const command = config.devices?.[device]?.command
 		if (command) return commandDriver(command)
 		reach()
-		return phoneDriver(device, resolve, runs)
+		return phoneDriver(device, { resolve, lift: lift === 'on', runs })
 	}
 	/** `phoneNames` of `resolve`. */
 	const phones = () => {

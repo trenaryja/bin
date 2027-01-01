@@ -9,15 +9,19 @@ import { ABORTED, ownRun } from './phoneServer'
 import { sensorRates } from './phoneSignals'
 import type { Signal, TellSource } from './signals'
 
-/** The phone's sensors (`Sensors.java`) until `stop`, each reading dated by its own time on the phone's clock, mapped onto this computer's: `passes` gives them as they are heard, calling `tell` once the server answers and once its first pass has been taken (`SERVER.sensorsTold`); `read`, with `once`, the server's one pass. Each distinct line it complains of (a refused location or Bluetooth) goes to `args.warn` as it comes. */
-export const sensorsRun = async (serial: string, args: Parameters<Driver['readings']>[0], runs: Set<string>) => {
+/** The phone's sensors (`Sensors.java`) until `stop`, each reading dated by its own time on the phone's clock, mapped onto this computer's: `passes` gives them as they are heard, calling `tell` once the server answers and once its first pass has been taken (`SERVER.sensorsTold`); `read`, with `once`, the server's one pass. Each distinct line it complains of (a refused location or Bluetooth) goes to `args.warn` as it comes. `lift`: whether it may lift the phone's limit on location, which it does only where location is asked for by name. */
+export const sensorsRun = async (
+	serial: string,
+	args: Parameters<Driver['readings']>[0],
+	{ lift, runs }: { lift: boolean; runs: Set<string> },
+) => {
 	const { signal } = args
 	args.onStep?.("copying hwio's server to the phone")
 	const run = await ownRun(serial, runs, { signal, cleanup: graceAfter(signal) })
 	if (signal.aborted) await run.end()
 	signal.throwIfAborted()
 	const rates = sensorRates(args.rates)
-	const asked = { kinds: sensorKinds(rates), lift: asksLocation(rates) }
+	const asked = { kinds: sensorKinds(rates), lift: lift && asksLocation(rates) }
 	const command = run.command((id) => SERVER.sensorsArgs(id, args, asked))
 	const child = Bun.spawn(command, { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: adbEnv })
 	// The one pass comes `--every` after the server starts.

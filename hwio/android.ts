@@ -422,14 +422,17 @@ const phoneGroup = ({
 	}
 }
 
-/** `phone` over adb, wherever `resolve` finds it. `runs` holds the ids of every run this process has on phones, so no run's sweep takes the jars another just pushed: the caller's, one for all its drivers. */
-export const phoneDriver = (phone: string, resolve: string, runs: Set<string>): Driver => ({
+/** `phone` over adb, wherever `resolve` finds it. `runs` holds the ids of every run this process has on phones, so no run's sweep takes the jars another just pushed: the caller's, one for all its drivers. `lift`: its readings may lift Android's limit on location (`--location-lift`). */
+export const phoneDriver = (
+	phone: string,
+	{ resolve, lift, runs }: { resolve: string; lift: boolean; runs: Set<string> },
+): Driver => ({
 	group: (args) => {
 		const group = phoneGroup({ ...args, resolve, owned: () => [...args.owned(), ...runs] })
 		runs.add(group.id)
 		return { ...group, close: () => group.close().finally(() => runs.delete(group.id)) }
 	},
-	readings: (args) => phoneReadings(args, { phone, resolve, runs }),
+	readings: (args) => phoneReadings(args, { phone, resolve, lift, runs }),
 	hardware: async () => ({ cameras: await listCameras(await resolvePhone(phone, resolve), runs) }),
 	photo: async (args) => {
 		const { signal, onStep } = args
