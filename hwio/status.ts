@@ -1,7 +1,17 @@
 import * as R from 'remeda'
 import { z } from 'zod'
 import { describeLatency, Latency } from './clock'
-import { feedName, ORIENTS, STREAM, type Stream } from './core'
+import { COMPUTER } from './computerName'
+import {
+	canStream,
+	computerStreams,
+	type DeviceStatus,
+	feedName,
+	ORIENTS,
+	type PhoneCameras,
+	STREAM,
+	type Stream,
+} from './core'
 import type { Log } from './log'
 import { SENSORS } from './signals'
 
@@ -241,3 +251,36 @@ export const formatSession = ({ feeds, phones, sensors = [], rules = [] }: Sessi
 /** A session's status as `ls` prints it: its lines, or `json`. */
 export const sessionText = (session: SessionStatus, json: boolean) =>
 	json ? JSON.stringify(session, undefined, 2) : formatSession(session)
+
+/** Each lens's photos, its name padded to the longest; none for a phone program that tells none. */
+const photoLines = ({ lenses }: PhoneCameras) => {
+	const width = Math.max(...lenses.map(({ name }) => name.length))
+	return lenses.flatMap(({ name, photos }) => {
+		if (!photos) return []
+		const told = photos.map(
+			({ format, size, maximumResolution }) => `${format} ${size}${maximumResolution ? ' at maximum resolution' : ''}`,
+		)
+		return `  ${name.padEnd(width)}  photo ${told.join(', ') || 'none'}`
+	})
+}
+
+/** `hwio status` for people, a line per device: a computer's streams; a phone's lenses as `hwio` names them with their zoom, and whether back + front stream at once (a side's lenses always stream together), then a line per lens of the photos it gives. */
+export const formatStatus = (phones: DeviceStatus[]) =>
+	phones
+		.map((phone) => {
+			const label =
+				phone.serial === COMPUTER
+					? `${COMPUTER} (this computer)`
+					: phone.model
+						? `${phone.model} (${phone.serial})`
+						: phone.serial
+			if ('error' in phone) return `${label}: ${phone.error}`
+			if ('streams' in phone)
+				return `${label}: ${computerStreams(phone.streams.map((x) => x.name))
+					.toSorted()
+					.join(', ')}`
+			const lenses = phone.cameras.lenses.map(({ name, zoom }) => `${name} ${zoom}×`)
+			const both = canStream(phone.cameras, ['back', 'front']) ? 'back + front at once' : 'back or front, not both'
+			return [`${label}: ${lenses.join(', ')} — ${both}`, ...photoLines(phone.cameras)].join('\n')
+		})
+		.join('\n')

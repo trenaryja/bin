@@ -27,12 +27,16 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /**
  * {@code HwioServer photo <stream> <jpg|dng> <orient> <patience ms>}: one photo from a camera or lens at the largest size it lists, the file alone on stdout ({@code SERVER.photoArgs} in core.ts).
@@ -42,6 +46,8 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 final class Still {
   static final String NAME = "photo";
+  /** What {@code snap --photo} can ask for ({@code SNAP_FORMATS.photo} in core.ts). */
+  private static final List<String> FORMATS = List.of("jpg", "dng");
   /** The top of the range Android's {@code JPEG_QUALITY} calls typical. */
   private static final byte JPEG_QUALITY = 95;
   /** About the size the preview runs at, well inside the 1080p Camera2 guarantees beside a camera's largest photo: only its frames' results are read. */
@@ -89,7 +95,7 @@ final class Still {
   static void run(String[] args, FileOutputStream out) {
     try {
       String name = args[1];
-      if (!Arrays.asList("jpg", "dng").contains(args[2])) HwioServer.fail(HwioServer.EXIT_UNSUPPORTED, "a photo is jpg or dng, not " + args[2]);
+      if (!FORMATS.contains(args[2])) HwioServer.fail(HwioServer.EXIT_UNSUPPORTED, "a photo is " + String.join(" or ", FORMATS) + ", not " + args[2]);
       HandlerThread thread = new HandlerThread("photo");
       thread.start();
       Handler handler = new Handler(thread.getLooper());
@@ -97,12 +103,12 @@ final class Still {
       CameraManager manager = HwioServer.cameraManager();
       List<HwioServer.Lens> lenses = HwioServer.lenses(manager);
       if (lenses.isEmpty()) HwioServer.fail(1, "the camera service is restarting (it lists no cameras); take the photo again in a few seconds");
-      int format = args[2].equals("dng") ? ImageFormat.RAW_SENSOR : ImageFormat.JPEG;
+      int format = imageFormat(args[2]);
       Still still = new Still(manager, HwioServer.named(lenses, name), format, orientation.initial(), Long.parseLong(args[4]), handler);
-      List<Shot> shots = still.shots(format);
+      List<Shot> shots = shots(still.own, format);
       if (shots.isEmpty())
         HwioServer.fail(HwioServer.EXIT_UNSUPPORTED, name + " has no " + args[2] + " output; it gives "
-            + (format == ImageFormat.RAW_SENSOR && !still.shots(ImageFormat.JPEG).isEmpty() ? "jpg" : "no photos"));
+            + (format == ImageFormat.RAW_SENSOR && !shots(still.own, ImageFormat.JPEG).isEmpty() ? "jpg" : "no photos"));
       still.open(manager);
       for (Shot shot : shots) {
         if (still.take(shot, out)) HwioServer.exit(0);
@@ -115,12 +121,27 @@ final class Still {
     }
   }
 
+  private static int imageFormat(String format) {
+    return format.equals("dng") ? ImageFormat.RAW_SENSOR : ImageFormat.JPEG;
+  }
+
   private static long area(Size size) {
     return (long) size.getWidth() * size.getHeight();
   }
 
-  /** Every size this glass gives {@code format} at, largest first. Raw leaves out the maximum-resolution sizes: in that mode the sensor's color filter may not be the plain Bayer pattern a DNG declares ({@code SENSOR_INFO_BINNING_FACTOR}). */
-  private List<Shot> shots(int format) {
+  /** What {@code HwioServer list} tells of {@code own}'s photos: each format's largest size, and the maximum-resolution mode's largest as an entry of its own, each format's in the order a photo tries them. */
+  static JSONArray photos(CameraCharacteristics own) throws JSONException {
+    JSONArray photos = new JSONArray();
+    for (String format : FORMATS) {
+      Set<Boolean> told = new HashSet<>();
+      for (Shot shot : shots(own, imageFormat(format)))
+        if (told.add(shot.maximum)) photos.put(new JSONObject().put("format", format).put("size", shot.size.toString()).put("maximumResolution", shot.maximum));
+    }
+    return photos;
+  }
+
+  /** Every size {@code own}'s glass gives {@code format} at, largest first. Raw leaves out the maximum-resolution sizes: in that mode the sensor's color filter may not be the plain Bayer pattern a DNG declares ({@code SENSOR_INFO_BINNING_FACTOR}). */
+  private static List<Shot> shots(CameraCharacteristics own, int format) {
     List<Shot> shots = new ArrayList<>();
     add(shots, own.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP), format, false);
     if (format == ImageFormat.JPEG && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)

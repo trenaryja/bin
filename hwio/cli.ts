@@ -30,7 +30,6 @@ import {
 	type Feed,
 	FEED_COMMANDS,
 	feedSpec,
-	formatStatus,
 	isCommand,
 	LOCAL,
 	parseFeed,
@@ -53,7 +52,7 @@ import { catFeed, catReadings, snapFeed, snapPhoto, stopSignal, watchEvents } fr
 import { serveSession } from './serve'
 import { startSession } from './session'
 import { SENSORS } from './signals'
-import { sessionText } from './status'
+import { formatStatus, sessionText } from './status'
 
 const flagHelp = (options: Record<string, { default: string | boolean; help: string }>) =>
 	R.entries(options)
@@ -127,9 +126,9 @@ set     Changes a camera feed's picture in the running \`hwio up\`, live, kept a
         \`hwio set my-phone zoom=2x focus=2m --over 3000\`. Every lens of that camera follows; the phone refuses
         what the camera can't do and clamps what it can only partly do, logging why. No settings: prints the
         feed's. A setting at its reset value (auto, off, 0) is forgotten.
-status  Every computer's cameras, mics and screens; connected phones, their lenses with zoom, and whether
-        back + front stream at once. Devices named: those alone. --json adds labels, ids, sizes, frame rates
-        and focal lengths.
+status  Every computer's cameras, mics and screens; connected phones, their lenses with zoom, whether back
+        + front stream at once, and the largest photo of each lens (snap --photo), per format. Devices named:
+        those alone. --json adds labels, ids, sizes, frame rates and focal lengths.
 rules   Each of the config file's rules judged now for each device (or those named): true, not, or unknown,
         with every test and the reading it met. --json for scripts. A running \`hwio up\` holds them for each
         device with a feed: \`ls\` lists those that hold, \`watch\` each start and end.

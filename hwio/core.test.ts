@@ -4,7 +4,6 @@ import {
 	BASIC_STREAMS,
 	canStream,
 	fallbackStreams,
-	formatStatus,
 	type Group,
 	groupOf,
 	isAudio,
@@ -21,6 +20,7 @@ import {
 } from './core'
 import { displayOf } from './display'
 import { menuKeys, menuLines } from './menu'
+import { formatStatus } from './status'
 
 // `HwioServer list` on a Pixel 7 Pro (trimmed) and a Pixel 4 XL, whose HAL streams one camera at a time.
 const PIXEL_7_PRO: PhoneCameras = {

@@ -455,6 +455,10 @@ export const PhoneCameras = z.object({
 			facing: z.string(),
 			equivalentMm: z.number(),
 			zoom: z.number(),
+			/** The largest photo `snap --photo` can ask of it, per format, as the sensor lies; `maximumResolution`: the one of its maximum-resolution mode, told beside the ordinary mode's (jpg alone: `Still.java` takes no raw there). Absent from an older phone program. */
+			photos: z
+				.array(z.object({ format: z.enum(SNAP_FORMATS.photo), size: z.string(), maximumResolution: z.boolean() }))
+				.optional(),
 		}),
 	),
 	/** Each codec's default encoder's profiles, as `CodecProfileLevel` names them without the codec (`Main`, `Main10`, `High`…). */
@@ -476,24 +480,3 @@ export const ComputerStreams = z.array(z.object({ name: z.string(), label: z.str
 /** What a device has to stream: a phone's cameras, or a computer's streams. */
 export type Hardware = { cameras: PhoneCameras } | { streams: z.infer<typeof ComputerStreams> }
 export type DeviceStatus = { serial: string; model: string } & (Hardware | { error: string })
-
-/** `hwio status` for people, a line per device: a computer's streams; a phone's lenses as `hwio` names them with their zoom, and whether back + front stream at once (a side's lenses always stream together). */
-export const formatStatus = (phones: DeviceStatus[]) =>
-	phones
-		.map((phone) => {
-			const label =
-				phone.serial === COMPUTER
-					? `${COMPUTER} (this computer)`
-					: phone.model
-						? `${phone.model} (${phone.serial})`
-						: phone.serial
-			if ('error' in phone) return `${label}: ${phone.error}`
-			if ('streams' in phone)
-				return `${label}: ${computerStreams(phone.streams.map((x) => x.name))
-					.toSorted()
-					.join(', ')}`
-			const lenses = phone.cameras.lenses.map(({ name, zoom }) => `${name} ${zoom}×`)
-			const both = canStream(phone.cameras, ['back', 'front']) ? 'back + front at once' : 'back or front, not both'
-			return `${label}: ${lenses.join(', ')} — ${both}`
-		})
-		.join('\n')

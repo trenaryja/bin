@@ -515,7 +515,8 @@ public final class HwioServer {
     JSONArray lenses = new JSONArray();
     for (Lens lens : lenses(manager))
       lenses.put(new JSONObject().put("name", lens.name).put("id", lens.id).put("physical", lens.physical == null ? JSONObject.NULL : lens.physical)
-          .put("facing", lens.facing).put("equivalentMm", Math.round(lens.equivalentMm)).put("zoom", Math.round(lens.zoom * 100) / 100.0));
+          .put("facing", lens.facing).put("equivalentMm", Math.round(lens.equivalentMm)).put("zoom", Math.round(lens.zoom * 100) / 100.0)
+          .put("photos", Still.photos(manager.getCameraCharacteristics(lens.physical == null ? lens.id : lens.physical))));
     JSONObject encoders = new JSONObject();
     for (String[] codec : new String[][] {{"h264", MediaFormat.MIMETYPE_VIDEO_AVC, "AVCProfile"}, {"hevc", MediaFormat.MIMETYPE_VIDEO_HEVC, "HEVCProfile"}}) {
       if (!hasEncoder(codec[1], false)) continue;
