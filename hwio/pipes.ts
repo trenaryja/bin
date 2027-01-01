@@ -34,6 +34,7 @@ import type { Within } from './driver'
 import type { Log } from './log'
 import { needsLeave } from './macSignals'
 import { tsDemuxer } from './mpegts'
+import { oneOf } from './oneOf'
 import { startSession } from './session'
 import { asksAny, parseRates, passMsOf, READINGS_OPTION, SENSORS } from './signals'
 import { formatEvent, type SessionStatus } from './status'
@@ -348,8 +349,7 @@ export const snapFeed = async (
 	setup: PipeSetup,
 ) => {
 	if (isAudio(feed.stream)) throw new Error(`snap takes a picture feed (a camera, lens or screen), not ${feed.stream}`)
-	const known = SNAP_FORMATS.frame.find((name) => name === format)
-	if (!known) throw new Error(`bad --format "${format}": ${SNAP_OPTIONS.format.help}`)
+	const known = oneOf('--format', format, SNAP_FORMATS.frame, SNAP_OPTIONS.format.help)
 	const { timeoutS, patienceMs } = parseTimeout(timeout)
 	const late = (step: string) =>
 		`no frame from ${feedSpec(feed)} within ${timeoutS} s, still ${step} — \`hwio ls\` shows why, or raise --timeout`

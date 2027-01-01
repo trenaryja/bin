@@ -14,6 +14,7 @@ import {
 import { type Driver, endedWithin, STOP_GRACE_MS } from './driver'
 import { lines } from './lines'
 import type { Log } from './log'
+import { oneOf } from './oneOf'
 import { SENSORS } from './signals'
 import type { SessionStatus } from './status'
 
@@ -31,8 +32,7 @@ export const photoOf = (
 		throw new Error(
 			`--photo takes a camera or lens, not ${feed.stream}: \`hwio snap ${feed.phone}:back --photo\`, or another \`hwio status ${feed.phone}\` lists`,
 		)
-	const known = SNAP_FORMATS.photo.find((name) => name === format)
-	if (!known) throw new Error(`bad --format "${format}": ${SNAP_OPTIONS.format.help}`)
+	const known = oneOf('--format', format, SNAP_FORMATS.photo, SNAP_OPTIONS.format.help)
 	const args: PhotoArgs = { stream: feed.stream, format: known, orient: parseOrient(orient), patienceMs }
 	return { args, take: driver.photo }
 }

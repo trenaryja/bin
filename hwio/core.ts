@@ -4,6 +4,7 @@ import { CLOCK } from './clock'
 import { COMPUTER } from './computerName'
 import { SET_OPTIONS, SET_SWITCHES } from './controls'
 import { LOG_FORMATS } from './log'
+import { oneOf } from './oneOf'
 import { READ_OPTIONS, READINGS_OPTION, type ReadingsArgs } from './signals'
 import { bitsOf, type OptionShape, parseSteer, ranged, rangeOf, STEER_KEYS, STEER_OPTIONS, steered } from './steer'
 
@@ -103,11 +104,8 @@ export const ORIENT_ALIASES: Record<string, Orient> = { portrait: '0', landscape
 export const ORIENT_WORDS = [...ORIENTS.slice(0, 2), ...R.keys(ORIENT_ALIASES), ...ORIENTS.slice(2)]
 
 /** `auto`, `follow`, `portrait`, `landscape`, or degrees -> the orientation; anything else throws, naming the choices. */
-export const parseOrient = (value: string): Orient => {
-	const orient = ORIENT_ALIASES[value] ?? ORIENTS.find((choice) => choice === value)
-	if (!orient) throw new Error(`bad orientation "${value}": expected ${ORIENT_WORDS.join(', ')}`)
-	return orient
-}
+export const parseOrient = (value: string): Orient =>
+	ORIENT_ALIASES[value] ?? oneOf('orientation', value, ORIENTS, `expected ${ORIENT_WORDS.join(', ')}`)
 
 /** The orientation after `orient` in the menu's `r` cycle: auto, follow, then each pinned quarter turn, then auto again. */
 export const nextOrient = (orient: Orient): Orient => ORIENTS[(ORIENTS.indexOf(orient) + 1) % ORIENTS.length] ?? 'auto'
@@ -312,14 +310,10 @@ export const parseStreamOptions = (
 		size === 'auto' ? [auto.width, auto.height] : size === 'max' ? [NO_BOUND, NO_BOUND] : size.split('x').map(Number)
 	const rate = fps === 'auto' ? auto.fps : fps === 'max' ? NO_BOUND : Number(fps)
 	const bits = bitrate === 'auto' ? 0 : bitrate === 'max' ? NO_BOUND : (bitsOf(bitrate) ?? 0)
-	const path = RELAYS.find((name) => name === relay)
-	if (!path) throw new Error(`bad --relay "${relay}": expected ${RELAYS.join(', ')}`)
-	const format = CODECS.find((name) => name === codec)
-	if (!format) throw new Error(`bad --codec "${codec}": expected ${CODECS.join(', ')}`)
-	const dynamicRange = DYNAMIC_RANGES.find((name) => name === asked)
-	if (!dynamicRange) throw new Error(`bad --dynamic-range "${asked}": expected ${DYNAMIC_RANGES.join(', ')}`)
-	const aligned = SYNCS.find((name) => name === sync)
-	if (!aligned) throw new Error(`bad --sync "${sync}": expected ${SYNCS.join(' or ')}`)
+	const path = oneOf('--relay', relay, RELAYS)
+	const format = oneOf('--codec', codec, CODECS)
+	const dynamicRange = oneOf('--dynamic-range', asked, DYNAMIC_RANGES)
+	const aligned = oneOf('--sync', sync, SYNCS, `expected ${SYNCS.join(' or ')}`)
 	return {
 		...steered({ width, height, fps: rate, bitrate: bits }, steer),
 		orient: parseOrient(orient),

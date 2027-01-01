@@ -1,5 +1,6 @@
 /** What steers auto quality: `prefer`, and the range (`30..60`, `30..`, `..15`) each of fps, size and bitrate may hold auto within. Mechanism only: presets (`config.ts`) are what give them values. */
 import type { Log } from './log'
+import { oneOf } from './oneOf'
 
 /** What an option table entry holds; an open option's `pattern` is the grammar of its value and `expected` says it in words, so a flag, a config value and the JSON Schema agree. */
 export type OptionShape = {
@@ -80,8 +81,7 @@ const boundOf = (what: Ranged, text: string): Bounds =>
 
 /** What steers a feed, from its options: `prefer`, and the range each ranged knob holds auto within. Throws `bad --<flag> "<value>": expected …`, or for a floor above its ceiling, naming both. */
 export const parseSteer = (options: Record<string, string> & { prefer: string } & Record<Ranged, string>): Steer => {
-	const prefer = PREFERS.find((name) => name === options.prefer)
-	if (!prefer) throw new Error(`bad --prefer "${options.prefer}": expected ${PREFERS.join(', ')}`)
+	const prefer = oneOf('--prefer', options.prefer, PREFERS)
 	const floors: Bounds = {}
 	const ceilings: Bounds = {}
 	for (const what of ['fps', 'size', 'bitrate'] as const) {
