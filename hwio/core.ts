@@ -238,14 +238,14 @@ const snapFlags = (type: 'string' | 'boolean') =>
 	R.keys(SNAP_OPTIONS).filter((name) => SNAP_OPTIONS[name].type === type)
 
 const PIPE_OPTIONS = [...PHONE_OPTIONS, 'port', 'resolve', ...R.keys(READ_OPTIONS)] as const
-/** What `up` and `obs` read: every option bar `readings`, which `checkReadings` refuses there. */
+/** What `up` and `obs` read: every option bar `readings`, which `checkUnread` refuses there. */
 const SESSION_FLAGS = R.keys(UP_OPTIONS).filter((name) => name !== 'readings')
 type Shape = Record<'values' | 'switches', readonly string[]> & { takes?: 'feeds' | 'any-feed' | 'devices' | 'phone' }
 /** Each command, the flags it reads and what its words name (`takes`, absent: nothing completion offers), defined once: the CLI dispatches on these keys and completion offers them. Value flags take the next word. */
 export const COMMANDS = {
 	up: { values: SESSION_FLAGS, switches: [], takes: 'feeds' },
-	on: { values: ['port'], switches: [], takes: 'feeds' },
-	off: { values: ['port'], switches: [], takes: 'feeds' },
+	on: { values: ['port'], switches: ['json'], takes: 'feeds' },
+	off: { values: ['port'], switches: ['json'], takes: 'feeds' },
 	ls: { values: ['port'], switches: ['json'] },
 	watch: { values: ['port'], switches: ['json'] },
 	cat: { values: [...PIPE_OPTIONS, 'readings'], switches: ['mute', 'clock'], takes: 'any-feed' },

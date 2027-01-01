@@ -35,19 +35,26 @@ export const READINGS_OPTION = {
 	help: "its device's readings that a feed read by `hwio cat` or `hwio url` carries in step with its picture, as --every writes them (off,location=1: where it is, each second): the lines of its sensors feed, in a data track players skip, each stamped as a frame of its moment. off = no track, nothing read",
 } as const satisfies OptionShape
 
-/** Refuses a `--readings` asked on `command` where no stream would carry it; returns `flags`. Only a typed flag: a config file's is its default for `cat` and `url`. */
-export const checkReadings = <T extends { readings?: string }>(flags: T, command: string, words: readonly string[]) => {
-	if (!asksAny(parseRates(flags.readings ?? READINGS_OPTION.default))) return flags
-	if (command === 'up' || command === 'obs')
+/** Refuses a typed `--readings` where no stream would carry it, naming where its rates go; a config file's is its default for `cat` and `url`, so never refused. */
+export const checkReadings = (
+	{ readings = READINGS_OPTION.default, clock }: { readings?: string; clock: boolean },
+	command: string,
+	words: readonly string[],
+) => {
+	// A misspelled value is `checkFlags`'s to refuse.
+	if (!READINGS_OPTION.pattern.test(readings) || !asksAny(parseRates(readings))) return
+	if (command === 'up' || (command === 'obs' && words.length === 0))
 		throw new Error(
 			`\`hwio ${command}\` carries no --readings, as each reader asks for its own: \`hwio cat <device>:<stream> --readings <rates>\`, or the same on \`hwio url\``,
 		)
+	if (command !== 'cat' && command !== 'url' && command !== 'snap') return
 	const sensors = words.find((word) => word.endsWith(`:${SENSORS}`))
 	if (sensors)
 		throw new Error(
-			`${sensors} is the readings themselves, with no video to carry them: drop --readings and set their rates with --every`,
+			`${sensors} is the readings themselves, with no video to carry them: drop --readings, \`hwio ${command === 'snap' ? 'snap' : 'cat'} ${sensors} --every ${readings}\` reads them at those rates`,
 		)
-	return flags
+	if (command === 'cat' && clock)
+		throw new Error('`hwio cat --clock` carries no --readings, as the hwio reading it adds its own: drop --readings')
 }
 
 // eslint-disable-next-line unicorn/prefer-https -- an XML namespace, a name compared as text

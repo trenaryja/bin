@@ -42,6 +42,7 @@ import {
 	type UpOptions,
 } from './core'
 import { type Devices, openDevices } from './devices'
+import { checkUnread, FLAGS, usageOf } from './flags'
 import { heldRules } from './heldRules'
 import { formatLog, type Log, LOG_FORMATS } from './log'
 import { runMenu } from './menu'
@@ -50,7 +51,7 @@ import { becomeApp } from './ownApp'
 import { catFeed, catReadings, readsAsApp, snapFeed, snapPhoto, snapReadings, stopSignal, watchEvents } from './pipes'
 import { serveSession } from './serve'
 import { startSession } from './session'
-import { CARRIED_HELP, checkReadings, SENSORS } from './signals'
+import { CARRIED_HELP, SENSORS } from './signals'
 import { formatStatus, sessionText } from './status'
 
 const flagHelp = (options: Record<string, { default: string | boolean; help: string }>) =>
@@ -64,8 +65,8 @@ const flagHelp = (options: Record<string, { default: string | boolean; help: str
 const FEED = '<device>[:<stream>]'
 
 const USAGE = `Usage: hwio up [${FEED}...] [options]
-       hwio on ${FEED}... [--port <n>]
-       hwio off [${FEED}...] [--port <n>]
+       hwio on ${FEED}... [--json] [--port <n>]
+       hwio off [${FEED}...] [--json] [--port <n>]
        hwio ls [--json] [--port <n>]
        hwio watch [--json] [--port <n>]
        hwio cat ${FEED} [--mute] [--clock] [options] | <player>
@@ -74,6 +75,7 @@ const USAGE = `Usage: hwio up [${FEED}...] [options]
        hwio orient <phone> [auto|follow|portrait|landscape|0|90|180|270] [--port <n>]
        hwio set ${FEED} [<setting>=<value>...] [--over <ms>] [--port <n>]
        hwio status [<device>...] [--json]
+       hwio rules [<device>...] [--json] [--resolve <command>] [--time <servers>]
        hwio time [--json] [--time <servers>]
        hwio config [<device>...] [--json] [--schema] [options]
        hwio obs [options]
@@ -189,11 +191,12 @@ const readConfig = (heard: (problem: string) => void = warn): ConfigFile => {
 /** A pipe verb's log: people read its stderr while its stdout carries the stream. */
 const textLog: Log = (msg, fields) => warn(formatLog('text', msg, fields))
 
-/** A mistyped word gets the synopsis, not every page of help. */
+/** A mistyped word gets its command's synopsis, not every page of help. */
 const usageError = (message: string) => {
-	console.error(
-		`error: ${message}\n\n${USAGE.split('\n\n', 1)[0]}\n\n\`hwio --help\` explains each command, option and setting.`,
-	)
+	// Lenient, so a line the strict parse refused still names its command; a flag's value is not taken for one.
+	const [command] = parseArgs({ strict: false, options: FLAGS }).positionals
+	const usage = usageOf(USAGE.split('\n\n', 1)[0] ?? '', command)
+	console.error(`error: ${message}\n\n${usage}\n\n\`hwio --help\` explains each command, option and setting.`)
 	process.exit(2)
 }
 /** What `work` gives; what it throws is a command line it refuses. */
@@ -441,7 +444,7 @@ const run = async (
 	if (command === 'obs' && rest.length > 0) return askObs(rest)
 	if (command === 'completions') return void completions(rest)
 	const typed = R.pickBy(R.pick(values, R.keys(UP_OPTIONS)), R.isDefined)
-	const flags = await orUsage(() => checkReadings(checkFlags(typed), command, rest))
+	const flags = await orUsage(() => checkFlags(typed))
 	const path = configPath()
 	const file = loadConfig(path)
 	const options = resolveOptions(file, flags)
@@ -470,25 +473,17 @@ const run = async (
 async function main() {
 	const [first, second, ...words] = process.argv.slice(2)
 	if (first === 'complete' && second === '--') return completeWords(words)
-	const { values, positionals } = await orUsage(() =>
+	const { values, positionals, tokens } = await orUsage(() =>
 		parseArgs({
 			allowPositionals: true,
-			options: {
-				help: { type: 'boolean', short: 'h' },
-				...R.mapToObj(
-					R.values(COMMANDS).flatMap(({ switches }) => [...switches]),
-					(name) => [name, { type: 'boolean' as const, default: false }],
-				),
-				// No defaults: an option left out falls to the config file, then to its default (`resolveOptions`).
-				...R.mapValues(UP_OPTIONS, () => ({ type: 'string' as const })),
-				...SNAP_OPTIONS,
-				...R.mapValues(SET_OPTIONS, ({ default: value }) => ({ type: 'string' as const, default: value })),
-			},
+			tokens: true,
+			options: FLAGS,
 		}),
 	)
 	const [command, ...rest] = positionals
 	if (values.help || !command) return void console.log(USAGE)
 	if (!isCommand(command)) return usageError(`unknown command: ${command}`)
+	await orUsage(() => checkUnread(command, rest, { tokens, readings: values.readings, clock: values.clock }))
 	if (command === 'config' && values.schema) return void console.log(JSON.stringify(configSchema(), undefined, 2))
 
 	return releasing((reach) => run(command, rest, values, reach))
