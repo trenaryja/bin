@@ -3,7 +3,7 @@ import type { ServerWebSocket } from 'bun'
 import * as R from 'remeda'
 import { z } from 'zod'
 import { COMPUTER } from './computerName'
-import { sessionRunning } from './control'
+import { NO_ROUTE, sessionRunning } from './control'
 import { deviceOf, type Feed, feedSpec, groupOf, isAudio, parseFeed, parseOrient, SNAP_FORMATS, SOUND } from './core'
 import type { Devices } from './devices'
 import { BACKLOG_MS, recentBytes } from './hub'
@@ -259,7 +259,7 @@ export const serveSession = async ({ port, ...served }: Served & { port: number 
 		const route = routes[`${request.method} ${pathname}`]
 		return route
 			? route.answer(request, searchParams)
-			: new Response(`hwio answers\n${routeHelp(routes)}\n`, { status: 404 })
+			: new Response(`${NO_ROUTE}\n${routeHelp(routes)}\n`, { status: 404 })
 	}
 	const listen = () =>
 		Bun.serve<Viewer>({

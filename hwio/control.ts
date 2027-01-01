@@ -13,12 +13,16 @@ const base = (port: number) => `http://127.0.0.1:${port}`
 
 const refused = (error: unknown) => R.isObjectType(error) && 'code' in error && error.code === 'ECONNREFUSED'
 
+/** The first line a `hwio up` answers a route it has none of with. Every `up` still running says these words: changing them leaves it unrecognized. */
+export const NO_ROUTE = 'hwio answers'
+
 /** `path` on the session at `port` (`routesOf` in `serve.ts`): its response, or an error naming the cause; `heard` gets the headers of either. */
 const ask = async (
 	port: number,
 	path: string,
 	{ body, signal, heard }: { body?: unknown; signal?: AbortSignal; heard?: (headers: Headers) => void } = {},
 ) => {
+	const [route] = path.split('?', 1)
 	const response = await fetch(`${base(port)}${path}`, {
 		method: body === undefined ? 'GET' : 'POST',
 		body: body === undefined ? undefined : JSON.stringify(body),
@@ -26,11 +30,14 @@ const ask = async (
 	}).catch((error: unknown) => {
 		if (refused(error))
 			throw new Error(`no \`hwio up\` running on port ${port} — start one (\`hwio up\`), or name its --port`)
-		throw new Error(`port ${port} dropped ${path.split('?', 1)[0]}: ${String(error)}`, { cause: error })
+		throw new Error(`port ${port} dropped ${route}: ${String(error)}`, { cause: error })
 	})
 	heard?.(response.headers)
-	if (!response.ok) throw new Error(await response.text())
-	return response
+	if (response.ok) return response
+	const said = await response.text()
+	if (response.status === 404 && said.startsWith(`${NO_ROUTE}\n`))
+		throw new Error(`the \`hwio up\` on port ${port} is older than this hwio and has no ${route}: restart it`)
+	throw new Error(said)
 }
 
 /** The status of the session at `port`, once `change` is applied when given. */
