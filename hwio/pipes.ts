@@ -45,7 +45,7 @@ export const stopSignal = () => {
 export type PipeSetup = { options: UpOptions; devices: Devices; log: Log }
 
 /** What opening a feed needs of `PipeSetup`. */
-type FeedSetup = Omit<PipeSetup, 'devices'> & { devices: Pick<Devices, 'driverOf' | 'isPhone'> }
+type FeedSetup = Omit<PipeSetup, 'devices'> & { devices: Pick<Devices, 'driverOf' | 'isPhone' | 'known' | 'signals'> }
 
 /** Says of a feed being opened what another hwio reading it needs: the size it streams at (`SERVER.chosen`) and that its camera's exposure settled (`SERVER.settled`), or why it doesn't stream. */
 const tellReader = async (
@@ -67,11 +67,16 @@ const tellReader = async (
 	}
 }
 
-/** `feed` as MPEG-TS, with its sound when `sound` (`soundOf`): through the `hwio up` running on `options.port` when there is one, sharing its stream, else from a session of this process's own. `close` ends the read, and the session when it's this process's. */
+/** `feed` as MPEG-TS, with its sound when `sound` (`soundOf`): through the `hwio up` running on `options.port` when there is one, sharing its stream, else from a session of this process's own, which with `health` reads its phone's heat and camera-service memory while it streams. `close` ends the read, and the session when it's this process's. */
 const openFeed = async (
 	feed: Feed,
 	{ options, devices, log }: FeedSetup,
-	{ sound = false, tell = false, signal }: { sound?: boolean; tell?: boolean; signal: AbortSignal },
+	{
+		sound = false,
+		tell = false,
+		health = false,
+		signal,
+	}: { sound?: boolean; tell?: boolean; health?: boolean; signal: AbortSignal },
 ) => {
 	const port = Number(options.port)
 	if (await sessionRunning(port)) {
@@ -81,7 +86,11 @@ const openFeed = async (
 		return { body, status, close: () => body.then((video) => video.cancel()).catch(() => {}) }
 	}
 	const stream = parseStreamOptions(options, AUTO)
-	const session = startSession({ devices, options: () => stream, log })
+	// `--time` is not asked: health is judged by its values, and no one sees when they were read.
+	const readings = health
+		? deviceReadings(devices, 'none', (line, phone) => log(line, { level: 'warning', phone }))
+		: undefined
+	const session = startSession({ devices, options: () => stream, readings, log })
 	const body = session.stream(feed, { sound })
 	if (tell) void tellReader(feed, session.status, { log, signal })
 	return {
@@ -90,6 +99,7 @@ const openFeed = async (
 		close: async () => {
 			await body.then((video) => video.cancel()).catch(() => {})
 			await session.close()
+			await readings?.close()
 		},
 	}
 }
@@ -180,7 +190,7 @@ export const catFeed = async (feed: Feed, { mute, clock }: { mute: boolean; cloc
 	const signal = AbortSignal.any([stopSignal(), over.signal])
 	if (clock) void answerClock(over.signal).finally(() => over.abort())
 	try {
-		const { body, close } = await openFeed(feed, setup, { sound: !mute, tell: clock, signal })
+		const { body, close } = await openFeed(feed, setup, { sound: !mute, tell: clock, health: true, signal })
 		await body.then((video) => pipeline(Readable.fromWeb(video), process.stdout, { signal })).finally(close)
 	} catch (error) {
 		if (!signal.aborted && !isClosedPipe(error)) throw error

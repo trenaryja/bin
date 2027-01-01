@@ -340,7 +340,7 @@ const withSignals = ({
 				passes.push([...kept, ...work.heard(device, kept)])
 			}
 		}
-		if (reads) void ownPasses().then(passes.end).catch(passes.fail)
+		const owned = reads ? ownPasses().then(passes.end).catch(passes.fail) : undefined
 		for (const [from, asked] of plan.cross)
 			void keepReading(
 				read,
@@ -351,6 +351,7 @@ const withSignals = ({
 			yield* passes.read()
 		} finally {
 			stop.abort()
+			await owned
 		}
 	}
 
@@ -379,7 +380,7 @@ export const deviceReadings = (
 	return {
 		...hub,
 		close: async () => {
-			hub.close()
+			await hub.close()
 			;(await clock)?.close()
 		},
 	}

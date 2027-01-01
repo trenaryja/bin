@@ -298,7 +298,7 @@ export const startSession = ({
 	lingerMs?: number
 	/** Where phones' learned caps and relay paths persist: none, the user's cache. */
 	remembered?: Remembered
-	/** The hub the session's `sensors` feeds are read through, listed in its status, and its streaming phones' health is read through; none, and no health is read (a one-shot `cat` or `snap`). */
+	/** The hub the session's `sensors` feeds are read through, listed in its status, and its streaming phones' health is read through; none, and no health is read (a `snap`). */
 	readings?: Pick<ReadingsHub, 'read' | 'reading'>
 	/** The rules the session holds (`heldRules`): judged for each device with a feed; `options` gives a device's with those that hold. */
 	rules?: Pick<HeldRules, 'follow' | 'standing'>

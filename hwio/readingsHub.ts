@@ -52,6 +52,12 @@ const readingBy = (groups: ReadonlySet<Group>) =>
 		},
 	)
 
+/** Keeps `work` in `running` until it ends: every run not yet ended, its readers gone or not. */
+const hold = (running: Set<Promise<void>>, work: Promise<void>) => {
+	const ended: Promise<void> = work.finally(() => running.delete(ended))
+	running.add(ended)
+}
+
 /**
  * Each device read once, however many read it: `open` runs at what its readers ask between them (`uniteRates`), and each hears what is due by its own rates.
  * - A reader that joins or leaves changes what is asked: the new run's first pass lands before the old one stops, so no other reader waits on it.
@@ -60,6 +66,7 @@ const readingBy = (groups: ReadonlySet<Group>) =>
  * - One pass (`once`) is those last readings when they hold all it asks, else a read of its own that ends: no reader's run changes for it.
  * - A reader that falls behind keeps the newest reading of each name, so what it holds is bounded by the names.
  * - A device no one reads is not read.
+ * - `close` resolves once every run has ended: what a run does of its own (adb, the resolve command) is then over.
  */
 export const readingsHub = (
 	open: (
@@ -69,6 +76,7 @@ export const readingsHub = (
 	) => AsyncIterable<readonly Reading[]>,
 ) => {
 	const groups = new Set<Group>()
+	const running = new Set<Promise<void>>()
 	let runs = 0
 	const groupsOf = (device: string) => [...groups].filter((group) => group.device === device)
 	const add = (device: string, apart = false) => {
@@ -108,13 +116,15 @@ export const readingsHub = (
 			}
 			if (!run.stop.signal.aborted) throw new Error(`${group.device}'s readings ended`)
 		}
-		void read().catch((error: unknown) => {
-			if (!run.stop.signal.aborted) failed(group, run, error)
-		})
+		hold(
+			running,
+			read().catch((error: unknown) => failed(group, run, error)),
+		)
 		return run
 	}
 	/** `run` of `group` failed: the readers it leaves unread fail if it read their one ask, else each of their asks is read by itself. */
 	const failed = (group: Group, run: Run, error: unknown) => {
+		if (run.stop.signal.aborted) return
 		if (group.run === run) group.run = undefined
 		// The run due to take over says whether what is asked now can be read.
 		if (group.next && group.next !== run) return
@@ -202,8 +212,9 @@ export const readingsHub = (
 		},
 		/** Each device being read: what is asked of it between its readers, as `--every` says it, and each reader as it named itself, with what it asks and since when. */
 		reading: () => readingBy(groups),
-		close: () => {
+		close: async () => {
 			for (const group of groups) drop(group, new Error('hwio is stopping'))
+			await Promise.all(running)
 		},
 	}
 }
