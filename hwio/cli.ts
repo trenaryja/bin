@@ -49,17 +49,17 @@ import { formatLog, type Log, LOG_FORMATS } from './log'
 import { runMenu } from './menu'
 import { obsRequest, offerFeeds } from './obs'
 import { becomeApp } from './ownApp'
-import { catFeed, catReadings, snapFeed, stopSignal, watchEvents } from './pipes'
+import { catFeed, catReadings, snapFeed, snapPhoto, stopSignal, watchEvents } from './pipes'
 import { serveSession } from './serve'
 import { startSession } from './session'
 import { SENSORS } from './signals'
 import { sessionText } from './status'
 
-const flagHelp = (options: Record<string, { default: string; help: string }>) =>
+const flagHelp = (options: Record<string, { default: string | boolean; help: string }>) =>
 	R.entries(options)
 		.map(
 			([name, { default: value, help }]) =>
-				`  --${name.padEnd(8)} ${help}\n             (default: ${value}${PHONE_OPTIONS.some((option) => option === name) ? '; per device in the config file' : ''})`,
+				`  --${name.padEnd(8)} ${help}${value === false ? '' : `\n             (default: ${value}${PHONE_OPTIONS.some((option) => option === name) ? '; per device in the config file' : ''})`}`,
 		)
 		.join('\n')
 
@@ -72,7 +72,7 @@ const USAGE = `Usage: hwio up [${FEED}...] [options]
        hwio watch [--json] [--port <n>]
        hwio cat ${FEED} [--mute] [--clock] [options] | <player>
        hwio url ${FEED} [--mute] [--port <n>]
-       hwio snap ${FEED} [options] > frame.jpg
+       hwio snap ${FEED} [--photo] [options] > frame.jpg
        hwio orient <phone> [auto|follow|portrait|landscape|0|90|180|270] [--port <n>]
        hwio set ${FEED} [<setting>=<value>...] [--over <ms>] [--port <n>]
        hwio status [<device>...] [--json]
@@ -119,7 +119,8 @@ cat     A feed as MPEG-TS on stdout, playable from its first byte, until the rea
 url     The address the running \`hwio up\` serves a feed at, as cat gives it, for players that open URLs:
         \`iina "$(hwio url spare-phone)"\`, VLC.
 snap    One frame of a camera or screen feed on stdout, decoded by ffmpeg; same sources as cat. Of ${SENSORS}:
-        one pass of its readings.
+        one pass of its readings. --photo takes a phone camera's own full-sensor photo instead, as JPEG or the
+        sensor's raw file: \`hwio snap my-phone:tele --photo --format dng > porch.dng\`
 orient  Points a phone's cameras another way in the running \`hwio up\`, live (~1.5 s gap, the mic
         untouched); no value prints each phone's. See --orient. The menu's r key cycles it.
 set     Changes a camera feed's picture in the running \`hwio up\`, live, kept across restarts:
@@ -332,11 +333,12 @@ const pipeFeed = async (
 	command: 'cat' | 'url' | 'snap',
 	words: string[],
 	{ optionsOf, devices }: Pick<UpSetup, 'optionsOf' | 'devices'>,
-	values: { format: string; timeout: string; mute: boolean; clock: boolean },
+	values: { photo: boolean; format: string; timeout: string; orient?: string; mute: boolean; clock: boolean },
 ) => {
 	const [feed, ...extra] = words.length === 1 ? await parseFeeds(words, devices, command !== 'url') : []
 	if (!feed || extra.length > 0) return usageError(`hwio ${command} takes one feed: ${FEED}`)
 	const options = optionsOf(feed.phone)
+	if (command === 'snap' && values.photo) return snapPhoto(feed, values, { options, devices, log: textLog })
 	if (feed.stream === SENSORS) {
 		if (feed.phone === COMPUTER) askAsHwio(textLog)
 		return catReadings(feed.phone, command === 'snap', { options, devices, log: textLog })
@@ -428,6 +430,7 @@ const run = async (
 		json: boolean
 		mute: boolean
 		clock: boolean
+		photo: boolean
 		format: string
 		timeout: string
 		over: string
@@ -479,10 +482,8 @@ async function main() {
 				schema: { type: 'boolean', default: false },
 				// No defaults: an option left out falls to the config file, then to its default (`resolveOptions`).
 				...R.mapValues(UP_OPTIONS, () => ({ type: 'string' as const })),
-				...R.mapValues({ ...SNAP_OPTIONS, ...SET_OPTIONS }, ({ default: value }) => ({
-					type: 'string' as const,
-					default: value,
-				})),
+				...SNAP_OPTIONS,
+				...R.mapValues(SET_OPTIONS, ({ default: value }) => ({ type: 'string' as const, default: value })),
 			},
 		}),
 	).catch((error: unknown) => usageError(messageOf(error)))

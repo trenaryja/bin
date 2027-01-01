@@ -15,6 +15,8 @@ import {
 	LOCAL,
 	parseStreamOptions,
 	SERVER,
+	SNAP_FORMATS,
+	SNAP_OPTIONS,
 	type Stream,
 	type UpOptions,
 } from './core'
@@ -24,6 +26,7 @@ import { tsDemuxer } from './mpegts'
 import { startSession } from './session'
 import { parseRates, type Reading } from './signals'
 import { formatEvent, type SessionStatus } from './status'
+import { assertUnheld, photoOf } from './still'
 import { toolPath } from './tools'
 
 const statusIn = ({ feeds }: SessionStatus, feed: Feed) =>
@@ -173,7 +176,7 @@ export const catFeed = async (feed: Feed, { mute, clock }: { mute: boolean; cloc
 /** The first picture of `body`, MPEG-TS, `earlyS` seconds in, as ffmpeg writes a `format`; fails once `signal` aborts. */
 const decodeFrame = async (
 	body: ReadableStream<Uint8Array>,
-	{ format, earlyS, signal }: { format: 'jpg' | 'png'; earlyS: number; signal: AbortSignal },
+	{ format, earlyS, signal }: { format: (typeof SNAP_FORMATS.frame)[number]; earlyS: number; signal: AbortSignal },
 ) => {
 	const decoder = Bun.spawn(
 		[
@@ -217,42 +220,67 @@ const decodeFrame = async (
 	throw new Error(`ffmpeg could not decode a frame: ${why || `exit ${code}`}`)
 }
 
+const parseTimeout = (timeout: string) => {
+	const timeoutS = Number(timeout)
+	if (!(timeoutS > 0)) throw new Error(`bad --timeout "${timeout}": seconds, above 0`)
+	// Under a flickering light an exposure may never settle: past half the time a picture beats none.
+	return { timeoutS, patienceMs: Math.round(timeoutS * 500) }
+}
+
+/** The picture `take` resolves to, on stdout: nothing on Ctrl+C, and `late` as the error once `timeoutS` is up. */
+const printPicture = async (
+	{ timeoutS, late }: { timeoutS: number; late: string },
+	take: (signal: AbortSignal) => Promise<Uint8Array>,
+) => {
+	const stopped = stopSignal()
+	const overdue = AbortSignal.timeout(timeoutS * 1000)
+	try {
+		process.stdout.write(await take(AbortSignal.any([stopped, overdue])))
+	} catch (error) {
+		if (stopped.aborted) return
+		throw overdue.aborted ? new Error(late, { cause: error }) : error
+	}
+}
+
 export const snapFeed = async (
 	feed: Feed,
 	{ format, timeout }: { format: string; timeout: string },
 	setup: PipeSetup,
 ) => {
 	if (isAudio(feed.stream)) throw new Error(`snap takes a picture feed (a camera, lens or screen), not ${feed.stream}`)
-	if (format !== 'jpg' && format !== 'png') throw new Error(`bad --format "${format}": jpg or png`)
-	const timeoutS = Number(timeout)
-	if (!(timeoutS > 0)) throw new Error(`bad --timeout "${timeout}": seconds, above 0`)
-	const stopped = stopSignal()
-	const late = AbortSignal.timeout(timeoutS * 1000)
-	const signal = AbortSignal.any([stopped, late])
-	// Under a flickering light an exposure may never settle: a picture beats none.
-	const patience = AbortSignal.timeout(timeoutS * 500)
-	const done = new AbortController()
-	const reading = AbortSignal.any([signal, done.signal])
-	try {
+	const known = SNAP_FORMATS.frame.find((name) => name === format)
+	if (!known) throw new Error(`bad --format "${format}": ${SNAP_OPTIONS.format.help}`)
+	const { timeoutS, patienceMs } = parseTimeout(timeout)
+	const late = `no frame from ${feedSpec(feed)} within ${timeoutS} s — \`hwio ls\` shows why, or raise --timeout`
+	await printPicture({ timeoutS, late }, async (signal) => {
+		const patience = AbortSignal.timeout(patienceMs)
+		const done = new AbortController()
+		const reading = AbortSignal.any([signal, done.signal])
 		const { body, status, close } = await openFeed(feed, setup, { signal: reading })
 		const ready = async () => (await isSettled(feed, status)) || patience.aborted
-		const picture = await heldUntil(body, { stream: feed.stream, ready, signal: reading })
-			.then(({ held, earlyS }) => decodeFrame(held, { format, earlyS, signal }))
+		return heldUntil(body, { stream: feed.stream, ready, signal: reading })
+			.then(({ held, earlyS }) => decodeFrame(held, { format: known, earlyS, signal }))
 			.finally(() => {
 				done.abort()
 				return close()
 			})
-		process.stdout.write(picture)
-	} catch (error) {
-		if (stopped.aborted) return
-		if (!late.aborted) throw error
-		throw new Error(
-			`no frame from ${feedSpec(feed)} within ${timeoutS} s — \`hwio ls\` shows why, or raise --timeout`,
-			{
-				cause: error,
-			},
-		)
-	}
+	})
+}
+
+/** `hwio snap --photo`: the phone camera's own full-sensor photo on stdout, from a run of its own (`photoOf`). Turned by `orient`, a flag typed, else as the running session has the phone (`hwio orient`), else by its options. */
+export const snapPhoto = async (
+	feed: Feed,
+	{ format, timeout, orient }: { format: string; timeout: string; orient?: string },
+	{ options, devices, log }: PipeSetup,
+) => {
+	const { timeoutS, patienceMs } = parseTimeout(timeout)
+	const port = Number(options.port)
+	const session = (await sessionRunning(port)) ? await controlSession(port) : undefined
+	const turned = orient ?? session?.orient[feed.phone] ?? options.orient
+	const { args, take } = photoOf(feed, devices.driverOf(feed.phone), { format, orient: turned, patienceMs })
+	if (session) assertUnheld(feed, session, port)
+	const late = `no photo from ${feedSpec(feed)} within ${timeoutS} s: raise --timeout`
+	await printPicture({ timeoutS, late }, (signal) => take({ ...args, log, signal }))
 }
 
 export const watchEvents = async (port: number, json: boolean) => {

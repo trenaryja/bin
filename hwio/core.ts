@@ -214,13 +214,30 @@ export type PhoneOptions = Pick<UpOptions, (typeof PHONE_OPTIONS)[number]>
 /** What `auto` asks for: 1080p60, the most every phone measured (Pixel 4 XL, 5a, 7 Pro, 10 Pro XL) held per camera. */
 export const AUTO: Picture = { width: 1920, height: 1080, fps: 60 }
 
+/** What `snap` writes: a `frame` of the video, or with `--photo` the camera's own. */
+export const SNAP_FORMATS = { frame: ['jpg', 'png'], photo: ['jpg', 'dng'] } as const
+
+/** Each flag of `snap` as `parseArgs` takes it, with its help. */
 export const SNAP_OPTIONS = {
-	format: { default: 'jpg', help: 'jpg or png' },
+	photo: {
+		type: 'boolean',
+		default: false,
+		help: "a phone camera's own full-sensor photo, not a frame of its video: taken once exposure and focus settle, half of --timeout at most; none of the phone's cameras may be streaming",
+	},
+	format: {
+		type: 'string',
+		default: 'jpg',
+		help: `${SNAP_FORMATS.frame.join(' or ')}; with --photo ${SNAP_FORMATS.photo.join(' or ')}, the sensor's raw file`,
+	},
 	timeout: {
+		type: 'string',
 		default: '20',
 		help: 'seconds to wait for a frame before failing: a cold start took up to 5 s, retries back off to 8 s, keyframes come every 2 s (measured)',
 	},
 } as const
+
+const snapFlags = (type: 'string' | 'boolean') =>
+	R.keys(SNAP_OPTIONS).filter((name) => SNAP_OPTIONS[name].type === type)
 
 const PIPE_OPTIONS = [...PHONE_OPTIONS, 'port', 'resolve', ...R.keys(READ_OPTIONS)] as const
 /** Each command and the flags it reads, defined once: the CLI dispatches on these keys and completion offers them. Value flags take the next word. */
@@ -232,7 +249,7 @@ export const COMMANDS = {
 	watch: { values: ['port'], switches: ['json'] },
 	cat: { values: PIPE_OPTIONS, switches: ['mute', 'clock'] },
 	url: { values: ['port'], switches: ['mute'] },
-	snap: { values: [...PIPE_OPTIONS, ...R.keys(SNAP_OPTIONS)], switches: [] },
+	snap: { values: [...PIPE_OPTIONS, ...snapFlags('string')], switches: snapFlags('boolean') },
 	orient: { values: ['port'], switches: [] },
 	set: { values: ['port', ...R.keys(SET_OPTIONS)], switches: R.keys(SET_SWITCHES) },
 	status: { values: ['resolve'], switches: ['json'] },
@@ -315,6 +332,14 @@ export const parseStreamOptions = (
 /** A phone server's options: the parsed `hwio up` options, and `held`, no user option but the encoders the phone's other groups already run, filled in at each start. */
 export type StreamOptions = ReturnType<typeof parseStreamOptions> & { held?: readonly Held[] }
 
+/** What a photo is taken with (`SERVER.photoArgs`). */
+export type PhotoArgs = {
+	stream: Stream
+	format: (typeof SNAP_FORMATS.photo)[number]
+	orient: Orient
+	patienceMs: number
+}
+
 const BESIDE = 'refused-beside'
 
 /** The on-device server, `server/HwioServer.java`: its entry point, arguments and the contract of its output. */
@@ -386,6 +411,8 @@ export const SERVER = {
 		return scid && /^[0-9a-f]{8}$/.test(scid) && streams.length > 0 ? { scid, streams } : undefined
 	},
 	listArgs: ['list'],
+	/** A run that takes one photo (`Still.java`), its file alone on stdout, waiting up to `patienceMs` for exposure and focus to settle. */
+	photoArgs: (asked: PhotoArgs) => ['photo', asked.stream, asked.format, asked.orient, String(asked.patienceMs)],
 	/** A run that prints the phone's sensors (`Sensors.java`), a pass every `everyMs`, or `once`: those of each `kinds` at its own rate, the rest at `restMs`; no rate, not run. */
 	sensorsArgs: ({ everyMs, once, rates }: ReadingsArgs, kinds: ReadonlyMap<string, number | undefined>) => [
 		'sensors',

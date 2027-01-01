@@ -80,7 +80,7 @@ What scrcpy does and hwio doesn't.
 
 ## Camera
 
-- Stills: full-sensor photos, RAW, Ultra HDR. `snap` returns a video frame.
+- Stills: Ultra HDR, and a photo while that phone's cameras stream (`snap --photo` needs them free).
 - Video above 12 MP: Android lists those sizes separately.
 - Slow shutter: exposure stops at the frame rate; hwio should lower the rate and say so.
 - Codecs: AV1 and VP9 where the phone encodes them, if a container both ends read can carry them.

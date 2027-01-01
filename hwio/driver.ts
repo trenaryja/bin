@@ -2,7 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import * as R from 'remeda'
 import type { ClockOffset } from './clock'
 import type { Refusal } from './controls'
-import type { Hardware, SERVER, Stream, StreamOptions } from './core'
+import type { Hardware, PhotoArgs, SERVER, Stream, StreamOptions } from './core'
 import type { Log } from './log'
 import type { PhoneMemory } from './memory'
 import type { Reading, ReadingsArgs } from './signals'
@@ -61,6 +61,8 @@ export type Driver = {
 	readings: (args: ReadingsArgs) => AsyncIterable<Reading[]>
 	/** What the device has to stream, for `hwio status`. */
 	hardware: () => Promise<Hardware>
+	/** One photo from a camera nothing streams from, as its file; a device that takes none leaves it out. */
+	photo?: (args: PhotoArgs & { log: Log; signal: AbortSignal }) => Promise<Uint8Array>
 }
 
 /** How long a run gets to let go of its hardware before it is killed. */

@@ -65,7 +65,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Streams this phone's cameras or lenses as MPEG-TS (H.264 or HEVC, {@link #mime}) on abstract sockets {@code hwio_<scid>_<stream>}, its screen likewise ({@link Screen}), and its mic and playback audio as AAC ({@link Audio}, {@link PlaybackAudio}); {@code HwioServer list} prints its cameras as one JSON line.
+ * Streams this phone's cameras or lenses as MPEG-TS (H.264 or HEVC, {@link #mime}) on abstract sockets {@code hwio_<scid>_<stream>}, its screen likewise ({@link Screen}), and its mic and playback audio as AAC ({@link Audio}, {@link PlaybackAudio}); {@code HwioServer list} prints its cameras as one JSON line, {@code HwioServer photo} takes one photo ({@link Still}).
  * - All streams are stamped on the phone's boot clock, so streams of one phone line up wherever they are muxed; stdin {@code clock <id>} reads it ({@link #clock}).
  * - Several cameras stream only from one process, opened together before any starts: two processes evict each other, and the Pixel 5a refuses a second open once the first streams (both measured).
  * - A client may drop and reconnect at any time; the cameras keep running and each new client starts at a fresh keyframe.
@@ -93,6 +93,14 @@ public final class HwioServer {
       Map<String, String> kinds = new HashMap<>();
       for (int i = 4; i < args.length; i++) kinds.put(args[i].substring(0, args[i].indexOf('=')), args[i].substring(args[i].indexOf('=') + 1));
       Sensors.run(Long.parseLong(args[1]), args[2].equals("once"), args[3], kinds);
+    }
+    if (args.length == 5 && args[0].equals(Still.NAME)) {
+      // Stdout carries the photo alone: what the shims print goes with the errors.
+      System.setOut(System.err);
+      watchStdin();
+      Looper.prepareMainLooper();
+      applyWorkarounds();
+      Still.run(args, new java.io.FileOutputStream(java.io.FileDescriptor.out));
     }
     String usage = "usage: HwioServer <scid> size=<W>x<H> fps=<n> bitrate=<n|0> orient=<auto|follow|0|90|180|270> [relay=<auto|on|off>] [codec=<auto|h264|hevc>] [dynamic-range=<sdr|auto|hlg|hdr10|hdr10+>] [held=<stream>:<W>x<H>@<fps>[:starting],...] <stream>...";
     if (args.length < 2) fail(EXIT_UNSUPPORTED, usage);
@@ -154,13 +162,7 @@ public final class HwioServer {
     Map<String, Device> devices = new LinkedHashMap<>();
     List<Output> outputs = new ArrayList<>();
     for (String name : streams) {
-      Lens lens = null;
-      for (Lens candidate : lenses) if (candidate.name.equals(name)) lens = candidate;
-      if (lens == null) {
-        List<String> names = new ArrayList<>();
-        for (Lens candidate : lenses) names.add(candidate.name);
-        fail(EXIT_UNSUPPORTED, "no " + name + " camera on this phone; it has " + String.join(", ", names));
-      }
+      Lens lens = named(lenses, name);
       Device device = devices.get(lens.id);
       if (device == null) devices.put(lens.id, device = new Device(manager, lens.id, relay));
       Output output = new Output(name, lens, device, scid);
@@ -377,7 +379,7 @@ public final class HwioServer {
   }
 
   /** Every camera this process has open, closed on the way out ({@link #exit}). */
-  private static final Set<CameraDevice> OPEN = java.util.concurrent.ConcurrentHashMap.newKeySet();
+  static final Set<CameraDevice> OPEN = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
   /** What else to free on the way out, like {@link #OPEN}: a mirrored screen's display. */
   static final List<Runnable> ON_EXIT = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -467,7 +469,7 @@ public final class HwioServer {
     }
   }
 
-  private static CameraManager cameraManager() {
+  static CameraManager cameraManager() {
     try {
       return (CameraManager)
           Class.forName("com.genymobile.scrcpy.wrappers.ServiceManager").getMethod("getCameraManager").invoke(null);
@@ -568,6 +570,23 @@ public final class HwioServer {
       focalKey = focal == null || focal.length == 0 ? 0 : Math.round(focal[0] * 100);
       equivalentMm = focalKey == 0 || sensorMm == 0 ? 0 : focal[0] * 43.27 / sensorMm;
     }
+  }
+
+  /** The lens called {@code name}; none exits {@link #EXIT_UNSUPPORTED}, naming those there are. */
+  static Lens named(List<Lens> lenses, String name) {
+    List<String> names = new ArrayList<>();
+    for (Lens lens : lenses) {
+      if (lens.name.equals(name)) return lens;
+      names.add(lens.name);
+    }
+    fail(EXIT_UNSUPPORTED, "no " + name + " camera on this phone; it has " + String.join(", ", names));
+    return null;
+  }
+
+  /** Clockwise quarter turns that stand {@code lens}'s picture upright on a phone turned {@code rotation} quarter turns counterclockwise from portrait. */
+  static int turns(Lens lens, int sensorOrientation, int rotation) {
+    int degrees = lens.facing.equals("front") ? sensorOrientation + rotation * 90 : sensorOrientation - rotation * 90;
+    return (degrees % 360 + 360) % 360 / 90;
   }
 
   /** Whether a camera can feed an encoder: it outputs ordinary frames, not protected ones (the Pixel 4's face-unlock IR pair). */
@@ -1055,8 +1074,7 @@ public final class HwioServer {
 
     /** Stands the picture upright for a phone turned {@code rotation} quarter turns counterclockwise from portrait. */
     void turn(int rotation) {
-      int degrees = lens.facing.equals("front") ? sensorOrientation + rotation * 90 : sensorOrientation - rotation * 90;
-      turns = (degrees % 360 + 360) % 360 / 90;
+      turns = HwioServer.turns(lens, sensorOrientation, rotation);
     }
 
     int fps() {
