@@ -1,11 +1,12 @@
+import * as R from 'remeda'
 import { feedName, NO_BOUND, type Stream, type StreamOptions } from './core'
 import type { Chosen, DeviceGroup } from './driver'
 import type { MemorySample } from './growth'
 import type { Log } from './log'
 import type { Ceiling, Remembered } from './remembered'
 import { type FeedStatus, type PhoneHealth, THERMAL } from './status'
-import { floorMisses, type Steer } from './steer'
-import { type Cap, nextStep, type Stepped, stepTo } from './thermal'
+import { area, floorMisses, longShort, oriented, type Steer } from './steer'
+import { type Cap, nextStep, type Stepped, stepTo, tighter } from './thermal'
 
 /** `health`'s heat as a `THERMAL` index, none if unread. */
 export const heat = (health: PhoneHealth | undefined) => (health ? THERMAL.indexOf(health['thermal.native']) : 0)
@@ -46,12 +47,9 @@ export const relayKey = (
 const sizeCap = (chosen: ReadonlyMap<string, Chosen>, phone: string, streams: readonly Stream[]) => {
 	const sizes = streams.flatMap((stream) => {
 		const camera = chosen.get(feedName({ phone, stream }))
-		return camera ? [camera] : []
+		return camera ? [longShort(camera)] : []
 	})
-	return {
-		long: Math.max(...sizes.map(({ width, height }) => Math.max(width, height))),
-		short: Math.max(...sizes.map(({ width, height }) => Math.min(width, height))),
-	}
+	return { long: Math.max(...sizes.map(({ long }) => long)), short: Math.max(...sizes.map(({ short }) => short)) }
 }
 
 export type Recovery = {
@@ -111,14 +109,7 @@ export const remember = ({ ceilings, confirmed, relays, refused, remembered }: R
 			ceilings.entries().filter(([key, { thermal }]) => thermal === 0 && confirmed.has(key)),
 		),
 		relays: Object.fromEntries(relays),
-		refused: Object.fromEntries(
-			refused
-				.entries()
-				.map(([key, cap]) => [
-					key,
-					Object.fromEntries(Object.entries(cap).filter(([, side]) => Number.isFinite(side))),
-				]),
-		),
+		refused: Object.fromEntries(refused.entries().map(([key, cap]) => [key, R.pickBy(cap, Number.isFinite)])),
 	})
 
 /** Sets (or, with none, forgets) `key`'s cap; one learned cool is remembered for the next session. */
@@ -249,7 +240,6 @@ export const stepDownOverloaded = (
 	const cameras = streams.flatMap((stream) => chosen.get(stream) ?? [])
 	const [first] = cameras
 	if (!first) return false
-	const area = ({ width, height }: Chosen) => width * height
 	const even =
 		cameras.every(({ fps }) => fps === first.fps) &&
 		(recovery.dynamicRange(phone) === 'sdr' || cameras.every(({ fps, rates }) => rates.every((rate) => rate >= fps)))
@@ -259,11 +249,12 @@ export const stepDownOverloaded = (
 	const key = setKey(recovery, phone, streams)
 	const before = refusalOf(recovery, key)
 	// Only the side stepped is bounded: the Pixel 5a refused its full sensor at 30 fps, and a bound on its rate too kept it from 1080p at 240 (measured).
-	const bound = {
-		fps: Math.min(before?.fps ?? Infinity, even ? Infinity : step.fps),
-		long: Math.min(before?.long ?? Infinity, even ? step.long : Infinity),
-		short: Math.min(before?.short ?? Infinity, even ? step.short : Infinity),
+	const stepped = {
+		fps: even ? Infinity : step.fps,
+		long: even ? step.long : Infinity,
+		short: even ? step.short : Infinity,
 	}
+	const bound = tighter(stepped, before)
 	const read = recovery.health(phone)
 	const hot = severe(read) && !recovery.lifted.has(key)
 	if (hot) recovery.refusedHot.set(key, { ...bound, thermal: heat(read) })
@@ -290,24 +281,18 @@ const refusalText = ({ fps, long, short }: Cap) =>
 const refusalOf = ({ refused, refusedHot }: Recovery, key: string): Cap | undefined => {
 	const cool = refused.get(key)
 	const hot = refusedHot.get(key)
-	if (!cool || !hot) return cool ?? hot
-	return {
-		fps: Math.min(cool.fps, hot.fps),
-		long: Math.min(cool.long, hot.long),
-		short: Math.min(cool.short, hot.short),
-	}
+	return cool && hot ? tighter(cool, hot) : (cool ?? hot)
 }
 
 /** `options` within `limits`, each side and the rate, the long side staying `options`'s long side. */
 const within = (options: StreamOptions, limits: readonly Cap[]): StreamOptions => {
-	const wide = options.width >= options.height
-	const long = Math.min(Math.max(options.width, options.height), ...limits.map((cap) => cap.long))
-	const short = Math.min(options.width, options.height, ...limits.map((cap) => cap.short))
+	const asked = longShort(options)
+	const long = Math.min(asked.long, ...limits.map((cap) => cap.long))
+	const short = Math.min(asked.short, ...limits.map((cap) => cap.short))
 	return {
 		...options,
 		fps: Math.min(options.fps, ...limits.map((cap) => cap.fps)),
-		width: wide ? long : short,
-		height: wide ? short : long,
+		...oriented({ long, short }, options),
 	}
 }
 
@@ -321,11 +306,7 @@ export const capOptions = (
 	const set = streams.join('+')
 	const refusal = refusalOf(recovery, key)
 	const asked = within(options, refusal ? [refusal] : [])
-	recovery.asked.set(key, {
-		fps: asked.fps,
-		long: Math.max(asked.width, asked.height),
-		short: Math.min(asked.width, asked.height),
-	})
+	recovery.asked.set(key, { fps: asked.fps, ...longShort(asked) })
 	if (hold) stepTo(recovery.stepped, key, hold)
 	const ceiling = recovery.ceilings.get(key)
 	if (refusal && !told.has(`refused ${key}`)) {

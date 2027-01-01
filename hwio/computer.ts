@@ -8,6 +8,7 @@ import { linux } from './linux'
 import { mac } from './mac'
 import { processGroup, streamFrom, type StreamRun } from './processGroup'
 import { type Asker, asker, polled, type Signal, sourcesOf, systemSignals } from './signals'
+import { area, longShort, scaledBitrate } from './steer'
 import { toolPath } from './tools'
 import { windows } from './windows'
 
@@ -65,7 +66,6 @@ export const nameSources = (sources: readonly Source[]) => {
 }
 
 type Bound = Pick<StreamOptions, 'width' | 'height' | 'fps'>
-const area = ({ width, height }: Pick<Mode, 'width' | 'height'>) => width * height
 
 /** The mode that gives the most pixels a second within `bound`, a raw one over a packed one that gives the same; when all are bigger, the smallest, to scale down. */
 export const pickMode = (modes: readonly Mode[], bound: Bound) => {
@@ -90,10 +90,6 @@ export const fitMode = ({ width, height, minFps = 1, maxFps, format }: Mode, bou
 		fps,
 	}
 }
-
-/** `--bitrate auto`, scaled as `HwioServer` scales a phone's. */
-const autoBitrate = ({ width, height, fps }: Bound) =>
-	Math.round(((width * height) / (1920 * 1080)) * Math.sqrt(fps / 30) * 4_000_000)
 
 /** Keyframes come this often, as a phone's do. */
 const KEYFRAME_S = 2
@@ -150,9 +146,9 @@ const planStream = async (system: Platform, stream: Stream, options: StreamOptio
 	const chosen: Chosen = {
 		...size,
 		rates: [size.fps],
-		sizes: [{ long: Math.max(size.width, size.height), short: Math.min(size.width, size.height) }],
+		sizes: [longShort(size)],
 	}
-	const encoder = await system.encoder(options.codec, options.bitrate || autoBitrate(size))
+	const encoder = await system.encoder(options.codec, options.bitrate || scaledBitrate(size))
 	const { args, isRgb, stages = [], close } = system.input(source, opened)
 	const isScaled = size.width !== opened.width || size.height !== opened.height
 	const scale = [isScaled && `${size.width}:${size.height}`, isRgb && 'out_color_matrix=bt709:out_range=tv']

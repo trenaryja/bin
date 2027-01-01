@@ -69,10 +69,24 @@ export const bitsOf = (value: string) => {
 	return Math.round(Number(match[1]) * (match[2] === 'M' ? 1e6 : match[2] === 'k' ? 1e3 : 1))
 }
 
+type Size = { width: number; height: number }
+
+/** A picture's long and short side, so either way round matches. */
+export const longShort = ({ width, height }: Size) => ({
+	long: Math.max(width, height),
+	short: Math.min(width, height),
+})
+
+/** `long` and `short` as a width and height, upright where `like` is. */
+export const oriented = ({ long, short }: { long: number; short: number }, like: Size) =>
+	like.height > like.width ? { width: short, height: long } : { width: long, height: short }
+
+export const area = ({ width, height }: Size) => width * height
+
 /** `WxH` -> its long and short side; anything else undefined. */
 export const sidesOf = (value: string) => {
 	const [width, height] = /^(\d+)x(\d+)$/.exec(value)?.slice(1).map(Number) ?? []
-	return width && height ? { long: Math.max(width, height), short: Math.min(width, height) } : undefined
+	return width && height ? longShort({ width, height }) : undefined
 }
 
 /** One end of a range as `Bounds` holds it. */
@@ -107,33 +121,32 @@ export const steered = (
 ) => {
 	const within = (value: number, key: keyof Bounds) =>
 		Math.min(Math.max(value, floors[key] ?? 0), ceilings[key] ?? Infinity)
-	const wide = stream.width >= stream.height
-	const long = within(Math.max(stream.width, stream.height), 'long')
-	const short = within(Math.min(stream.width, stream.height), 'short')
+	const asked = longShort(stream)
+	const size = oriented({ long: within(asked.long, 'long'), short: within(asked.short, 'short') }, stream)
 	const fps = within(stream.fps, 'fps')
-	const scaled = stream.bitrate || scaledBitrate(long, short, fps)
+	const scaled = stream.bitrate || scaledBitrate({ ...size, fps })
 	const held = within(scaled, 'bitrate')
 	return {
-		width: wide ? long : short,
-		height: wide ? short : long,
+		...size,
 		fps,
 		bitrate: stream.bitrate === 0 && held === scaled ? 0 : held,
 	}
 }
 
-/** What `HwioServer` scales a bitrate of 0 to for a size and rate (`Encoder`): 4 Mbit/s at 1080p30, by pixels and √fps. */
-const scaledBitrate = (long: number, short: number, fps: number) =>
-	Math.round(((long * short) / (1920 * 1080)) * Math.sqrt(fps / 30) * 4_000_000)
+/** What `HwioServer` scales a bitrate of 0 to for a size and rate (`Encoder`), and a computer's `--bitrate auto`: 4 Mbit/s at 1080p30, by pixels and √fps. */
+export const scaledBitrate = ({ fps, ...size }: Size & { fps: number }) =>
+	Math.round((area(size) / (1920 * 1080)) * Math.sqrt(fps / 30) * 4_000_000)
 
 /** What a camera that chose `chosen` falls short of in `floors`, one sentence each (the bitrate is the encoder's to meet, so never a miss). */
-export const floorMisses = ({ width, height, fps }: { width: number; height: number; fps: number }, floors: Bounds) => [
-	...(floors.fps !== undefined && fps < floors.fps ? [`${fps} fps is below its floor of ${floors.fps}`] : []),
-	...(floors.long !== undefined &&
-	floors.short !== undefined &&
-	(Math.max(width, height) < floors.long || Math.min(width, height) < floors.short)
-		? [`${width}x${height} is below its floor of ${floors.long}x${floors.short}`]
-		: []),
-]
+export const floorMisses = ({ width, height, fps }: Size & { fps: number }, floors: Bounds) => {
+	const { long, short } = longShort({ width, height })
+	return [
+		...(floors.fps !== undefined && fps < floors.fps ? [`${fps} fps is below its floor of ${floors.fps}`] : []),
+		...(floors.long !== undefined && floors.short !== undefined && (long < floors.long || short < floors.short)
+			? [`${width}x${height} is below its floor of ${floors.long}x${floors.short}`]
+			: []),
+	]
+}
 
 /** What a camera holds below `floors` while `live`; none otherwise. */
 export const missesWhileLive = (

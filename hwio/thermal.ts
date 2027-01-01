@@ -1,6 +1,6 @@
 import type { Held } from './core'
 import type { Chosen } from './driver'
-import type { Steer } from './steer'
+import { longShort, type Steer } from './steer'
 
 /** A rate and size a set of cameras is held to while their phone is too hot to feed them. */
 export type Cap = { fps: number; long: number; short: number }
@@ -24,8 +24,7 @@ export const nextStep = (
 	forced = false,
 ) => {
 	if (prefer === 'quality' && !forced) return
-	const long = Math.max(camera.width, camera.height)
-	const short = Math.min(camera.width, camera.height)
+	const { long, short } = longShort(camera)
 	const fps = camera.rates.find((rate) => rate < camera.fps && rate >= (floors.fps ?? 0))
 	if (fps !== undefined) return { fps, long, short }
 	const size = camera.sizes.find(
@@ -51,17 +50,21 @@ export const climbs = (stepped: Stepped, hot: boolean, now: number) => {
 export const directCollapsed = ({ asked, arriving, hot }: { asked: number; arriving: number; hot: boolean }) =>
 	!hot && arriving < asked * COLLAPSE_SHARE
 
+/** `cap`, held to `other` where that is lower, on each axis. */
+export const tighter = (cap: Cap, other: Cap | undefined): Cap =>
+	other
+		? {
+				fps: Math.min(other.fps, cap.fps),
+				long: Math.min(other.long, cap.long),
+				short: Math.min(other.short, cap.short),
+			}
+		: cap
+
 /** Adds `cap` as `key`'s newest step in `stepped`, its cool hold starting over. A step only tightens: it stacks the lower of `cap` and the newest step on each axis, and nothing when that is the newest itself, so a hold asked at each start stacks no repeats and never loosens what a stall step taught. */
 export const stepTo = (stepped: Map<string, Stepped>, key: string, cap: Cap) => {
 	const caps = stepped.get(key)?.caps ?? []
 	const newest = caps.at(-1)
-	const step = newest
-		? {
-				fps: Math.min(newest.fps, cap.fps),
-				long: Math.min(newest.long, cap.long),
-				short: Math.min(newest.short, cap.short),
-			}
-		: cap
+	const step = tighter(cap, newest)
 	if (newest?.fps === step.fps && newest.long === step.long && newest.short === step.short) return
 	stepped.set(key, { caps: [...caps, step] })
 }
@@ -73,10 +76,11 @@ export const screenCap = (
 	{ prefer, floors }: Steer,
 ): Cap | undefined => {
 	if (!hot || held.length === 0 || prefer === 'quality') return
+	const sizes = held.map(longShort)
 	return {
 		fps: Math.max(floors.fps ?? 0, ...held.map(({ fps }) => fps)),
-		long: Math.max(floors.long ?? 0, ...held.map(({ width, height }) => Math.max(width, height))),
-		short: Math.max(floors.short ?? 0, ...held.map(({ width, height }) => Math.min(width, height))),
+		long: Math.max(floors.long ?? 0, ...sizes.map(({ long }) => long)),
+		short: Math.max(floors.short ?? 0, ...sizes.map(({ short }) => short)),
 	}
 }
 

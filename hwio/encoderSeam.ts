@@ -1,6 +1,7 @@
 import { AUTO, type Feed, type Group, groupOf, type Held, isAudio, type Picture, type Stream } from './core'
 import { groupKey, wanted } from './recover'
 import { type FeedState, type FeedStatus, isBusy } from './status'
+import { longShort, oriented } from './steer'
 
 /** Where a feed holds the encoder it chose: live, or retrying, which comes back with the choice that fit beside the rest (a phone back after a drop). */
 const HOLDING: ReadonlySet<FeedState> = new Set(['live', 'retrying'])
@@ -10,8 +11,6 @@ type Encoding = Pick<FeedStatus, 'state' | 'error' | 'chosen'> & { feed: Feed }
 const isStarting = (feed: Encoding) => feed.state === 'starting' || isBusy(feed)
 const pictureOn = (phone: string, feeds: Iterable<Encoding>) =>
 	[...feeds].filter(({ feed }) => feed.phone === phone && !isAudio(feed.stream))
-const longShort = ({ width, height }: Pick<Picture, 'width' | 'height'>) =>
-	[Math.max(width, height), Math.min(width, height)] as const
 /**
  * The encoder a starting feed counts as: the most its group's next start may ask for (`ceiling`, its size and fps bounds), since its last choice is from a run it left (a turn, a changed set, a step up) and its next may be larger.
  * - An axis past the most every phone was measured holding per camera (`AUTO`) counts at that, or at its last choice where larger: `max` asks 4x that at 1000 fps, which no encoder takes, so the server would count it as all of one and refuse.
@@ -22,17 +21,15 @@ export const requestedHeld = (
 	ceiling: Picture,
 	chosen?: Pick<Picture, 'width' | 'height' | 'fps'>,
 ): Held => {
-	const [long, short] = longShort(ceiling)
-	const [lastLong, lastShort] = chosen ? longShort(chosen) : [0, 0]
-	const [measuredLong, measuredShort] = longShort(AUTO)
+	const most = longShort(ceiling)
+	const last = chosen ? longShort(chosen) : { long: 0, short: 0 }
+	const measured = longShort(AUTO)
 	const side = {
-		long: Math.min(long, Math.max(lastLong, measuredLong)),
-		short: Math.min(short, Math.max(lastShort, measuredShort)),
+		long: Math.min(most.long, Math.max(last.long, measured.long)),
+		short: Math.min(most.short, Math.max(last.short, measured.short)),
 	}
 	const fps = Math.min(ceiling.fps, Math.max(chosen?.fps ?? 0, AUTO.fps))
-	const upright = (chosen ?? ceiling).height > (chosen ?? ceiling).width
-	const [width, height] = upright ? [side.short, side.long] : [side.long, side.short]
-	return { stream, width, height, fps, starting: true }
+	return { stream, ...oriented(side, chosen ?? ceiling), fps, starting: true }
 }
 /** The encoders `group` on `phone` counts beside it: every other group's picture there, by the encoder it chose while it holds one (`HOLDING`), and while starting (`isStarting`) by the most it may ask for (`requestedHeld` at its group's `ceiling`), so groups restarting together count each other's next choice or more; a sound takes none, and a feed that never went live none until it starts. */
 export const heldBeside = (
@@ -60,9 +57,9 @@ const stopped = (now: Encoding | undefined, returns: Returns) =>
 const gaveWay = (counted: Held, now: Encoding | undefined, returns: Returns) => {
 	if (stopped(now, returns)) return true
 	if (!now?.chosen || !HOLDING.has(now.state) || isStarting(now)) return false
-	const [long, short] = longShort(now.chosen)
-	const [countedLong, countedShort] = longShort(counted)
-	const less = [long - countedLong, short - countedShort, now.chosen.fps - counted.fps]
+	const held = longShort(now.chosen)
+	const was = longShort(counted)
+	const less = [held.long - was.long, held.short - was.short, now.chosen.fps - counted.fps]
 	return less.every((by) => by <= 0) && less.some((by) => by < 0)
 }
 const at = (here: readonly Encoding[], stream: Stream) => here.find(({ feed }) => feed.stream === stream)
