@@ -51,7 +51,7 @@ export const earbudsNear = (cocoa: Objc) => {
 		(...called: (Pointer | null)[]) => {
 			// After the object called, the selector and the manager.
 			const [peripheral = null, data = null, rssi = null] = called.slice(3)
-			const made = cocoa.send(data, 'objectForKey:', cocoa.nsString('kCBAdvDataManufacturerData'))
+			const made = cocoa.get(data, 'kCBAdvDataManufacturerData')
 			const [bytes, length] = [made && cocoa.send(made, 'bytes'), Number((made && cocoa.send(made, 'length')) ?? 0)]
 			// Its first two bytes are the maker's id, Apple's 0x004C low byte first.
 			const all = bytes && length > 2 ? new Uint8Array(toArrayBuffer(bytes, 0, length)) : undefined

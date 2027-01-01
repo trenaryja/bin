@@ -78,9 +78,7 @@ export const macTraffic = (cocoa: Objc, ask: Asker) => {
 					'autorelease',
 				),
 			)
-			const bytes = ['Bytes (Read)', 'Bytes (Write)'].map((key) =>
-				Number(cocoa.textOf(cocoa.send(cocoa.send(stats, 'objectForKey:', cocoa.nsString(key)), 'description'))),
-			)
+			const bytes = ['Bytes (Read)', 'Bytes (Write)'].map((key) => Number(cocoa.described(cocoa.get(stats, key))))
 			io.IOObjectRelease(driver)
 			return name ? moved(`disk.${name}`, ['read', 'written'], bytes) : []
 		})

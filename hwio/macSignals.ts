@@ -159,8 +159,7 @@ const body = (cocoa: Objc, ask: Asker) => {
 	}
 	const wifi = (): Found[] => {
 		const link = cocoa.send(cocoa.send(cocoa.classOf('CWWiFiClient'), 'sharedWiFiClient'), 'interface')
-		const of = (key: string) =>
-			Number(cocoa.textOf(cocoa.send(cocoa.send(link, 'valueForKey:', cocoa.nsString(key)), 'description')))
+		const of = (key: string) => Number(cocoa.described(cocoa.send(link, 'valueForKey:', cocoa.nsString(key))))
 		// Off, or joined to nothing, a Mac's Wi-Fi says a signal of 0.
 		return of('rssiValue') < 0
 			? [
@@ -173,28 +172,23 @@ const body = (cocoa: Objc, ask: Asker) => {
 	/** Each battery of what is joined to the Mac (a mouse, a keyboard, headphones), by the name it goes by, as `pmset -g accps` lists them; each with whether it is charging, earbuds also by bud and case, and whether each bud is in an ear where a pair of their model is heard near (`earbudsNear`) saying the levels macOS has for them: the strongest such, which with two pairs of one model and like levels near may be the other. */
 	const accessories = () => {
 		type Source = ReturnType<typeof cocoa.send>
-		const of = (source: Source, key: string) =>
-			cocoa.textOf(cocoa.send(cocoa.send(source, 'objectForKey:', cocoa.nsString(key)), 'description'))
+		const of = (source: Source, key: string) => cocoa.described(cocoa.get(source, key))
 		const battery = (source: Source, name: string): Found[] => {
 			const value = (Number(of(source, 'Current Capacity')) * 100) / Number(of(source, 'Max Capacity'))
-			const parts = cocoa.send(source, 'objectForKey:', cocoa.nsString('Combined Parts'))
 			return Number.isNaN(value)
 				? []
 				: [
 						{ name: `battery.${name}`, value, unit: '%' },
 						{ name: `battery.${name}.charging`, value: Number(of(source, 'Is Charging')) },
-						...R.times(Number(cocoa.send(parts, 'count') ?? 0), (i) => {
-							const part = cocoa.send(parts, 'objectAtIndex:', i)
-							return battery(part, `${name}.${of(part, 'Part Identifier').toLowerCase()}`)
-						}).flat(),
+						...cocoa
+							.items(cocoa.get(source, 'Combined Parts'))
+							.flatMap((part) => battery(part, `${name}.${of(part, 'Part Identifier').toLowerCase()}`)),
 					]
 		}
 		// 4 is the kind of power source that is an accessory, in Apple's open-source IOPSKeysPrivate.h.
 		const sources = cocoa.send(io.IOPSCopyPowerSourcesByType(4), 'autorelease')
 		const list = cocoa.send(io.IOPSCopyPowerSourcesList(sources), 'autorelease')
-		const all = R.times(Number(cocoa.send(list, 'count') ?? 0), (i) =>
-			io.IOPSGetPowerSourceDescription(sources, cocoa.send(list, 'objectAtIndex:', i)),
-		)
+		const all = cocoa.items(list).map((source) => io.IOPSGetPowerSourceDescription(sources, source))
 		// Earbuds apart (one in its case) are a source each, the case's under a name of its own: each goes by a bud's name, as when they are one.
 		const buds = new Map(
 			all
@@ -256,8 +250,6 @@ const sensed = (cocoa: Objc, ask: Asker) => {
 		IOHIDEventGetFloatValue: { args: [FFIType.ptr, FFIType.i32], returns: FFIType.f64 },
 	})
 	const { symbols: io } = iokit
-	type Id = Parameters<typeof cocoa.textOf>[0]
-	const described = (object: Id) => cocoa.textOf(cocoa.send(object, 'description'))
 	const clients = SENSORS.map((sensor) => {
 		const client = io.IOHIDEventSystemClientCreate(null)
 		const matching = `<dict><key>PrimaryUsagePage</key><integer>${sensor.page}</integer><key>PrimaryUsage</key><integer>${sensor.usage}</integer></dict>`
@@ -268,12 +260,11 @@ const sensed = (cocoa: Objc, ask: Asker) => {
 		clients.flatMap(({ kind, unit, type, labeled, client, due }) => {
 			if (!due()) return []
 			const services = io.IOHIDEventSystemClientCopyServices(client)
-			const listed = R.times(Number(cocoa.send(services, 'count') ?? 0), (i) => {
-				const service = cocoa.send(services, 'objectAtIndex:', i)
+			const listed = cocoa.items(services).map((service) => {
 				const label = cocoa.textOf(
 					cocoa.send(io.IOHIDServiceClientCopyProperty(service, cocoa.nsString('Product')), 'autorelease'),
 				)
-				const id = Number(described(io.IOHIDServiceClientGetRegistryID(service)))
+				const id = Number(cocoa.described(io.IOHIDServiceClientGetRegistryID(service)))
 				return { service, id, name: [kind, labeled && slug(label)].filter(Boolean).join('.') }
 			})
 			// Several sensors share a name; the registry's order numbers them the same way at every pass.
@@ -327,7 +318,6 @@ export const macSignals = (ask: Asker) => {
 		IOObjectRelease: { args: [FFIType.u32], returns: FFIType.i32 },
 	})
 	const { symbols: io } = iokit
-	const described = (object: Parameters<typeof cocoa.textOf>[0]) => cocoa.textOf(cocoa.send(object, 'description'))
 	const battery = io.IOServiceGetMatchingService(0, io.IOServiceMatching(cstring('AppleSmartBattery')))
 
 	const mach = dlopen('/usr/lib/libSystem.B.dylib', { task_self_trap: { args: [], returns: FFIType.u32 } })
@@ -366,10 +356,10 @@ export const macSignals = (ask: Asker) => {
 		const out = new BigUint64Array(1)
 		if (io.IORegistryEntryCreateCFProperties(battery, ptr(out), null, 0) !== 0) return []
 		const state = cocoa.send(out[0] ?? 0n, 'autorelease')
-		const part = (key: string, of = state) => cocoa.send(of, 'objectForKey:', cocoa.nsString(key))
+		const part = (key: string, of = state) => cocoa.get(of, key)
 		/** A number as the registry prints it: a negative one comes as its 64-bit two's complement. */
 		const number = (key: string, of = state) => {
-			const text = described(part(key, of))
+			const text = cocoa.described(part(key, of))
 			return /^-?\d+$/.test(text) ? Number(BigInt.asIntN(64, BigInt(text))) : undefined
 		}
 		const [charge, full, milliVolts, milliAmps, minutes] = (

@@ -1,4 +1,5 @@
 import { CString, dlopen, FFIType, type JSCallback, ptr } from 'bun:ffi'
+import * as R from 'remeda'
 
 export const cstring = (text: string) => ptr(Buffer.from(`${text}\0`))
 
@@ -31,8 +32,21 @@ export const objc = (frameworks: readonly string[]) => {
 	const classOf = (name: string) => symbols.objc_getClass(cstring(name))
 	const nsString = (text: string) => send(classOf('NSString'), 'stringWithUTF8String:', cstring(text))
 	const selector = (name: string) => symbols.sel_registerName(cstring(name))
+	/** An `NSString`'s text; '' for none. */
+	const textOf = (string: Id) => {
+		const bytes = string && send(string, 'UTF8String')
+		// `===` tells a CString, an object, from the same text.
+		return bytes ? new CString(bytes).valueOf() : ''
+	}
 	return {
 		send,
+		textOf,
+		/** What an object says of itself: a string's text, a number's digits; '' for none. */
+		described: (object: Id) => textOf(send(object, 'description')),
+		/** What a dictionary holds at `key`; none where it holds nothing there. */
+		get: (dictionary: Id, key: string) => send(dictionary, 'objectForKey:', nsString(key)),
+		/** An array's objects, in order; none for none. */
+		items: (array: Id) => R.times(Number(send(array, 'count') ?? 0), (i) => send(array, 'objectAtIndex:', i)),
 		/** Lets go of the calls this opened, about 2 KB a time (measured): nothing else here may be called after. */
 		close: () => {
 			for (const library of [libc, runtime, wide, loop]) library.close()
@@ -60,12 +74,6 @@ export const objc = (frameworks: readonly string[]) => {
 			const mode = nsString('kCFRunLoopDefaultMode')
 			// 4 is `kCFRunLoopRunHandledSource`: something ran, and more may wait.
 			while (loop.symbols.CFRunLoopRunInMode(mode, 0, true) === 4);
-		},
-		/** An `NSString`'s text; '' for none. */
-		textOf: (string: Id) => {
-			const bytes = string && send(string, 'UTF8String')
-			// `===` tells a CString, an object, from the same text.
-			return bytes ? new CString(bytes).valueOf() : ''
 		},
 		/** The dictionary, array or number a property list's `xml` says. */
 		plist: (xml: string) => send(nsString(`<plist version="1.0">${xml}</plist>`), 'propertyList'),
