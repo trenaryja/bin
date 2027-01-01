@@ -3,6 +3,9 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { z } from 'zod'
 
+/** Where hwio keeps what outlives a run. */
+export const CACHE_DIR = join(homedir(), '.cache/hwio')
+
 /** A rate and size a set of streams held; `thermal` (`THERMAL` index) the phone's heat when learned, so cooling can lift it. One learned cool (0) is the phone's limit, not its heat's: remembered across sessions (`Remembered`). */
 export const Ceiling = z.object({
 	fps: z.number(),
@@ -36,7 +39,7 @@ export type Remembered = {
 }
 
 /** What phones learned (caps, relay paths), by `<phone>:<streams>`: a cache, since losing it costs only relearning. */
-const LEARNED_PATH = join(homedir(), '.cache/hwio/learned.json')
+const LEARNED_PATH = join(CACHE_DIR, 'learned.json')
 
 /** `Remembered` kept as JSON at `path`; an unreadable or malformed file reads as nothing learned, and a file of caps alone (from before relay paths) as those caps. */
 export const rememberedFile = (path = LEARNED_PATH): Remembered => ({

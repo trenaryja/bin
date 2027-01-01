@@ -271,11 +271,10 @@ const optionTaker = ({
 		streams.some((stream) => !isAudio(stream)) && !R.isDeepEqual(started.get(groupKey(phone, group)), serverSide(phone))
 	return {
 		starts: (phone: string, group: Group) => started.set(groupKey(phone, group), serverSide(phone)),
-		/** Forgets what `phone`'s cameras refused of `streams`, and sets them as that leaves them. */
-		refused: (phone: string, streams: readonly Stream[], refusal: Refusal) => {
+		/** Forgets what `phone`'s cameras refused of `stream`, and sets it as that leaves it. */
+		refused: (phone: string, stream: Stream, refusal: Refusal) => {
 			const cameras = groups.get(groupKey(phone, 'camera'))
-			for (const line of streams.flatMap((stream) => settings.forget(phone, stream, refusal)))
-				cameras?.runner.control(line)
+			for (const line of settings.forget(phone, stream, refusal)) cameras?.runner.control(line)
 			changed()
 		},
 		refresh: (device: string) => {
@@ -394,7 +393,7 @@ export const startSession = ({
 				},
 				log: (line, fields) => log(line, { phone, ...(group !== 'camera' && { stream: group }), ...fields }),
 				onState: (running, state) => update(phone, running, state),
-				onRefused: (running, refusal) => taking.refused(phone, running, refusal),
+				onRefused: (stream, refusal) => taking.refused(phone, stream, refusal),
 				onOverloaded: (running, ran, why) => recovery.overloaded(phone, running, ran, why),
 			}),
 	})

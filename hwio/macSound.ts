@@ -1,11 +1,11 @@
 import { dlopen, FFIType } from 'bun:ffi'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import * as R from 'remeda'
 import hearProgram from '../target/release/hwio-hear' with { type: 'file' }
 import type { Source } from './computer'
 import type { Objc } from './objc'
+import { CACHE_DIR } from './remembered'
 
 /** `kAudioObjectSystemObject`: what lists Core Audio's others. */
 const SYSTEM = 1
@@ -93,7 +93,7 @@ export const macSound = ({ send, classOf, textOf, nsString, plist, pooled }: Obj
 	}
 	/** The reader as a file macOS runs: a compiled hwio holds it inside itself. Renamed into place, as a copy written over one that runs would end it. */
 	const reader = R.once(() => {
-		const path = join(homedir(), '.cache/hwio/hwio-hear')
+		const path = join(CACHE_DIR, 'hwio-hear')
 		mkdirSync(join(path, '..'), { recursive: true })
 		const program = readFileSync(hearProgram)
 		if (program.length === 0)

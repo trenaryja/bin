@@ -8,7 +8,6 @@ import {
 	clockPings,
 	describeLatency,
 	frameMs,
-	holdClock,
 	holdOf,
 	isAligned,
 	isHeld,
@@ -267,10 +266,6 @@ describe('which feeds are aligned', () => {
 	test('a phone set to fastest is not', () => expect(isAligned({ ...live, sync: 'fastest' })).toBe(false))
 	test('a feed the hub has not timed (no rate) is not', () =>
 		expect(isAligned({ ...live, rate: undefined })).toBe(false))
-	const clock = { offsetMs: 0, monotonicOffsetMs: 0, errorMs: 1 }
-	test('an aligned feed holds by its phone clock', () => expect(holdClock(true, clock)).toBe(clock))
-	test('an aligned feed with no clock yet holds by none', () => expect(holdClock(true, undefined)).toBeUndefined())
-	test('an unaligned feed holds by none even with a clock', () => expect(holdClock(false, clock)).toBeUndefined())
 })
 
 describe('which feeds wait for the shared delay', () => {

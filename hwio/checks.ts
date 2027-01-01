@@ -1,3 +1,4 @@
+import { messageOf } from '@trenaryja/config'
 import * as R from 'remeda'
 import { deviceReadings } from './computed'
 import { type ConfigFile, optionsOfRule } from './config'
@@ -49,7 +50,7 @@ export const checkRules = async (
 				for await (const pass of readings.read(device, rates, { once: true, signal: stop.signal }))
 					found.set(device, new Map(pass.map(({ name, value }) => [name, value])))
 			} catch (error) {
-				failed.set(device, error instanceof Error ? error.message : String(error))
+				failed.set(device, messageOf(error))
 			}
 		}),
 	)

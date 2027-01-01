@@ -11,7 +11,7 @@ import {
 	SNAP_OPTIONS,
 	type UpOptions,
 } from './core'
-import { type Driver, endedWithin, STOP_GRACE_MS, type Within } from './driver'
+import { type Driver, stopChild, type Within } from './driver'
 import { lines } from './lines'
 import type { Log } from './log'
 import { oneOf } from './oneOf'
@@ -126,13 +126,8 @@ export const photoFrom = async (
 	signal.throwIfAborted()
 	onStep?.(PHOTO_STEP)
 	const child = Bun.spawn(command, { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: adbEnv })
-	/** Closing stdin ends the server on the phone, which lets go of the camera. */
-	const stop = async () => {
-		await child.stdin.end()
-		await endedWithin(child, STOP_GRACE_MS)
-		child.kill()
-	}
-	signal.addEventListener('abort', () => void stop(), { once: true })
+	// The server on the phone lets go of the camera as it ends.
+	signal.addEventListener('abort', () => void stopChild(child), { once: true })
 	const said: string[] = []
 	const listening = (async () => {
 		for await (const line of lines(child.stderr)) {

@@ -1,6 +1,6 @@
 import { messageOf } from '@trenaryja/config'
 import * as R from 'remeda'
-import { alignment, holdClock, holdOf, isAligned, isHeld, latencyBook, oncePerFrame } from './clock'
+import { alignment, holdOf, isAligned, isHeld, latencyBook, oncePerFrame } from './clock'
 import type { DeviceReadings } from './computed'
 import { type Feed, feedName, feedSpec, groupOf, isAudio, type IsPhone, SERVER, soundOf } from './core'
 import { type DeviceGroup, RETRY_MS } from './driver'
@@ -100,8 +100,9 @@ export const feedReading = ({
 		hold: oncePerFrame((name: string, ptsUs: number, atMs: number) => {
 			const status = feeds.get(name)
 			const clock =
-				status &&
-				holdClock(isHeld({ sync: syncOf(status.feed.phone), rate: hub.rate(name) }), runnerOf(status.feed)?.clock())
+				status && isHeld({ sync: syncOf(status.feed.phone), rate: hub.rate(name) })
+					? runnerOf(status.feed)?.clock()
+					: undefined
 			return clock ? holdOf(latencies, shared, { name, ptsUs, atMs, clock }) : 0
 		}),
 	}

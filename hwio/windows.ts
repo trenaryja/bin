@@ -1,5 +1,6 @@
 import { dlopen, FFIType, linkSymbols, ptr, read } from 'bun:ffi'
 import * as R from 'remeda'
+import { localClock } from './clock'
 import type { Mode, Platform, Source } from './computer'
 import { encoderPicker } from './encoders'
 import { ffmpegArgs, ffmpegOutput, PACKED } from './ffmpeg'
@@ -194,10 +195,7 @@ export const windows = (): Platform => {
 			}
 		},
 		encoder: encoderPicker(),
-		clock: () => {
-			const offsetMs = performance.now() - mediaMs()
-			return { offsetMs, monotonicOffsetMs: offsetMs, errorMs: 1 }
-		},
+		clock: () => localClock(mediaMs, 1),
 		access: ({ kind }) => {
 			if (kind === 'screen' || !denies(kind === 'mic' ? 'microphone' : 'webcam')) return { allowed: true }
 			const page = kind === 'mic' ? 'Microphone' : 'Camera'

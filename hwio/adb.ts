@@ -2,11 +2,11 @@ import { messageOf } from '@trenaryja/config'
 import { $ } from 'bun'
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import * as R from 'remeda'
 import { SERVER } from './core'
 import { pause } from './driver'
+import { CACHE_DIR } from './remembered'
 
 /**
  * Where hwio's adb commands go: its own adb server, so another tool's `adb kill-server` on the shared one (tcp:5037) no
@@ -99,12 +99,15 @@ export const hasBurst = async () => {
 	return stdout.toString().includes('delayed_ack')
 }
 
-const adbStates = async (signal?: AbortSignal) =>
-	(await adbText(['adb', 'devices'], signal))
+/** What `adb devices` lists: a tab ends the serial, which may hold spaces; with `-l` spaces end it, and `state` runs on into the phone's properties. */
+const listedPhones = (listing: string) =>
+	listing
 		.split('\n')
 		.slice(1)
-		.map((line) => line.split('\t', 2))
+		.map((line) => line.split(line.includes('\t') ? '\t' : / +(.*)/, 2))
 		.map(([serial = '', state = '']) => ({ serial, state: state.trim() }))
+
+const adbStates = async (signal?: AbortSignal) => listedPhones(await adbText(['adb', 'devices'], signal))
 
 /** How often a phone gone from adb's list is looked for while its stream waits to retry: one look is 10 ms on this computer and nothing on the phone (measured). */
 const BACK_POLL_MS = 1000
@@ -191,12 +194,11 @@ export const fleetNames = async (resolve: string) => {
 	return listed.exitCode === 0 ? listed.text().split('\n').filter(Boolean) : []
 }
 
+/** The phones an `adb devices -l` listing has ready. */
 const devices = (listing: string) =>
-	listing
-		.split('\n')
-		.slice(1)
-		.filter((line) => line.includes(' device '))
-		.map((line) => ({ serial: line.split(/\s+/, 1)[0] ?? '', model: /model:(\S+)/.exec(line)?.[1] ?? '' }))
+	listedPhones(listing)
+		.filter(({ state }) => ` ${state}`.includes(' device '))
+		.map(({ serial, state }) => ({ serial, model: /model:(\S+)/.exec(state)?.[1] ?? '' }))
 
 /** Phones on hwio's adb server; while it has none (no `hwio up` yet), the shared server's Wi-Fi phones, connected to it first. */
 export const connectedPhones = async () => {
@@ -220,7 +222,7 @@ export const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const
 
 const [, adbHost = 'localhost', adbPort] = /^tcp:(?:(.+):)?(\d+)$/.exec(ADB_SOCKET) ?? []
 /** A file per process using the adb server at `ADB_SOCKET`, named by its pid: a command line does not reliably say which processes are hwio. */
-const USERS = join(homedir(), '.cache/hwio', encodeURIComponent(adbPort ? `adb-${adbHost}:${adbPort}` : ADB_SOCKET))
+const USERS = join(CACHE_DIR, encodeURIComponent(adbPort ? `adb-${adbHost}:${adbPort}` : ADB_SOCKET))
 
 const isAlive = (pid: number) => {
 	try {

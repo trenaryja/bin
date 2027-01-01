@@ -167,7 +167,7 @@ export const processGroup = (
 			log(`${settings.join(' ')}: a computer's cameras take no settings from hwio yet`, { stream, level: 'warning' })
 			for (const setting of settings) {
 				const [key = '', wire = ''] = setting.split('=', 2)
-				onRefused([stream], { key, wire })
+				onRefused(stream, { key, wire })
 			}
 			return false
 		},

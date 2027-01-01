@@ -83,7 +83,6 @@ export const feedHub = (
 				feeds.delete(name)
 			}
 		},
-		readers: (name: string) => feeds.get(name)?.taps.size ?? 0,
 		/** Frames per second arriving for feed `name`, over the last `RATE_WINDOW_MS`; undefined while nothing reads it. */
 		rate: (name: string) => {
 			const entry = feeds.get(name)

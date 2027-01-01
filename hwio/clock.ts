@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { endedWithin, STOP_GRACE_MS } from './driver'
+import { stopChild } from './driver'
 
 const NS_PER_MS = 1_000_000
 const US_PER_MS = 1000
@@ -118,13 +118,17 @@ export const clockedChild = (child: Pick<Bun.Subprocess<'pipe'>, 'stdin' | 'exit
 		hush()
 		await child.stdin.end()
 	}
-	/** `close`, then kills a child still running `STOP_GRACE_MS` later. */
-	const stop = async () => {
-		await close()
-		await endedWithin(child, STOP_GRACE_MS)
-		child.kill()
+	const stop = () => {
+		hush()
+		return stopChild(child)
 	}
 	return { send, clock, hush, close, stop }
+}
+
+/** A device clock this computer reads itself, `deviceMs`, on `performance.now()`'s. */
+export const localClock = (deviceMs: () => number, errorMs: number): ClockOffset => {
+	const offsetMs = performance.now() - deviceMs()
+	return { offsetMs, monotonicOffsetMs: offsetMs, errorMs }
 }
 
 /** PTS is a 33-bit count of a 90 kHz clock: it wraps every 2^33 / 90 000 s, ~26.5 h. */
@@ -366,9 +370,6 @@ export const isAligned = ({
 /** Whether a feed's frames wait for the shared delay: any feed of a phone set to `aligned` whose frames the hub times, so a mic lands with its picture instead of leading it. */
 export const isHeld = ({ sync, rate }: { sync: 'aligned' | 'fastest'; rate: number | undefined }) =>
 	sync === 'aligned' && rate !== undefined
-
-/** The phone clock a viewer holds a feed's frames by: undefined (shown at once) unless the feed `isHeld` and its phone's clock is known. */
-export const holdClock = (held: boolean, clock: ClockOffset | undefined) => (held ? clock : undefined)
 
 /** `hold` answered once per frame of a feed (its `ptsUs`), however many viewers ask: the first answer stands, so a frame counts late once per feed and every viewer waits the same. Holds only the last frame of each feed. */
 export const oncePerFrame = (hold: (name: string, ptsUs: number, atMs: number) => number) => {

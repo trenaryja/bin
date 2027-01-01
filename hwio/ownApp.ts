@@ -12,9 +12,9 @@ import {
 	statSync,
 	writeFileSync,
 } from 'node:fs'
-import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import * as R from 'remeda'
+import { CACHE_DIR } from './remembered'
 
 /** What macOS files hwio's permissions under. */
 const APP_ID = 'io.github.trenaryja.hwio'
@@ -114,7 +114,7 @@ const pointers = (strings: readonly Buffer[]) => BigUint64Array.from([...strings
  */
 export const becomeApp = () => {
 	if (process.platform !== 'darwin' || isApp()) return
-	const app = join(homedir(), '.cache/hwio/hwio.app')
+	const app = join(CACHE_DIR, 'hwio.app')
 	buildApp(app)
 	const { symbols } = dlopen('/usr/lib/libSystem.B.dylib', {
 		posix_spawnattr_init: { args: [FFIType.ptr], returns: FFIType.i32 },

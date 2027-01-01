@@ -330,7 +330,7 @@ const phoneGroup = ({
 					cleanup: clearBy,
 				})
 				const server = await launch(command(serial), once, signal, {
-					refused: (stream, refusal) => onRefused([stream], refusal),
+					refused: onRefused,
 					display: (stream, off) => onState([stream], { state: 'display', off }),
 					settled: (stream) => onState([stream], { state: 'settled' }),
 					busy: onState.bind(undefined, streams),

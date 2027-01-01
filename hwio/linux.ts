@@ -2,6 +2,7 @@ import { dlopen, FFIType, ptr } from 'bun:ffi'
 import { accessSync, constants } from 'node:fs'
 import { readdir, readFile } from 'node:fs/promises'
 import * as R from 'remeda'
+import { localClock } from './clock'
 import type { Mode, Platform, Source } from './computer'
 import { encoderPicker } from './encoders'
 import { ffmpegArgs, ffmpegOutput } from './ffmpeg'
@@ -241,10 +242,7 @@ export const linux = (): Platform => {
 		},
 		encoder: encoderPicker(),
 		signals: (ask) => linuxSignals(ask),
-		clock: () => {
-			const offsetMs = performance.now() - Date.now()
-			return { offsetMs, monotonicOffsetMs: offsetMs, errorMs: 1 }
-		},
+		clock: () => localClock(Date.now, 1),
 		access: ({ kind, input }) => {
 			const why =
 				kind === 'camera' && !mayOpen(input)

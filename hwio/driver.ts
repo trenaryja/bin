@@ -26,8 +26,8 @@ export type GroupArgs = {
 	options: (streams: readonly Stream[]) => StreamOptions
 	log: Log
 	onState: (streams: readonly Stream[], state: GroupState) => void
-	/** The camera refused a setting (`CONTROLS`) asked of `streams`. */
-	onRefused: (streams: readonly Stream[], refusal: Refusal) => void
+	/** The camera refused a setting (`CONTROLS`) asked of `stream`. */
+	onRefused: (stream: Stream, refusal: Refusal) => void
 	/** The hardware couldn't run `streams` as `chosen` (`SERVER.exit.overloaded`): whether a step down was learned, so the next start asks for less; none left fails them. */
 	onOverloaded: (streams: readonly Stream[], chosen: ReadonlyMap<Stream, Chosen>, why: string) => boolean
 	/** A one-shot's limit; a group with none runs until it is closed. */
@@ -76,11 +76,13 @@ export const pause = async (ms: number, signal: AbortSignal) => {
 	await sleep(ms, undefined, { signal }).catch(R.doNothing())
 }
 
-/** Waits for `child` to end, `ms` at most. */
-export const endedWithin = async (child: { exited: Promise<unknown> }, ms: number) => {
+/** Closes `child`'s stdin, which ends hwio's server on a phone and `hwio cat` on a computer, and kills one still running `STOP_GRACE_MS` later. */
+export const stopChild = async (child: Pick<Bun.Subprocess<'pipe'>, 'stdin' | 'exited' | 'kill'>) => {
+	await child.stdin.end()
 	const ended = new AbortController()
 	void child.exited.then(() => ended.abort())
-	await pause(ms, ended.signal)
+	await pause(STOP_GRACE_MS, ended.signal)
+	child.kill()
 }
 
 /** Aborts `STOP_GRACE_MS` after `signal` does: how long what stops or cleans up behind it has. */

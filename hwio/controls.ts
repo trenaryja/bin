@@ -1,5 +1,6 @@
 /** What `hwio set` can change on a streaming camera, defined once: the CLI's help and completion, the socket's validation and the phone's `set` line all derive from it. */
 
+import { messageOf } from '@trenaryja/config'
 import * as R from 'remeda'
 
 type Control = {
@@ -191,7 +192,7 @@ export const parseSettings = (words: readonly string[]): Setting[] =>
 		try {
 			return { key, typed, wire: CONTROLS[key].parse(typed) }
 		} catch (error) {
-			throw new Error(`${key}=${typed}: ${key} ${error instanceof Error ? error.message : String(error)}`, {
+			throw new Error(`${key}=${typed}: ${key} ${messageOf(error)}`, {
 				cause: error,
 			})
 		}

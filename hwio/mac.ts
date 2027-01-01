@@ -1,5 +1,6 @@
 import { dlopen, FFIType, ptr } from 'bun:ffi'
 import * as R from 'remeda'
+import { localClock } from './clock'
 import type { Mode, Platform, Source } from './computer'
 import { ffmpegArgs, ffmpegOutput } from './ffmpeg'
 import { macSignals } from './macSignals'
@@ -143,12 +144,8 @@ export const mac = (): Platform => {
 			})
 		},
 		signals: macSignals,
-		clock: () => {
-			// Opened before `performance.now()`: the time opening takes would otherwise land in the offset.
-			const { uptimeMs } = native()
-			const offsetMs = performance.now() - uptimeMs()
-			return { offsetMs, monotonicOffsetMs: offsetMs, errorMs: 0 }
-		},
+		// `native()` opens before `localClock` reads `performance.now()`: the time opening takes would otherwise land in the offset.
+		clock: () => localClock(native().uptimeMs, 0),
 		// What the Mac plays takes both: the screen's for the sound itself, the mic's for any input a program hears. Tapped without the first, macOS holds every program's sound until a person answers its pop-up.
 		access: ({ kind }) => {
 			if ((kind === 'screen' || kind === 'sound') && !native().screenAccess())

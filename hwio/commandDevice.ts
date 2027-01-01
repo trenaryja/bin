@@ -35,6 +35,10 @@ const catWords = (stream: Stream, { width, height, fps, bitrate, codec }: Stream
 	]
 }
 
+/** Why `command` failed: the last line it `said`, else its exit code. */
+const failure = (command: string, said: string, code: number) =>
+	said.trim().split('\n').at(-1) || `\`${command}\` exited ${code}`
+
 /** One of the other computer's streams, from a `hwio cat --clock` there: its stderr is its log, its size and its clock; closing its stdin ends it. */
 const runStream =
 	(command: string, clocks: Map<Stream, () => ClockOffset | undefined>): StreamRun =>
@@ -111,7 +115,7 @@ const listStreams = async (command: string) => {
 		child.exited,
 	])
 	if (child.signalCode) throw new Error(`\`${command}\` did not answer within ${LIST_MS / 1000} s`)
-	if (code !== 0) throw new Error(said.trim().split('\n').at(-1) || `\`${command}\` exited ${code}`)
+	if (code !== 0) throw new Error(failure(command, said, code))
 	const own = Listed.parse(JSON.parse(listed)).find(({ streams, error }) => streams ?? error)
 	if (!own?.streams) throw new Error(own?.error ?? `\`${command}\` lists no hardware of its own: update hwio there`)
 	return own.streams
@@ -147,8 +151,7 @@ export const commandDriver = (command: string): Driver => ({
 			if (left.early) child.kill()
 		}
 		const code = await child.exited
-		if (code !== 0 && !signal.aborted)
-			throw new Error((await said).trim().split('\n').at(-1) || `\`${command}\` exited ${code}`)
+		if (code !== 0 && !signal.aborted) throw new Error(failure(command, await said, code))
 	},
 	hardware: async () => ({ streams: await listStreams(command) }),
 })
