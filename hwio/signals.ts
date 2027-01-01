@@ -315,7 +315,7 @@ export const Reading = z.object({
 })
 export type Reading = z.infer<typeof Reading>
 
-/** How a device's readings are asked for: a pass every `everyMs` (the fastest of `rates`) until `signal` aborts, or `once`; dated by `clock`, told to `warn`. Readers that can spare the device work by `rates` do; `thinner` holds the rest to them. */
+/** How a device's readings are asked for: a pass every `everyMs` (the fastest of `rates`) until `signal` aborts, or `once`; dated by `clock` once it has `asked`, told to `warn`. Readers that can spare the device work by `rates` do; `thinner` holds the rest to them. */
 export type ReadingsArgs = {
 	device: string
 	everyMs: number
@@ -337,14 +337,15 @@ export const readingsOf = (device: string, signals: readonly Signal[], clock: Tr
 		...(unit && { unit }),
 	}))
 
-/** Each pass of `read` as readings, the passes `everyMs` apart from start to start, back to back when one takes longer. */
+/** Each pass of `read` as readings, read while `clock` is still asking and dated once it has; the passes `everyMs` apart from start to start, back to back when one takes longer. */
 export async function* poll(
 	read: () => Signal[] | Promise<Signal[]>,
 	{ device, everyMs, once, clock, signal }: ReadingsArgs,
 ) {
 	while (!signal.aborted) {
 		const startMs = performance.now()
-		yield readingsOf(device, await read(), clock)
+		const [signals] = await Promise.all([read(), clock.asked])
+		yield readingsOf(device, signals, clock)
 		if (once) return
 		await pause(Math.max(0, everyMs - (performance.now() - startMs)), signal)
 	}

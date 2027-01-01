@@ -114,19 +114,28 @@ const DRIFT = 15e-6
 /** The longest a clock goes unasked: NTP's own default ceiling between two questions (RFC 5905, 2^10 s). */
 const ASK_AGAIN_MS = 1_024_000
 
-/** True time for as long as a program runs: `--time`'s servers asked now and every `ASK_AGAIN_MS`, a silent round leaving the last answer to age. Until `close`. */
-export const trueClock = async (option: string) => {
+/** True time for as long as a program runs: `--time`'s servers asked now and every `ASK_AGAIN_MS`, a silent or failed round leaving the last answer to age. Until `close`. */
+export const trueClock = (option: string) => {
 	const servers = timeServers(option)
 	const round = async () => ({ check: await checkTime(servers), askedMs: performance.now() })
-	let last = await round()
+	let last: Awaited<ReturnType<typeof round>> = { check: undefined, askedMs: 0 }
+	const asked = round().then((first) => {
+		last = first
+	})
+	// Handled here, so that failing before a reader awaits it is no unhandled rejection; that reader still gets it.
+	void asked.catch(R.doNothing())
 	const asking = setInterval(() => {
-		void round().then((next) => {
-			if (next.check) last = next
-		})
+		void round()
+			.then((next) => {
+				if (next.check) last = next
+			})
+			.catch(R.doNothing())
 	}, ASK_AGAIN_MS)
 	return {
 		/** `--time`, for a program on another computer to ask the same. */
 		option,
+		/** Settles once the servers have first answered, or not; `at` before then is unchecked. */
+		asked,
 		/** `ms` on this computer's clock (`systemMs`), itself known within `withinMs`, as true time: `errorMs` is how far off it can be, absent while unchecked. */
 		at: (ms: number, withinMs = 0) => {
 			const { check, askedMs } = last
@@ -141,7 +150,7 @@ export const trueClock = async (option: string) => {
 		close: () => clearInterval(asking),
 	}
 }
-export type TrueClock = Awaited<ReturnType<typeof trueClock>>
+export type TrueClock = ReturnType<typeof trueClock>
 
 /** `hwio time`'s words: true UTC, and how sure. */
 export const formatTime = (check: TimeCheck | undefined, nowMs: number) =>

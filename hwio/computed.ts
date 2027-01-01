@@ -386,20 +386,23 @@ export const deviceReadings = (
 	time: string,
 	warn = (line: string, device: string) => console.error(`${device}: ${line}`),
 ) => {
-	let clock: ReturnType<typeof trueClock> | undefined
-	let checked: TrueClock | undefined
+	let clock: TrueClock | undefined
 	const open: Open = async function* opened(device, { rates, once }, signal) {
 		clock ??= trueClock(time)
-		checked = await clock
-		yield* driverOf(device).readings({
+		const passes = driverOf(device).readings({
 			device,
 			everyMs: passMsOf(rates),
 			rates,
 			once,
-			clock: checked,
+			clock,
 			signal,
 			warn: (line) => warn(line, device),
 		})
+		// A driver that dates none itself (another computer's hwio does) still gives none before `whenMs` can place it.
+		for await (const pass of passes) {
+			await clock.asked
+			yield pass
+		}
 	}
 	const hub: ReadingsHub = readingsHub(
 		withSignals({ signals, known, open, read: (...args) => hub.read(...args), warn }),
@@ -407,10 +410,10 @@ export const deviceReadings = (
 	return {
 		...hub,
 		/** When `reading`, one of these, was taken, on `performance.now()`'s clock, ms. */
-		whenMs: ({ at }: Reading) => checked?.whenMs(at),
+		whenMs: ({ at }: Reading) => clock?.whenMs(at),
 		close: async () => {
 			await hub.close()
-			;(await clock)?.close()
+			clock?.close()
 		},
 	}
 }
