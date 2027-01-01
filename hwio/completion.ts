@@ -1,15 +1,6 @@
 import * as R from 'remeda'
 import { CONTROLS } from './controls'
-import {
-	COMMANDS,
-	COMPUTER_STREAMS,
-	FEED_COMMANDS,
-	isCommand,
-	ORIENT_ALIASES,
-	ORIENTS,
-	type Stream,
-	STREAM_NAMES,
-} from './core'
+import { COMMANDS, COMPUTER_STREAMS, isCommand, ORIENT_ALIASES, ORIENTS, type Stream, STREAM_NAMES } from './core'
 import { SENSORS } from './signals'
 
 export const SHELLS = ['zsh'] as const
@@ -27,7 +18,9 @@ export const complete = (
 	const [command, ...rest] = words
 	if (rest.length === 0) return R.keys(COMMANDS)
 	if (!isCommand(command)) return []
-	const { values, switches } = COMMANDS[command]
+	const entry = COMMANDS[command]
+	const { values, switches } = entry
+	const takes = 'takes' in entry ? entry.takes : undefined
 	const current = rest.at(-1) ?? ''
 	const previous = rest.at(-2)
 	if (values.some((name) => previous === `--${name}`)) return []
@@ -38,9 +31,9 @@ export const complete = (
 	if (command === 'set' && rest.length > 1) return R.keys(CONTROLS).map((key) => `${key}=`)
 	const taken = new Set(rest.slice(0, -1))
 	const untaken = (specs: string[]) => specs.filter((spec) => !taken.has(spec))
-	if (command === 'status' || command === 'config') return untaken([...computers, ...phones])
-	if (!FEED_COMMANDS.has(command)) return []
-	const read = command === 'cat' || command === 'snap' ? [SENSORS] : []
+	if (takes === 'devices') return untaken([...computers, ...phones])
+	if (!takes) return []
+	const read = takes === 'any-feed' ? [SENSORS] : []
 	return untaken([
 		...computers.flatMap(specsOf([...COMPUTER_STREAMS, ...read])),
 		...phones.flatMap(specsOf([...STREAM_NAMES, ...read])),

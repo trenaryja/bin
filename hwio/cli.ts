@@ -24,10 +24,10 @@ import { CONTROLS, parseSettings, RAW_HELP, SET_OPTIONS, SET_SWITCHES } from './
 import {
 	AUTO,
 	type Command,
+	COMMANDS,
 	COMPUTER_STREAMS,
 	deviceOf,
 	type Feed,
-	FEED_COMMANDS,
 	feedSpec,
 	isCommand,
 	LOCAL,
@@ -196,6 +196,9 @@ const usageError = (message: string) => {
 	)
 	process.exit(2)
 }
+/** What `work` gives; what it throws is a command line it refuses. */
+const orUsage = <T>(work: () => T | Promise<T>) =>
+	Promise.try(work).catch((error: unknown) => usageError(messageOf(error)))
 
 /** For a command that opens this computer's cameras, mics or screens, or hears what is near it over Bluetooth: `becomeApp`, else on as whatever app started it. */
 const askAsHwio = (log: Log) => {
@@ -225,9 +228,7 @@ const stdinWords = async () => (await Bun.stdin.text()).split(/\s+/).filter(Bool
 
 /** `specs` as feeds; `readings` says the command takes a sensors feed, which carries readings where the rest carry frames. */
 const parseFeeds = async (specs: string[], { isPhone }: Devices, readings = false) => {
-	const feeds = await Promise.try(() => uniqueFeeds(specs.map((spec) => parseFeed(spec, isPhone)))).catch(
-		(error: unknown) => usageError(messageOf(error)),
-	)
+	const feeds = await orUsage(() => uniqueFeeds(specs.map((spec) => parseFeed(spec, isPhone))))
 	const read = readings ? undefined : feeds.find(({ stream }) => stream === SENSORS)
 	return read
 		? usageError(`${feedSpec(read)} is readings, not frames: \`hwio cat ${feedSpec(read)}\` prints them`)
@@ -256,7 +257,7 @@ const up = async (
 	let print = warn
 	const log: Log = (msg, fields) => print(formatLog(format, msg, fields))
 	askAsHwio(log)
-	await Promise.try(() => parseStreamOptions(options, AUTO)).catch((error: unknown) => usageError(messageOf(error)))
+	await orUsage(() => parseStreamOptions(options, AUTO))
 	await warnNoBurst(feeds, devices, log)
 	const readings = deviceReadings(devices, options.time, (line, phone) => log(line, { level: 'warning', phone }))
 	const held = heldRules({ rules, readings, log })
@@ -309,9 +310,7 @@ const completeWords = async (words: string[]) => {
 	const file = readConfig(R.doNothing())
 	const resolve = (flag === -1 ? undefined : words[flag + 1]) ?? resolveOptions(file, {}).resolve
 	const [command] = words
-	const takesPhones =
-		isCommand(command) && (['orient', 'status', 'rules', 'config'].includes(command) || FEED_COMMANDS.has(command))
-	const phones = takesPhones ? await fleetNames(resolve) : []
+	const phones = isCommand(command) && 'takes' in COMMANDS[command] ? await fleetNames(resolve) : []
 	for (const candidate of complete(words, { phones, computers: computersIn(file) })) console.log(candidate)
 }
 
@@ -333,7 +332,8 @@ const pipeFeed = async (
 	{ optionsOf, devices }: Pick<UpSetup, 'optionsOf' | 'devices'>,
 	values: { photo: boolean; format: string; timeout: string; orient?: string; mute: boolean; clock: boolean },
 ) => {
-	const [feed, ...extra] = words.length === 1 ? await parseFeeds(words, devices, command !== 'url') : []
+	const [feed, ...extra] =
+		words.length === 1 ? await parseFeeds(words, devices, COMMANDS[command].takes === 'any-feed') : []
 	if (!feed || extra.length > 0) return usageError(`hwio ${command} takes one feed: ${FEED}`)
 	const options = optionsOf(feed.phone)
 	if (command === 'snap' && values.photo) return snapPhoto(feed, values, { options, devices, log: textLog })
@@ -357,7 +357,7 @@ const orient = async ([name, value, ...extra]: string[], port: number) => {
 	if (extra.length > 0) return usageError('hwio orient takes a phone and an orientation')
 	const phone = name && deviceOf(name)
 	if (phone && value) {
-		const turn = await Promise.try(() => parseOrient(value)).catch((error: unknown) => usageError(messageOf(error)))
+		const turn = await orUsage(() => parseOrient(value))
 		await orientSession(port, phone, turn)
 	}
 	const { orient: orients } = await controlSession(port)
@@ -375,7 +375,7 @@ const set = async (
 	const remembered = values.reset ? await controlSession(values.port) : undefined
 	const before = remembered?.feeds.find((candidate) => feedSpec(candidate.feed) === (feed && feedSpec(feed)))
 	const words = [...R.keys(before?.settings ?? {}).map((key) => `${key}=default`), ...typed]
-	await Promise.try(() => parseSettings(words)).catch((error: unknown) => usageError(messageOf(error)))
+	await orUsage(() => parseSettings(words))
 	if (!feed) return
 	const asked = { settings: words, ms, log: textLog }
 	const { feeds } = await (words.length > 0 ? adjustSession(values.port, feed, asked) : controlSession(values.port))
@@ -407,14 +407,14 @@ const config = async (
 	names: string[],
 	values: { path: string; config: ConfigFile; flags: Partial<UpOptions>; json: boolean },
 ) => {
-	const report = await Promise.try(() =>
+	const report = await orUsage(() =>
 		configReport({
 			path: values.path,
 			config: values.config,
 			flags: values.flags,
 			...(names.length > 0 && { devices: names.map(deviceOf) }),
 		}),
-	).catch((error: unknown) => usageError(messageOf(error)))
+	)
 	console.log(values.json ? JSON.stringify(report, undefined, 2) : formatConfig(report))
 }
 
@@ -441,8 +441,7 @@ const run = async (
 	if (command === 'obs' && rest.length > 0) return askObs(rest)
 	if (command === 'completions') return void completions(rest)
 	const typed = R.pickBy(R.pick(values, R.keys(UP_OPTIONS)), R.isDefined)
-	const flags = await Promise.try(() => checkFlags(typed)).catch((error: unknown) => usageError(messageOf(error)))
-	await Promise.try(() => checkReadings(flags, command, rest)).catch((error: unknown) => usageError(messageOf(error)))
+	const flags = await orUsage(() => checkReadings(checkFlags(typed), command, rest))
 	const path = configPath()
 	const file = loadConfig(path)
 	const options = resolveOptions(file, flags)
@@ -471,23 +470,22 @@ const run = async (
 async function main() {
 	const [first, second, ...words] = process.argv.slice(2)
 	if (first === 'complete' && second === '--') return completeWords(words)
-	const { values, positionals } = await Promise.try(() =>
+	const { values, positionals } = await orUsage(() =>
 		parseArgs({
 			allowPositionals: true,
 			options: {
 				help: { type: 'boolean', short: 'h' },
-				json: { type: 'boolean', default: false },
-				...R.mapValues(SET_SWITCHES, () => ({ type: 'boolean' as const, default: false })),
-				mute: { type: 'boolean', default: false },
-				clock: { type: 'boolean', default: false },
-				schema: { type: 'boolean', default: false },
+				...R.mapToObj(
+					R.values(COMMANDS).flatMap(({ switches }) => [...switches]),
+					(name) => [name, { type: 'boolean' as const, default: false }],
+				),
 				// No defaults: an option left out falls to the config file, then to its default (`resolveOptions`).
 				...R.mapValues(UP_OPTIONS, () => ({ type: 'string' as const })),
 				...SNAP_OPTIONS,
 				...R.mapValues(SET_OPTIONS, ({ default: value }) => ({ type: 'string' as const, default: value })),
 			},
 		}),
-	).catch((error: unknown) => usageError(messageOf(error)))
+	)
 	const [command, ...rest] = positionals
 	if (values.help || !command) return void console.log(USAGE)
 	if (!isCommand(command)) return usageError(`unknown command: ${command}`)

@@ -243,29 +243,28 @@ const snapFlags = (type: 'string' | 'boolean') =>
 const PIPE_OPTIONS = [...PHONE_OPTIONS, 'port', 'resolve', ...R.keys(READ_OPTIONS)] as const
 /** What `up` and `obs` read: every option bar `readings`, which `checkReadings` refuses there. */
 const SESSION_FLAGS = R.keys(UP_OPTIONS).filter((name) => name !== 'readings')
-/** Each command and the flags it reads, defined once: the CLI dispatches on these keys and completion offers them. Value flags take the next word. */
+type Shape = Record<'values' | 'switches', readonly string[]> & { takes?: 'feeds' | 'any-feed' | 'devices' | 'phone' }
+/** Each command, the flags it reads and what its words name (`takes`, absent: nothing completion offers), defined once: the CLI dispatches on these keys and completion offers them. Value flags take the next word. */
 export const COMMANDS = {
-	up: { values: SESSION_FLAGS, switches: [] },
-	on: { values: ['port'], switches: [] },
-	off: { values: ['port'], switches: [] },
+	up: { values: SESSION_FLAGS, switches: [], takes: 'feeds' },
+	on: { values: ['port'], switches: [], takes: 'feeds' },
+	off: { values: ['port'], switches: [], takes: 'feeds' },
 	ls: { values: ['port'], switches: ['json'] },
 	watch: { values: ['port'], switches: ['json'] },
-	cat: { values: [...PIPE_OPTIONS, 'readings'], switches: ['mute', 'clock'] },
-	url: { values: ['port', 'readings'], switches: ['mute'] },
-	snap: { values: [...PIPE_OPTIONS, ...snapFlags('string')], switches: snapFlags('boolean') },
-	orient: { values: ['port'], switches: [] },
-	set: { values: ['port', ...R.keys(SET_OPTIONS)], switches: R.keys(SET_SWITCHES) },
-	status: { values: ['resolve'], switches: ['json'] },
+	cat: { values: [...PIPE_OPTIONS, 'readings'], switches: ['mute', 'clock'], takes: 'any-feed' },
+	url: { values: ['port', 'readings'], switches: ['mute'], takes: 'feeds' },
+	snap: { values: [...PIPE_OPTIONS, ...snapFlags('string')], switches: snapFlags('boolean'), takes: 'any-feed' },
+	orient: { values: ['port'], switches: [], takes: 'phone' },
+	set: { values: ['port', ...R.keys(SET_OPTIONS)], switches: R.keys(SET_SWITCHES), takes: 'feeds' },
+	status: { values: ['resolve'], switches: ['json'], takes: 'devices' },
 	rules: { values: ['resolve', 'time'], switches: ['json'] },
 	time: { values: ['time'], switches: ['json'] },
-	config: { values: R.keys(UP_OPTIONS), switches: ['json', 'schema'] },
+	config: { values: R.keys(UP_OPTIONS), switches: ['json', 'schema'], takes: 'devices' },
 	obs: { values: SESSION_FLAGS, switches: [] },
 	completions: { values: [], switches: [] },
-} as const satisfies Record<string, { values: readonly string[]; switches: readonly string[] }>
+} as const satisfies Record<string, Shape>
 export type Command = keyof typeof COMMANDS
 export const isCommand = (word?: string): word is Command => word !== undefined && Object.hasOwn(COMMANDS, word)
-
-export const FEED_COMMANDS: ReadonlySet<Command> = new Set(['up', 'on', 'off', 'cat', 'url', 'snap', 'set'])
 
 export type Feed = { phone: string; stream: Stream }
 
