@@ -1,11 +1,11 @@
 import * as R from 'remeda'
 import { z } from 'zod'
-import { EVERY_OPTION, MAC_THERMAL } from './signals'
+import { EVERY_OPTION, THERMAL_STATES } from './signals'
 import { THERMAL } from './status'
 
 const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const
 /** Words that have an order, so `<`, `>` and ranges can compare them; two words compare when one scale holds both. */
-const SCALES: readonly (readonly string[])[] = [THERMAL, MAC_THERMAL, WEEKDAYS]
+const SCALES: readonly (readonly string[])[] = [THERMAL_STATES, THERMAL, WEEKDAYS]
 const CLOCK = /^(\d{1,2}):(\d{2})$/
 
 /** What a reading holds; undefined where there is none. */
@@ -15,16 +15,16 @@ export type Verdict = boolean | undefined
 
 /**
  * One test of a reading, as a rule's condition writes it beside the reading's name.
- * - `true`, `20`, `"fair"`: equal to it. `"<20"`, `"<=20"`, `">25"`, `">=severe"`: beside it.
+ * - `true`, `20`, `"fair"`: equal to it. `"<20"`, `"<=20"`, `">25"`, `">=serious"`: beside it.
  * - `"20..25"`, `"20.."`, `"..25"`: within it, ends included, as `--fps` writes a range; a floor past its ceiling wraps (`"22:00..06:00"`, `"fri..mon"`).
- * - `"!"` in front: not. Numbers, clock times (`HH:MM`) and words with an order (a phone's or a Mac's thermal words, weekdays) compare.
+ * - `"!"` in front: not. Numbers, clock times (`HH:MM`) and words with an order (`thermal`'s words and a phone's own at `thermal.native`, weekdays) compare.
  */
 export const Test = z.union([
 	z.boolean(),
 	z.number(),
 	z.string().refine((text) => parseTest(text) !== undefined, {
 		error:
-			'a value (20, true, "fair"), a comparison ("<20", ">=severe"), a range ("20..25", "22:00..06:00"), or any of those after "!"',
+			'a value (20, true, "fair"), a comparison ("<20", ">=serious"), a range ("20..25", "22:00..06:00"), or any of those after "!"',
 	}),
 ])
 export type Test = z.infer<typeof Test>

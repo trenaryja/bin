@@ -1,22 +1,25 @@
 import { adb$ } from './adb'
-import { type Asker, type Found, numbered, timedLater } from './signals'
+import { type Asker, type Found, numbered, slug, THERMAL_STATES, timedLater } from './signals'
 import { THERMAL } from './status'
 
 /** Android's code for a battery taking charge (`BatteryManager.BATTERY_STATUS_CHARGING`). */
 const CHARGING = 2
 const KB = 1024
+/** Each of Android's `THERMAL` words as the `THERMAL_STATES` word every device says, by Chromium's mapping (`MapToDeviceThermalState`). */
+const SHARED_THERMAL = [0, 1, 1, 2, 3, 3, 3].map((state) => THERMAL_STATES[state])
 
 /** What `dumpsys thermalservice` says the phone's thermal HAL reads now. */
 const halOf = (dump: string) => dump.split('Current temperatures from HAL:', 2)[1]?.split(/^\S/m, 1)[0] ?? ''
 
-/** Any of `dumpsys battery`, `dumpsys thermalservice` and /proc/meminfo's two lines -> what they tell of the phone's signals: battery, every temperature its thermal HAL names, how hard heat presses (`THERMAL`), memory. */
+/** Any of `dumpsys battery`, `dumpsys thermalservice` and /proc/meminfo's two lines -> what they tell of the phone's signals: battery, every temperature its thermal HAL names, how hard heat presses (`THERMAL_STATES`, and in Android's words), memory. */
 export const parseSignals = (dump: string): Found[] => {
 	const field = (name: string) => Number(new RegExp(String.raw`^\s*${name}:\s+(\S+)`, 'm').exec(dump)?.[1])
 	const temperatures = halOf(dump)
 		.matchAll(/mValue=([\d.-]+),.*?mName=([^,}]+)/g)
-		.map(([, value, name]) => ({ name: `temperature.${name}`, value: Number(value), unit: 'Cel' }))
+		.map(([, value, name = '']) => ({ name: `temperature.${slug(name)}`, value: Number(value), unit: 'Cel' }))
 		.toArray()
-	const thermal = THERMAL[field('Thermal Status')]
+	const status = field('Thermal Status')
+	const native = THERMAL[status]
 	const found: Found[] = [
 		{ name: 'battery', value: (field('level') / field('scale')) * 100, unit: '%' },
 		...(Number.isNaN(field('status'))
@@ -31,7 +34,12 @@ export const parseSignals = (dump: string): Found[] => {
 		...(temperatures.some(({ name }) => name === 'temperature.battery')
 			? []
 			: [{ name: 'temperature.battery', value: field('temperature') / 10, unit: 'Cel' }]),
-		...(thermal ? [{ name: 'thermal', value: thermal }] : []),
+		...(native
+			? [
+					{ name: 'thermal', value: SHARED_THERMAL[status] ?? native },
+					{ name: 'thermal.native', value: native },
+				]
+			: []),
 		{ name: 'memory.free', value: field('MemAvailable') * KB, unit: 'By' },
 		{ name: 'memory.total', value: field('MemTotal') * KB, unit: 'By' },
 	]

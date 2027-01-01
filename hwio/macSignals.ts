@@ -4,12 +4,13 @@ import { earbudsNear } from './macEarbuds'
 import { macTraffic } from './macTraffic'
 import { cstring, type Objc, objc } from './objc'
 import { isApp } from './ownApp'
-import { type Asker, type Found, MAC_THERMAL, numbered, slug, timed } from './signals'
+import { type Asker, type Found, numbered, slug, THERMAL_STATES, timed } from './signals'
 
 /** The sensors a Mac gives any program, no admin asked, through calls Apple doesn't document: each kind's HID usage page and usage, and the event type its value comes as. */
 const SENSORS = [
-	{ kind: 'temperature', unit: 'Cel', page: 0xff_00, usage: 5, type: 15 },
-	{ kind: 'light', unit: 'lx', page: 0xff_00, usage: 4, type: 12 },
+	{ kind: 'temperature', unit: 'Cel', page: 0xff_00, usage: 5, type: 15, labeled: true },
+	// Named as a phone's is: its label (`ALS`) only says the kind again.
+	{ kind: 'light', unit: 'lx', page: 0xff_00, usage: 4, type: 12, labeled: false },
 ] as const
 
 /** The Mac's controller (SMC), as its open-source readers know it: the call that asks, its two questions, and where each field sits in the 80 bytes asked and answered. */
@@ -29,7 +30,7 @@ const LEVEL_STEP = 10
 
 const thermal = (cocoa: Objc) => {
 	const state = Number(cocoa.send(cocoa.send(cocoa.classOf('NSProcessInfo'), 'processInfo'), 'thermalState') ?? 0)
-	return MAC_THERMAL[state] ?? String(state)
+	return THERMAL_STATES[state] ?? String(state)
 }
 
 /** What a Mac's body tells, no admin asked: how far its lid is open, how bright each screen that says is, its Wi-Fi link, and the battery of each thing joined to it. */
@@ -192,7 +193,7 @@ const sensed = (cocoa: Objc, ask: Asker) => {
 		return { ...sensor, client, due: ask(sensor.kind).due }
 	})
 	return () =>
-		clients.flatMap(({ kind, unit, type, client, due }) => {
+		clients.flatMap(({ kind, unit, type, labeled, client, due }) => {
 			if (!due()) return []
 			const services = io.IOHIDEventSystemClientCopyServices(client)
 			const listed = R.times(Number(cocoa.send(services, 'count') ?? 0), (i) => {
@@ -201,7 +202,7 @@ const sensed = (cocoa: Objc, ask: Asker) => {
 					cocoa.send(io.IOHIDServiceClientCopyProperty(service, cocoa.nsString('Product')), 'autorelease'),
 				)
 				const id = Number(described(io.IOHIDServiceClientGetRegistryID(service)))
-				return { service, id, name: [kind, slug(label)].filter(Boolean).join('.') }
+				return { service, id, name: [kind, labeled && slug(label)].filter(Boolean).join('.') }
 			})
 			// Several sensors share a name; the registry's order numbers them the same way at every pass.
 			const found = numbered(listed.toSorted((a, b) => a.id - b.id))

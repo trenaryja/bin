@@ -15,6 +15,8 @@
 - A gap between two devices is their hardware or a maker's lock, never unfinished work.
 - Everything a device reports is a signal: its sensors, temperatures, battery, load, network and its feeds' health.
   - One list of signals serves the sensors feed, `status`, `watch` and rules alike.
+  - One vocabulary on every device: the same part has the same name, lowercase with dashes, and the same words for its states.
+  - Words come from a standard where one exists (`thermal`: the W3C Compute Pressure states); a platform's own stay at `.native`.
 
 ### Engine
 
@@ -115,10 +117,10 @@
   - `{ "when": { "battery": "<20", "plugged": false }, "for": 30, "until": [{ "battery": ">25" }, { "plugged": true }], "preset": "saver" }`
   - Options are a preset's name, or the same options and camera settings a preset can hold, written in place.
 - Conditions in one `when` all hold; a list means any of them.
-  - A test is a value, a comparison (`"<20"`, `">=severe"`), a range with its ends as `--fps` writes it (`"20..25"`), or any after `!` for not.
+  - A test is a value, a comparison (`"<20"`, `">=serious"`), a range with its ends as `--fps` writes it (`"20..25"`), or any after `!` for not.
   - Numbers, clock times and words with an order compare; a range whose floor is past its ceiling wraps (`"22:00..06:00"`).
   - The time, the weekday and the device are signals like the rest. Another device's signal is named by its address: `"porch:light": "<10"`.
-  - A name that heads one reading means it (`light`: `light.als`); one that heads several must name one.
+  - A name that heads one reading means it (`fan`: `fan.1`); one that heads several must name one.
 - A missing signal is unknown, and so is its `!`: unknown never starts a rule and never ends one.
 - `for` is the seconds the condition must last first; `until` is what ends it, when not the condition's own end.
 - A running `hwio up` holds the rules for each device with a feed, and reads only the signals they name, each `every` seconds.
