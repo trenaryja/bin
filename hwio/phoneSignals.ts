@@ -57,9 +57,13 @@ export const sensorsAsked = (rates: Rates) => {
 const batteryFiles = (...files: string[]) =>
 	`grep -H . ${files.map((file) => `${BATTERY_FILES}/${file}`).join(' ')} 2>/dev/null || true`
 
-/** A shell command printing the size of every camera provider process (`[.]` keeps pgrep from matching this shell's own command line). */
-const CAMERA_MEMORY =
-	'for p in $(pgrep -f "camera[.]provider"); do grep -E "^(VmRSS|VmSwap):" /proc/$p/status 2>/dev/null; done || true'
+/**
+ * A shell command printing `CameraProviders:` and their process ids, then the size of each. `pids`, the ids an earlier pass
+ * printed, are searched for again only once one no longer names a provider: `pgrep` costs 174 ms a pass on a phone (measured),
+ * `read` and `case` start no process. `[.]` keeps both from matching this shell's own command line.
+ */
+const cameraMemory = (pids: string) =>
+	`p='${pids}'; for i in $p; do c=; read -r c 2>/dev/null </proc/$i/cmdline; case $c in *camera[.]provider*) ;; *) p= ;; esac; done; [ -n "$p" ] || p=$(pgrep -f "camera[.]provider"); echo CameraProviders: $p; for i in $p; do grep -E "^(VmRSS|VmSwap):" /proc/$i/status 2>/dev/null; done || true`
 
 /** What `dumpsys thermalservice` says the phone's thermal HAL reads now. */
 const halOf = (dump: string) => dump.split('Current temperatures from HAL:', 2)[1]?.split(/^\S/m, 1)[0] ?? ''
@@ -97,7 +101,7 @@ const cellOf = (line: string): Found[] => {
 	return []
 }
 
-/** Any of `dumpsys battery`, `batteryFiles`' lines, `dumpsys thermalservice`, /proc/meminfo's three lines, `CAMERA_MEMORY`'s, `cmd wifi status` and `dumpsys telephony.registry` -> what they tell of the phone's signals: battery, every temperature its thermal HAL names, how hard heat presses (`THERMAL_STATES`, and in Android's words), memory and swap, what its camera service holds, Wi-Fi and each SIM's cell. */
+/** Any of `dumpsys battery`, `batteryFiles`' lines, `dumpsys thermalservice`, /proc/meminfo's three lines, `cameraMemory`'s, `cmd wifi status` and `dumpsys telephony.registry` -> what they tell of the phone's signals: battery, every temperature its thermal HAL names, how hard heat presses (`THERMAL_STATES`, and in Android's words), memory and swap, what its camera service holds, Wi-Fi and each SIM's cell. */
 export const parseSignals = (dump: string): Found[] => {
 	const field = (name: string) => Number(new RegExp(String.raw`^\s*${name}:\s+(\S+)`, 'm').exec(dump)?.[1])
 	const file = (name: string) => Number(new RegExp(String.raw`^${BATTERY_FILES}/${name}:(\d+)`, 'm').exec(dump)?.[1])
@@ -153,13 +157,20 @@ export const phoneSignals = (serial: string, ask: Asker) => {
 	const spare = ask('temperature').due
 	// The battery service has the battery's temperature too: asked for it until the thermal HAL is seen to name it.
 	const hal = { named: false }
+	// The camera providers' process ids, as the last pass that looked for them printed them.
+	const camera = { pids: '' }
 	const parts = [
 		{ command: 'dumpsys battery', due: () => [levels(), !hal.named && spare()].some(Boolean) },
 		{ command: batteryFiles('charge_full', 'charge_full_design'), due: ask('battery.health').due },
 		{ command: batteryFiles('cycle_count'), due: ask('battery.cycles').due },
 		{ command: 'dumpsys thermalservice', due: ask('temperature', 'thermal').due },
 		{ command: 'grep -E "^(MemAvailable|MemTotal|SwapFree):" /proc/meminfo', due: ask('memory', 'swap').due },
-		{ command: CAMERA_MEMORY, due: ask('memory.camera').due },
+		{
+			get command() {
+				return cameraMemory(camera.pids)
+			},
+			due: ask('memory.camera').due,
+		},
 		// `|| true`: a grep that finds nothing (Wi-Fi not connected) would fail the shell when it runs last.
 		{ command: 'cmd wifi status | grep -F WifiInfo: || true', due: ask('wifi').due },
 		{ command: 'dumpsys telephony.registry | grep -F mSignalStrength= || true', due: ask('cell').due },
@@ -170,6 +181,7 @@ export const phoneSignals = (serial: string, ask: Asker) => {
 			if (commands.length === 0) return []
 			const dump = await adb$`adb -s ${serial} shell ${commands.join('; ')}`.text()
 			hal.named ||= /mName=battery[,}]/.test(halOf(dump))
+			camera.pids = /^CameraProviders:((?: \d+)*)$/m.exec(dump)?.[1]?.trim() ?? camera.pids
 			return parseSignals(dump)
 		})
 }
