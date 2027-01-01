@@ -228,10 +228,8 @@ export const answersSetting = (line: string) =>
 export type Refusal = { key: string; wire: string; kept?: string; beside?: readonly string[] }
 
 /** The unit suffix `parse` reads back, for the settings a clamp can land on. */
-const UNIT: Partial<Record<string, string>> = { zoom: 'x', focus: 'd', wb: 'K' }
-const same = (sent: string, asked: string) => Number(Number(sent).toPrecision(4)) === Number(asked)
-const isAbout = (refusal: Refusal, setting: Setting) =>
-	refusal.kept === undefined ? setting.wire === refusal.wire : same(setting.wire, refusal.wire)
+const UNIT: Partial<Record<string, string>> = { zoom: 'x', shutter: 's', focus: 'd', wb: 'K' }
+const isAbout = (refusal: Refusal, setting: Setting) => setting.wire === refusal.wire
 
 /** What is turned off goes first: the phone refuses face priority or background blur while the other is on. */
 const offFirst = (settings: readonly Setting[]) => R.sortBy(settings, ({ wire: value }) => value !== 'off')

@@ -109,11 +109,13 @@ describe('default and clamps', () => {
 	})
 	test('remembers what the camera clamped to, not what was typed', () => {
 		const memory = controlMemory()
-		memory.ask('5a', 'wide', parseSettings(['ev=270.9371383361489']), 0)
-		const clamp = refusedSetting('camera 0 ev reaches -3-3 stops; 270.9 clamped to 3 for wide')
-		expect(clamp).toEqual({ stream: 'wide', refusal: { key: 'ev', wire: '270.9', kept: '3' } })
+		memory.ask('5a', 'wide', parseSettings(['shutter=1/12']), 0)
+		const clamp = refusedSetting(
+			'camera 0 shutter reaches 1.300e-05-0.03333 s at 30 fps; 0.0833333 clamped to 0.03333 for wide',
+		)
+		expect(clamp).toEqual({ stream: 'wide', refusal: { key: 'shutter', wire: '0.0833333', kept: '0.03333' } })
 		if (clamp) memory.forget('5a', clamp.stream, clamp.refusal)
-		expect(memory.of('5a', 'wide')).toEqual({ ev: '3' })
-		expect(memory.replay('5a', ['wide'])).toEqual(['set wide 0 0,1 ev=3'])
+		expect(memory.of('5a', 'wide')).toEqual({ shutter: '0.03333s' })
+		expect(memory.replay('5a', ['wide'])).toEqual(['set wide 0 0,1 shutter=0.03333'])
 	})
 })

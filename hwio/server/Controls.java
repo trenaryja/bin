@@ -146,14 +146,14 @@ final class Controls {
       case "zoom": {
         if (zoom == null) throw refused("has no zoom");
         Range<Float> range = c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
-        zoom.toward(value.equals("default") ? originalZoom : clamp("zoom", Double.parseDouble(value), range.getLower(), range.getUpper(), "x"), ms, ease);
+        zoom.toward(value.equals("default") ? originalZoom : clamp("zoom", value, range.getLower(), range.getUpper(), "x"), ms, ease);
         break;
       }
       case "ev": {
         Range<Integer> range = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
         double step = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP).doubleValue();
         if (range == null || range.getUpper() == 0) throw refused("has no exposure compensation");
-        double stops = clamp("ev", Double.parseDouble(value), range.getLower() * step, range.getUpper() * step, " stops");
+        double stops = clamp("ev", value, range.getLower() * step, range.getUpper() * step, " stops");
         if (ev == null) ev = new Ease(0, false);
         ev.toward(stops, ms, ease);
         break;
@@ -169,7 +169,7 @@ final class Controls {
         if (value.equals("auto")) iso = null;
         else {
           Range<Integer> range = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
-          double target = clamp("iso", Double.parseDouble(value), range.getLower(), range.getUpper(), "");
+          double target = clamp("iso", value, range.getLower(), range.getUpper(), "");
           iso = moving(iso, seenIso == null ? target : seenIso, true, target, ms, ease);
         }
         break;
@@ -179,11 +179,9 @@ final class Controls {
         if (value.equals("auto")) shutter = null;
         else {
           Range<Long> range = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
-          double longest = Math.min(range.getUpper(), 1e9 / fps);
-          double asked = Double.parseDouble(value) * 1e9;
-          if (asked > longest)
-            System.err.printf("camera %s shutter %s s clamped to 1/%d s: longer drops below %d fps%n", id, value, fps, fps);
-          double target = Math.max(range.getLower(), Math.min(longest, asked));
+          // Longer than a frame would drop the rate.
+          double frameNs = 1e9 / fps, longest = Math.min(range.getUpper(), frameNs);
+          double target = 1e9 * clamp("shutter", value, range.getLower() / 1e9, longest / 1e9, longest == frameNs ? " s at " + fps + " fps" : " s");
           shutter = moving(shutter, seenExposure == null ? target : seenExposure, true, target, ms, ease);
         }
         break;
@@ -197,7 +195,7 @@ final class Controls {
           Integer calibration = c.get(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION);
           if (calibration != null && calibration == CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED)
             System.err.printf("camera %s's focus distances are uncalibrated: a distance lands near it, not on it%n", id);
-          double target = clamp("focus", Double.parseDouble(value), 0, nearest, " diopters");
+          double target = clamp("focus", value, 0, nearest, " diopters");
           focus = moving(focus, seenFocus == null ? target : seenFocus, false, target, ms, ease);
         }
         break;
@@ -345,16 +343,16 @@ final class Controls {
       mired = null;
       return;
     }
-    double kelvin = Double.parseDouble(value);
     Range<Integer> range = Cct.range(c);
     if (range != null) {
-      double target = 1e6 / clamp("wb", kelvin, range.getLower(), range.getUpper(), "K");
+      double target = 1e6 / clamp("wb", value, range.getLower(), range.getUpper(), "K");
       // From auto, there's no temperature to ease from: it starts where it's going.
       mired = moving(mired, target, false, target, ms, ease);
       awbLock = false;
       return;
     }
     // Without a color-temperature control, the preset nearest in mireds, the scale eyes see warmth on evenly.
+    double kelvin = Double.parseDouble(value);
     int nearest = -1;
     for (int i = 0; i < PRESETS.length; i++) {
       if (!has(c.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES), PRESET_MODES[i])) continue;
@@ -463,10 +461,12 @@ final class Controls {
     return new IllegalArgumentException("camera " + id + " " + why);
   }
 
-  private double clamp(String key, double value, double low, double high, String unit) {
-    double kept = Math.max(low, Math.min(high, value));
-    if (Math.abs(kept - value) > 1e-3 * Math.max(1, Math.abs(value)))
-      System.err.printf("camera %s %s reaches %.4g-%.4g%s; %.4g clamped to %.4g for %s%n", id, key, low, high, unit, value, kept, streams);
+  /** {@code value} within {@code low}-{@code high}; one moved there is named on stderr as it was asked, for {@code refusedSetting} in controls.ts to match. */
+  private double clamp(String key, String value, double low, double high, String unit) {
+    double asked = Double.parseDouble(value), kept = Math.max(low, Math.min(high, asked));
+    // Relative, since a shutter is thousandths of a second; past the rounding of a `kept` sent back, which is no news.
+    if (Math.abs(kept - asked) > 1e-3 * Math.abs(asked))
+      System.err.printf(java.util.Locale.ROOT, "camera %s %s reaches %.4g-%.4g%s; %s clamped to %.4g for %s%n", id, key, low, high, unit, value, kept, streams);
     return kept;
   }
 
