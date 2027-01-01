@@ -263,6 +263,10 @@ export const COMMANDS = {
 export type Command = keyof typeof COMMANDS
 export const isCommand = (word?: string): word is Command => word !== undefined && Object.hasOwn(COMMANDS, word)
 
+const READER_OPTIONS = ['port', 'every', 'readings'] as const
+/** The options that stay each reader's own where a running `hwio up` serves it, by what is read; of every other, that `up` goes by its own. */
+export const SHARED_READS = { feed: READER_OPTIONS, photo: [...READER_OPTIONS, 'orient'] } as const
+
 export type Feed = { phone: string; stream: Stream }
 
 /** `<device>[:<stream>]` -> a feed; the device is a computer's name (`local`: this one's), or a phone's adb serial, ip:port, or a name the resolve command knows. */
@@ -299,8 +303,6 @@ export const parseStreamOptions = (
 	>,
 	auto: Picture,
 ) => {
-	const { orient, relay, codec, sync } = options
-	const asked = options['dynamic-range']
 	const steer = parseSteer(options)
 	const size = rangeOf(options.size).ask
 	const fps = rangeOf(options.fps).ask
@@ -310,17 +312,13 @@ export const parseStreamOptions = (
 		size === 'auto' ? [auto.width, auto.height] : size === 'max' ? [NO_BOUND, NO_BOUND] : size.split('x').map(Number)
 	const rate = fps === 'auto' ? auto.fps : fps === 'max' ? NO_BOUND : Number(fps)
 	const bits = bitrate === 'auto' ? 0 : bitrate === 'max' ? NO_BOUND : (bitsOf(bitrate) ?? 0)
-	const path = oneOf('--relay', relay, RELAYS)
-	const format = oneOf('--codec', codec, CODECS)
-	const dynamicRange = oneOf('--dynamic-range', asked, DYNAMIC_RANGES)
-	const aligned = oneOf('--sync', sync, SYNCS, `expected ${SYNCS.join(' or ')}`)
 	return {
 		...steered({ width, height, fps: rate, bitrate: bits }, steer),
-		orient: parseOrient(orient),
-		relay: path,
-		codec: format,
-		dynamicRange,
-		sync: aligned,
+		orient: parseOrient(options.orient),
+		relay: oneOf('--relay', options.relay, RELAYS),
+		codec: oneOf('--codec', options.codec, CODECS),
+		dynamicRange: oneOf('--dynamic-range', options['dynamic-range'], DYNAMIC_RANGES),
+		sync: oneOf('--sync', options.sync, SYNCS, `expected ${SYNCS.join(' or ')}`),
 		steer,
 	}
 }

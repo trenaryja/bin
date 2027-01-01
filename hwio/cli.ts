@@ -42,7 +42,7 @@ import {
 	type UpOptions,
 } from './core'
 import { type Devices, openDevices } from './devices'
-import { checkUnread, FLAGS, usageOf } from './flags'
+import { checkUnread, FLAGS, usageOf, warnUnapplied } from './flags'
 import { heldRules } from './heldRules'
 import { formatLog, type Log, LOG_FORMATS } from './log'
 import { runMenu } from './menu'
@@ -241,6 +241,8 @@ const parseFeeds = async (specs: string[], { isPhone }: Devices, readings = fals
 type UpSetup = {
 	/** The session's options. */
 	options: UpOptions
+	/** Those of them typed as flags. */
+	typed: Partial<UpOptions>
 	/** One device's (config `devices`, under the flags typed). */
 	optionsOf: (device: string, held?: Parameters<typeof resolveOptions>[3]) => UpOptions
 	rules: ConfigFile['rules']
@@ -332,27 +334,25 @@ const switchFeeds = async (
 const pipeFeed = async (
 	command: 'cat' | 'url' | 'snap',
 	words: string[],
-	{ optionsOf, devices }: Pick<UpSetup, 'optionsOf' | 'devices'>,
+	{ optionsOf, ...given }: Pick<UpSetup, 'optionsOf' | 'typed' | 'devices'>,
 	values: { photo: boolean; format: string; timeout: string; orient?: string; mute: boolean; clock: boolean },
 ) => {
 	const [feed, ...extra] =
-		words.length === 1 ? await parseFeeds(words, devices, COMMANDS[command].takes === 'any-feed') : []
+		words.length === 1 ? await parseFeeds(words, given.devices, COMMANDS[command].takes === 'any-feed') : []
 	if (!feed || extra.length > 0) return usageError(`hwio ${command} takes one feed: ${FEED}`)
 	const options = optionsOf(feed.phone)
-	if (command === 'snap' && values.photo) return snapPhoto(feed, values, { options, devices, log: textLog })
-	if (await readsAsApp(command, feed, { options, devices, log: textLog })) askAsHwio(textLog)
-	if (feed.stream === SENSORS) {
-		const setup = { options, devices, log: textLog }
+	const setup = { ...given, options, log: textLog }
+	if (command === 'snap' && values.photo) return snapPhoto(feed, values, setup)
+	if (await readsAsApp(command, feed, setup)) askAsHwio(textLog)
+	if (feed.stream === SENSORS)
 		return command === 'snap' ? snapReadings(feed.phone, values.timeout, setup) : catReadings(feed.phone, setup)
-	}
 	if (command === 'url') {
 		const port = Number(options.port)
 		await controlSession(port)
 		return void console.log(tsUrl(port, feed, { sound: !values.mute, readings: options.readings }))
 	}
 	// One frame needs no frame rate, and asking adb could stall before `snap`'s --timeout starts.
-	if (command === 'cat') await warnNoBurst([feed], devices, textLog)
-	const setup = { options, devices, log: textLog }
+	if (command === 'cat') await warnNoBurst([feed], given.devices, textLog)
 	return command === 'cat' ? catFeed(feed, values, setup) : snapFeed(feed, values, setup)
 }
 
@@ -396,7 +396,10 @@ const askObs = async ([request = '', json]: string[]) => {
 
 const obs = async (setup: UpSetup) => {
 	const port = Number(setup.options.port)
-	if (await sessionRunning(port)) return offerFeeds(port, stopSignal(), textLog)
+	if (await sessionRunning(port)) {
+		warnUnapplied('feed', { ...setup, log: textLog })
+		return offerFeeds(port, stopSignal(), textLog)
+	}
 	return up([], setup, (signal, log) => offerFeeds(port, signal, log))
 }
 
@@ -451,7 +454,7 @@ const run = async (
 	const optionsOf: UpSetup['optionsOf'] = (device, held) => resolveOptions(file, flags, device, held)
 	const devices = openDevices(file, options, reach)
 	if (command === 'up' || command === 'obs') {
-		const setup = { options, optionsOf, rules: file.rules, devices, chains: failoverChains(file) }
+		const setup = { options, typed: flags, optionsOf, rules: file.rules, devices, chains: failoverChains(file) }
 		return command === 'up' ? up(rest, setup) : obs(setup)
 	}
 	const port = Number(options.port)
@@ -459,7 +462,7 @@ const run = async (
 	if (command === 'ls') return void console.log(sessionText(await controlSession(port), values.json))
 	if (command === 'watch') return watchEvents(port, values.json)
 	if (command === 'cat' || command === 'url' || command === 'snap')
-		return pipeFeed(command, rest, { optionsOf, devices }, values)
+		return pipeFeed(command, rest, { optionsOf, typed: flags, devices }, values)
 	if (command === 'time') return time(options.time, values.json)
 	if (command === 'rules') {
 		const asked = rest.length > 0 ? rest.map(deviceOf) : (await everyDevice(devices, warn)).map(({ serial }) => serial)

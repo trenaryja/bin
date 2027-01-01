@@ -1,6 +1,7 @@
 import * as R from 'remeda'
 import { SET_OPTIONS } from './controls'
-import { type Command, COMMANDS, SNAP_OPTIONS, UP_OPTIONS } from './core'
+import { type Command, COMMANDS, SHARED_READS, SNAP_OPTIONS, UP_OPTIONS, type UpOptions } from './core'
+import type { Log } from './log'
 import { checkReadings } from './signals'
 
 /** Every flag any command takes, as `parseArgs` options. */
@@ -42,6 +43,21 @@ export const checkUnread = (command: Command, words: readonly string[], { tokens
 		return `\`${name}\` does not read --${flag}: drop it${where}`
 	}
 	throw new Error(unread.map(refusal).join('\n'))
+}
+
+/** Warns of the `typed` options that the `hwio up` on `options.port`, serving this `read`, leaves unapplied. */
+export const warnUnapplied = (
+	read: keyof typeof SHARED_READS,
+	{ typed, options, log }: { typed: Partial<UpOptions>; options: Pick<UpOptions, 'port'>; log: Log },
+) => {
+	const own: readonly string[] = SHARED_READS[read]
+	const unapplied = R.keys(typed).filter((name) => !own.includes(name))
+	if (unapplied.length === 0) return
+	const flags = unapplied.map((name) => `--${name}`).join(', ')
+	log(
+		`not applied: ${flags}. The \`hwio up\` running on port ${options.port} goes by its own options: restart that one with the same flags to apply them`,
+		{ level: 'warning' },
+	)
 }
 
 /** `synopsis`'s lines for `command`, as a usage block; the whole of it for no command. */

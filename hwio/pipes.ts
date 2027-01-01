@@ -31,6 +31,7 @@ import {
 } from './core'
 import type { Devices } from './devices'
 import type { Within } from './driver'
+import { warnUnapplied } from './flags'
 import type { Log } from './log'
 import { needsLeave } from './macSignals'
 import { tsDemuxer } from './mpegts'
@@ -51,8 +52,8 @@ export const stopSignal = () => {
 	return controller.signal
 }
 
-/** What a pipe verb reads its feed with: the feed's device's options, every device, and where to log. */
-export type PipeSetup = { options: UpOptions; devices: Devices; log: Log }
+/** What a pipe verb reads its feed with: the feed's device's options, those of them `typed` as flags, every device, and where to log. */
+export type PipeSetup = { options: UpOptions; typed: Partial<UpOptions>; devices: Devices; log: Log }
 
 /** What opening a feed needs of `PipeSetup`. */
 type FeedSetup = Omit<PipeSetup, 'devices'> & { devices: Pick<Devices, 'driverOf' | 'isPhone' | 'known' | 'signals'> }
@@ -86,7 +87,7 @@ const tellReader = async (
 /** `feed` as MPEG-TS, with what comes `Along`: through the `hwio up` running on `options.port` when there is one, sharing its stream, else from a session of this process's own, which with `health` reads its phone's heat and camera-service memory while it streams. `close` ends the read, and the session when it's this process's. */
 const openFeed = async (
 	feed: Feed,
-	{ options, devices, log }: FeedSetup,
+	{ options, typed, devices, log }: FeedSetup,
 	{
 		sound = false,
 		readings: along = READINGS_OPTION.default,
@@ -99,6 +100,8 @@ const openFeed = async (
 	if (await sessionRunning(port)) {
 		const status = () => controlSession(port)
 		if (tell) void tellReader(feed, status, { log, signal }).catch(() => {})
+		// Not to another hwio, which types every option and would take the warning for why the stream ended.
+		else warnUnapplied('feed', { typed, options, log })
 		const body = streamFromSession(port, feed, { sound, readings: along }, signal)
 		return { body, status, shared: true, close: () => body.then((video) => video.cancel()).catch(() => {}) }
 	}
@@ -170,10 +173,11 @@ const answerClock = async (signal: AbortSignal) => {
 const readingLines = async function* readingLines(
 	device: string,
 	{ once, signal, onWait }: { once: boolean; signal: AbortSignal; onWait?: Within['onWait'] },
-	{ options, devices }: PipeSetup,
+	{ options, typed, devices, log }: PipeSetup,
 ) {
 	const port = Number(options.port)
 	if (await sessionRunning(port)) {
+		warnUnapplied('feed', { typed, options, log })
 		// The session doesn't say when its pass's wait starts.
 		if (once) onWait?.(passMsOf(parseRates(options.every)))
 		return yield* readingsFromSession(port, { device, every: options.every, once }, signal)
@@ -404,7 +408,7 @@ export const snapFeed = async (
 export const snapPhoto = async (
 	feed: Feed,
 	{ format, timeout, orient }: { format: string; timeout: string; orient?: string },
-	{ options, devices, log }: PipeSetup,
+	{ options, typed, devices, log }: PipeSetup,
 ) => {
 	const { timeoutS, patienceMs } = parseTimeout(timeout)
 	const port = Number(options.port)
@@ -412,6 +416,7 @@ export const snapPhoto = async (
 	const turned = orient ?? session?.orient[feed.phone] ?? options.orient
 	const { args, take } = photoOf(feed, devices.driverOf(feed.phone), { format, orient: turned, patienceMs })
 	const streamed = session && heldBy(feed, session, port)
+	if (streamed) warnUnapplied('photo', { typed, options, log })
 	const late = pictureLate({ what: `photo from ${feedSpec(feed)}`, timeoutS, otherwise: ': raise --timeout' })
 	const first = streamed ? 'waiting for it from the running `hwio up`' : 'finding the phone'
 	await printTaken({ timeoutS, first, late }, async ({ deadline: signal, onStep }) => {
