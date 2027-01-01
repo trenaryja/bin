@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { endedWithin, STOP_GRACE_MS } from './driver'
 
 const NS_PER_MS = 1_000_000
 const US_PER_MS = 1000
@@ -94,6 +95,36 @@ export const clockPings = ({ send, now }: { send: (line: string) => void; now: (
 		/** Kept from the last reply, so reading it per frame costs nothing. */
 		offset: () => offset,
 	}
+}
+
+/** A child told by stdin lines, its clock pinged (`clockPings`) every `CLOCK_EVERY_MS` until it is closed or exits: `send` writes one line, none after that. */
+export const clockedChild = (child: Pick<Bun.Subprocess<'pipe'>, 'stdin' | 'exited' | 'exitCode' | 'kill'>) => {
+	let open = true
+	const send = (line: string) => {
+		if (!open || child.exitCode !== null) return
+		void child.stdin.write(`${line}\n`)
+		void child.stdin.flush()
+	}
+	const clock = clockPings({ send, now: () => performance.now() })
+	const pinging = setInterval(clock.round, CLOCK_EVERY_MS)
+	/** No line or ping from here on; stdin stays open. */
+	const hush = () => {
+		open = false
+		clearInterval(pinging)
+	}
+	void child.exited.finally(hush)
+	/** Closes stdin, which ends hwio's server on a phone and `hwio cat` on a computer. */
+	const close = async () => {
+		hush()
+		await child.stdin.end()
+	}
+	/** `close`, then kills a child still running `STOP_GRACE_MS` later. */
+	const stop = async () => {
+		await close()
+		await endedWithin(child, STOP_GRACE_MS)
+		child.kill()
+	}
+	return { send, clock, hush, close, stop }
 }
 
 /** PTS is a 33-bit count of a 90 kHz clock: it wraps every 2^33 / 90 000 s, ~26.5 h. */

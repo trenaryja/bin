@@ -1,6 +1,6 @@
 import * as R from 'remeda'
 import { z } from 'zod'
-import { CLOCK_EVERY_MS, type ClockOffset, clockPings } from './clock'
+import { clockedChild, type ClockOffset } from './clock'
 import { ComputerStreams, LOCAL, NO_BOUND, SERVER, type Stream, type StreamOptions } from './core'
 import type { Chosen, Driver } from './driver'
 import { lines } from './lines'
@@ -51,15 +51,9 @@ const runStream =
 		let chosen: Chosen | undefined
 		/** The last error it logged, else its last line: why it ended. */
 		let last: ReturnType<typeof parseLogLine> | undefined
-		const send = (line: string) => {
-			if (child.exitCode !== null) return
-			void child.stdin.write(`${line}\n`)
-			void child.stdin.flush()
-		}
-		const clock = clockPings({ send, now: () => performance.now() })
+		const { clock, hush, close } = clockedChild(child)
 		clocks.set(stream, clock.offset)
 		clock.round()
-		const pinging = setInterval(clock.round, CLOCK_EVERY_MS)
 		const heard = (async () => {
 			for await (const line of lines(child.stderr)) {
 				if (!line || clock.heard(line)) continue
@@ -84,7 +78,7 @@ const runStream =
 			await streamFrom(child, {
 				signal: AbortSignal.any([signal, failed.signal]),
 				silentMs: SILENT_MS,
-				stop: () => void child.stdin.end(),
+				stop: () => void close(),
 				onLive: (at) => {
 					port = at
 					onLive(at, chosen)
@@ -95,7 +89,7 @@ const runStream =
 				},
 			})
 		} finally {
-			clearInterval(pinging)
+			hush()
 			clocks.delete(stream)
 		}
 	}

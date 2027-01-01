@@ -6,7 +6,7 @@ import { addAbortSignal } from 'node:stream'
 import { buffer } from 'node:stream/consumers'
 import * as R from 'remeda'
 import { adb$, adbEnv, adbRun, adbText, backWithin, resolvePhone } from './adb'
-import { CLOCK_EVERY_MS, clockPings } from './clock'
+import { clockedChild } from './clock'
 import { answersSetting, type Refusal, refusedSetting } from './controls'
 import { fallbackStreams, groupOf, PhoneCameras, SERVER, type Stream } from './core'
 import { displayOf } from './display'
@@ -14,7 +14,6 @@ import {
 	type Chosen,
 	type DeviceGroup,
 	type Driver,
-	endedWithin,
 	graceAfter,
 	type GroupArgs,
 	type GroupState,
@@ -79,28 +78,9 @@ const launch = async (
 	// An abort that landed during the awaits before this never reaches a listener added after it: the server would run with nothing left to stop it, and the next run would wait on it forever (seen: `hwio on` hung behind a quick off/on).
 	signal.throwIfAborted()
 	const child = Bun.spawn(command, { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: adbEnv })
-	let open = true
-	/** Sends the server one stdin line (`setLine`, `SERVER.clock`); none once stdin is closing. */
-	const send = (line: string) => {
-		if (!open) return
-		void child.stdin.write(`${line}\n`)
-		void child.stdin.flush()
-	}
-	const clock = clockPings({ send, now: () => performance.now() })
+	// `stop` closes stdin first: that ends the server on the phone, where killing adb alone could leave it holding the cameras.
+	const { send, clock, stop } = clockedChild(child)
 	const photos = livePhotos(send)
-	const pinging = setInterval(clock.round, CLOCK_EVERY_MS)
-	void child.exited.finally(() => {
-		open = false
-		clearInterval(pinging)
-	})
-	/** Closing stdin ends the server on the phone; killing adb alone could leave it holding the cameras. */
-	const stop = async () => {
-		open = false
-		clearInterval(pinging)
-		await child.stdin.end()
-		await endedWithin(child, STOP_GRACE_MS)
-		child.kill()
-	}
 	const onAbort = () => void stop()
 	signal.addEventListener('abort', onAbort, { once: true })
 	// Until ready, stderr's last line is the error to throw.

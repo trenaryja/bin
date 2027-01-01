@@ -1,8 +1,8 @@
 import { setImmediate } from 'node:timers/promises'
 import { adbEnv } from './adb'
-import { CLOCK_EVERY_MS, clockPings } from './clock'
+import { clockedChild } from './clock'
 import { SERVER } from './core'
-import { type Driver, endedWithin, graceAfter, STOP_GRACE_MS } from './driver'
+import { type Driver, graceAfter } from './driver'
 import { lines } from './lines'
 import { asksLocation, parseSensor, sensorKinds } from './phoneSensors'
 import { ownRun } from './phoneServer'
@@ -25,16 +25,9 @@ export const sensorsRun = async (serial: string, args: Parameters<Driver['readin
 	})
 	// The one pass comes `--every` after the server starts.
 	if (args.once) args.onWait?.(args.everyMs)
-	const clock = clockPings({
-		send: (line) => {
-			if (child.exitCode !== null) return
-			void child.stdin.write(`${line}\n`)
-			void child.stdin.flush()
-		},
-		now: () => performance.now(),
-	})
+	const server = clockedChild(child)
+	const { clock } = server
 	clock.round()
-	const pinging = setInterval(clock.round, CLOCK_EVERY_MS)
 	const heard: NonNullable<ReturnType<typeof parseSensor>>[] = []
 	const complaints = new Set<string>()
 	/** Resolves at each line of the server's, a clock reply too: what was heard before the first of those waits on it. */
@@ -69,10 +62,7 @@ export const sensorsRun = async (serial: string, args: Parameters<Driver['readin
 	/** Closing stdin ends the server on the phone. Once, however often asked. */
 	const stop = () =>
 		(stopping ??= (async () => {
-			clearInterval(pinging)
-			await child.stdin.end()
-			await endedWithin(child, STOP_GRACE_MS)
-			child.kill()
+			await server.stop()
 			await run.end()
 		})())
 	// A server that stopped answering is let go of as `signal` aborts, its jars' removal begun beside it.
