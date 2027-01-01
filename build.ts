@@ -106,11 +106,12 @@ if (tsMode === 'symlink') {
 	log.step('Building TypeScript scripts...')
 
 	for (const { entry, output } of tsTargets) {
-		const result = spawnSync(
-			'bun',
-			['build', '--compile', '--minify', '--outfile', join(BIN_DIR, output), join(ROOT, entry)],
-			{ cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] },
-		)
+		// Bytecode skips parsing at startup. It defaults to CommonJS, which rejects the top-level await entries use.
+		const flags = ['--compile', '--minify', '--bytecode', '--format=esm']
+		const result = spawnSync('bun', ['build', ...flags, '--outfile', join(BIN_DIR, output), join(ROOT, entry)], {
+			cwd: ROOT,
+			stdio: ['ignore', 'pipe', 'pipe'],
+		})
 
 		if (result.status === 0) log.success(output)
 		else {
