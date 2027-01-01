@@ -7,7 +7,6 @@ import { fleetNames, hasBurst, releasing } from './adb'
 import { checkRules, everyDevice, time } from './checks'
 import { complete, SHELLS, ZSH_COMPLETION } from './completion'
 import { deviceReadings } from './computed'
-import { COMPUTER } from './computerName'
 import {
 	checkFlags,
 	computersIn,
@@ -45,6 +44,7 @@ import {
 import { type Devices, openDevices } from './devices'
 import { heldRules } from './heldRules'
 import { formatLog, type Log, LOG_FORMATS } from './log'
+import { needsLeave } from './macSignals'
 import { runMenu } from './menu'
 import { obsRequest, offerFeeds } from './obs'
 import { becomeApp } from './ownApp'
@@ -337,8 +337,8 @@ const pipeFeed = async (
 	if (!feed || extra.length > 0) return usageError(`hwio ${command} takes one feed: ${FEED}`)
 	const options = optionsOf(feed.phone)
 	if (command === 'snap' && values.photo) return snapPhoto(feed, values, { options, devices, log: textLog })
+	if (command !== 'url' && needsLeave(feed, options.every, devices)) askAsHwio(textLog)
 	if (feed.stream === SENSORS) {
-		if (feed.phone === COMPUTER) askAsHwio(textLog)
 		const setup = { options, devices, log: textLog }
 		return command === 'snap' ? snapReadings(feed.phone, values.timeout, setup) : catReadings(feed.phone, setup)
 	}
@@ -347,7 +347,6 @@ const pipeFeed = async (
 		await controlSession(port)
 		return void console.log(tsUrl(port, feed, !values.mute))
 	}
-	if (feed.phone === COMPUTER) askAsHwio(textLog)
 	// One frame needs no frame rate, and asking adb could stall before `snap`'s --timeout starts.
 	if (command === 'cat') await warnNoBurst([feed], devices, textLog)
 	const setup = { options, devices, log: textLog }

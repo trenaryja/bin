@@ -1,10 +1,26 @@
 import { dlopen, FFIType, ptr } from 'bun:ffi'
 import * as R from 'remeda'
+import { askedOfItself } from './computed'
+import { COMPUTER } from './computerName'
+import type { Feed } from './core'
+import type { Devices } from './devices'
 import { earbudsNear } from './macEarbuds'
 import { macTraffic } from './macTraffic'
 import { cstring, type Objc, objc } from './objc'
 import { isApp } from './ownApp'
-import { type Asker, type Found, numbered, slug, THERMAL_STATES, timed } from './signals'
+import {
+	type Asker,
+	bare,
+	type Found,
+	numbered,
+	parseRates,
+	rateOf,
+	type Rates,
+	SENSORS as SENSORS_FEED,
+	slug,
+	THERMAL_STATES,
+	timed,
+} from './signals'
 
 /** The sensors a Mac gives any program, no admin asked, through calls Apple doesn't document: each kind's HID usage page and usage, and the event type its value comes as. */
 const SENSORS = [
@@ -27,6 +43,19 @@ const EARBUDS_WAIT_MS = 4500
 const SIDES = ['left', 'right'] as const
 /** The percent between two levels earbuds can say in a broadcast. */
 const LEVEL_STEP = 10
+
+/** The Mac's own battery, by `power`'s names: any other name under `battery` is of something joined to it. */
+const OWN_BATTERY = new Set(
+	['', '.health', '.cycles', '.voltage', '.current', '.remaining'].map((part) => `battery${part}`),
+)
+/** Whether `rates` asks of something joined to the Mac, where earbuds say whether they are worn over Bluetooth, heard only as the app (`earbudsNear`). */
+const asksJoined = (rates: Rates) =>
+	rateOf(rates)('battery.*') !== undefined ||
+	rates.named.some(([name, ms]) => ms !== undefined && name.startsWith('battery.') && !OWN_BATTERY.has(bare(name)))
+/** Whether reading `feed` takes a leave macOS files under the app that asks (`becomeApp`): this Mac's feeds do, but its sensors only for what is joined to it. */
+export const needsLeave = ({ phone, stream }: Feed, every: string, devices: Pick<Devices, 'signals' | 'known'>) =>
+	phone === COMPUTER &&
+	(stream !== SENSORS_FEED || askedOfItself(devices, COMPUTER, parseRates(every)).some(asksJoined))
 
 const thermal = (cocoa: Objc) => {
 	const state = Number(cocoa.send(cocoa.send(cocoa.classOf('NSProcessInfo'), 'processInfo'), 'thermalState') ?? 0)
