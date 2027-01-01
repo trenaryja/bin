@@ -3,7 +3,7 @@ import { runCLI } from '@/lib'
 import { messageOf } from '@trenaryja/config'
 import { parseArgs } from 'node:util'
 import * as R from 'remeda'
-import { adb$, fleetNames, phoneNames, releaseAdb } from './adb'
+import { fleetNames, hasBurst, releasing } from './adb'
 import { checkRules, everyDevice, time } from './checks'
 import { complete, SHELLS, ZSH_COMPLETION } from './completion'
 import { deviceReadings } from './computed'
@@ -108,8 +108,8 @@ cat     A feed as MPEG-TS on stdout, playable from its first byte, until the rea
         answers each \`clock <id>\` line on stdin with \`clock <id> <ns> <ns>\`, the clock the stream's times are on;
         stdin's end stops it.
         ${SENSORS} is the feed every device has, of what it reports of itself: temperatures, fans, battery, power,
-        light, lid, screen, Wi-Fi, load, each core's use, memory, disk room, a phone's every sensor (motion,
-        compass, pressure, light…), as far as its system tells. It comes as JSON lines, one reading each, a pass
+        light, lid, screen, Wi-Fi and cell signal, load, each core's use, memory, disk room, a phone's every sensor (motion,
+        compass, pressure, light…) and location, as far as its system tells. JSON lines, one reading each, a pass
         every --every seconds, or each reading at its own (--every 1,accelerometer=0,light=5,gyroscope=off):
         {"at","errorMs","device","name","value","unit"}. \`at\` is true time (UTC, see time) and
         errorMs how far off it can be, absent while no time server answers; units are UCUM's codes (Cel, %, W, lx,
@@ -209,12 +209,12 @@ const askAsHwio = (log: Log) => {
 }
 
 /** Burst mode lets adb keep many packets in flight over Wi-Fi rather than one per round trip; without it a Pixel 5a at 16 Mbit/s managed 19 fps, not 60 (measured). */
-const warnNoBurst = async (feeds: readonly Feed[], { isPhone }: Devices, log: Log) => {
+const warnNoBurst = async (feeds: readonly Feed[], { isPhone, reach }: Devices, log: Log) => {
 	// None named yet: the menu may turn a phone's on.
 	const mayNeedPhone = feeds.length === 0 || feeds.some(({ phone }) => isPhone(phone))
 	if (!mayNeedPhone || !Bun.which('adb')) return
-	const features = await adb$`adb host-features`.nothrow().quiet()
-	if (!features.text().includes('delayed_ack'))
+	reach()
+	if (!(await hasBurst()))
 		log(
 			'adb is running without burst mode, which caps Wi-Fi streams well below 60 fps: `adb kill-server && ADB_BURST_MODE=1 adb start-server` (set ADB_BURST_MODE=1 in your shell profile to keep it)',
 			{ level: 'warning' },
@@ -273,7 +273,7 @@ const up = async (
 	const over = new AbortController()
 	try {
 		const tty = process.stdin.isTTY && process.stderr.isTTY
-		const menu = tty ? runMenu(await phoneNames(options.resolve), session) : undefined
+		const menu = tty ? runMenu(await devices.phoneNames(), session) : undefined
 		if (menu) print = menu.log
 		log(
 			`Every feed is at ${server.url}: open it to see them. \`hwio on|off ${FEED}\` changes them, \`hwio ls\` lists them; Ctrl+C stops.`,
@@ -291,13 +291,12 @@ const up = async (
 		log('stopping…')
 		held.close()
 		await Promise.all([session.close(), readings.close()])
-		await releaseAdb()
 	}
 }
 
-const status = async (names: string[], { json, resolve }: { json: boolean; resolve?: string }) => {
+const status = async (names: string[], { json, resolve }: { json: boolean; resolve?: string }, reach: () => void) => {
 	const file = readConfig()
-	const devices = openDevices(file, resolve ?? resolveOptions(file, {}).resolve)
+	const devices = openDevices(file, resolve ?? resolveOptions(file, {}).resolve, reach)
 	const asked =
 		names.length > 0 ? names.map((name) => ({ serial: deviceOf(name), model: '' })) : await everyDevice(devices, warn)
 	const found = await Promise.all(asked.map(({ serial, model }) => devices.statusOf(serial, model)))
@@ -435,8 +434,9 @@ const run = async (
 		over: string
 		reset: boolean
 	},
+	reach: () => void,
 ) => {
-	if (command === 'status') return status(rest, values)
+	if (command === 'status') return status(rest, values, reach)
 	if (command === 'obs' && rest.length > 0) return askObs(rest)
 	if (command === 'completions') return void completions(rest)
 	const typed = R.pickBy(R.pick(values, R.keys(UP_OPTIONS)), R.isDefined)
@@ -445,7 +445,7 @@ const run = async (
 	const file = loadConfig(path)
 	const options = resolveOptions(file, flags)
 	const optionsOf: UpSetup['optionsOf'] = (device, held) => resolveOptions(file, flags, device, held)
-	const devices = openDevices(file, options.resolve)
+	const devices = openDevices(file, options.resolve, reach)
 	if (command === 'up' || command === 'obs') {
 		const setup = { options, optionsOf, rules: file.rules, devices, chains: failoverChains(file) }
 		return command === 'up' ? up(rest, setup) : obs(setup)
@@ -491,7 +491,7 @@ async function main() {
 	if (!isCommand(command)) return usageError(`unknown command: ${command}`)
 	if (command === 'config' && values.schema) return void console.log(JSON.stringify(configSchema(), undefined, 2))
 
-	return run(command, rest, values)
+	return releasing((reach) => run(command, rest, values, reach))
 }
 
 runCLI(main)

@@ -1,5 +1,4 @@
 import * as R from 'remeda'
-import { connectedPhones } from './adb'
 import { deviceReadings } from './computed'
 import { type ConfigFile, optionsOfRule } from './config'
 import type { Devices } from './devices'
@@ -9,7 +8,10 @@ import { checkTime, formatTime, systemMs, timeServers } from './time'
 import { installHint } from './tools'
 
 /** Every device there is to ask: the computers, then the phones connected; `warn` hears why no phone is listed. */
-export const everyDevice = async ({ computers }: Pick<Devices, 'computers'>, warn: (line: string) => void) => {
+export const everyDevice = async (
+	{ computers, connectedPhones }: Pick<Devices, 'computers' | 'connectedPhones'>,
+	warn: (line: string) => void,
+) => {
 	if (!Bun.which('adb')) warn(`no phone is listed: ${installHint('adb')}`)
 	return [...computers.map((serial) => ({ serial, model: '' })), ...(await connectedPhones())]
 }

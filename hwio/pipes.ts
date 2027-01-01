@@ -1,6 +1,7 @@
 import { createInterface } from 'node:readline'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import { STOP_SIGNALS } from './adb'
 import { CLOCK } from './clock'
 import { deviceReadings } from './computed'
 import { computerClock } from './computer'
@@ -35,7 +36,7 @@ const statusIn = ({ feeds }: SessionStatus, feed: Feed) =>
 /** Aborts on Ctrl+C, a kill, or the terminal closing: each pipe verb still cleans up after it. */
 export const stopSignal = () => {
 	const controller = new AbortController()
-	for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, () => controller.abort())
+	for (const signal of STOP_SIGNALS) process.once(signal, () => controller.abort())
 	return controller.signal
 }
 
