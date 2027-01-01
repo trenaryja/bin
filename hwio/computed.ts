@@ -4,7 +4,7 @@ import { z } from 'zod'
 import type { Devices } from './devices'
 import { formula, type Formula, type Read } from './formula'
 import { keepReading, type ReadingsHub, readingsHub } from './readingsHub'
-import { asksAny, bare, passMsOf, rateOf, type Rates, type Reading, uniteRates } from './signals'
+import { asksAny, asksFor, bare, namedRate, passMsOf, rateOf, type Rates, type Reading, uniteRates } from './signals'
 import { type TrueClock, trueClock } from './time'
 
 const heads = (head: string, name: string) => name === head || name.startsWith(`${head}.`)
@@ -73,20 +73,23 @@ export type ComputedSignals = ReturnType<typeof computedSignals>
 /**
  * What reading `device` at `rates` takes once its signals are worked out: the `signals` asked, each after what it reads; `own`, what to ask of the device itself; `cross`, of each other device.
  * - A signal is asked at the rate `rates` gives its name, and each reading it names at that rate, so one nobody asks for reads nothing.
+ * - What a signal nobody named reads is `filled` in, not asked for.
  * - `known` are the devices `devices` holds beside this one.
  */
 const planOf = (
 	{ formulas, order }: ComputedSignals,
 	{ device, rates, known }: { device: string; rates: Rates; known: readonly string[] },
 ) => {
-	const asked = new Map<string, number>()
+	const askedFor = new Map<string, number>()
+	const filled = new Map<string, number>()
 	const own: Rates[] = [{ everyMs: rates.everyMs, named: rates.named.filter(([name]) => !formulas.has(bare(name))) }]
 	const cross = new Map<string, Rates[]>()
-	const ask = (name: string, everyMs: number) => {
+	const ask = (name: string, everyMs: number, byName: boolean) => {
+		const asked = byName ? askedFor : filled
 		if ((asked.get(name) ?? Infinity) <= everyMs) return
 		asked.set(name, everyMs)
 		for (const read of formulas.get(name)?.reads ?? []) {
-			const named = read.name === undefined ? [] : [[read.name, everyMs] as const]
+			const named = read.name === undefined ? [] : [namedRate(read.name, everyMs, byName)]
 			const wanted: Rates = { everyMs: read.all ? everyMs : undefined, named }
 			// All of another device's readings are the ones it gives, not its signals, which might read this one back.
 			const crossed: Rates = {
@@ -95,18 +98,19 @@ const planOf = (
 			}
 			for (const from of read.every ? R.unique([device, ...known]) : [read.device ?? device])
 				if (from === device) {
-					for (const next of needed(read, name, order)) ask(next, everyMs)
+					for (const next of needed(read, name, order)) ask(next, everyMs, byName)
 					if (read.name === undefined || !formulas.has(read.name)) own.push(wanted)
 				} else cross.set(from, [...(cross.get(from) ?? []), crossed])
 		}
 	}
 	const rate = rateOf(rates)
+	const byName = asksFor(rates)
 	for (const name of order) {
 		const everyMs = rate(name)
-		if (everyMs !== undefined) ask(name, everyMs)
+		if (everyMs !== undefined) ask(name, everyMs, byName(name))
 	}
 	return {
-		signals: order.filter((name) => asked.has(name)),
+		signals: order.filter((name) => askedFor.has(name) || filled.has(name)),
 		/** The signals `rates` names, whose missing readings are worth telling. */
 		named: new Set(rates.named.map(([name]) => bare(name))),
 		own: uniteRates(own),

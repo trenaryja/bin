@@ -85,19 +85,21 @@ public final class HwioServer {
   static final int EXIT_OVERLOADED = 6;
 
   public static void main(String[] args) throws Exception {
+    // What a killed run left in the phone's settings; one file looked for where there is nothing.
+    new Sensors.Throttle().restore();
     if (args.length == 1 && args[0].equals("list")) {
       Looper.prepareMainLooper();
       applyWorkarounds();
       System.out.println(list(cameraManager()));
       System.exit(0);
     }
-    if (args.length >= 4 && args[0].equals(Sensors.NAME)) {
+    if (args.length >= 5 && args[0].equals(Sensors.NAME)) {
       watchStdin();
       Looper.prepareMainLooper();
       applyWorkarounds();
       Map<String, String> kinds = new HashMap<>();
-      for (int i = 4; i < args.length; i++) kinds.put(args[i].substring(0, args[i].indexOf('=')), args[i].substring(args[i].indexOf('=') + 1));
-      Sensors.run(Long.parseLong(args[1]), args[2].equals("once"), args[3], kinds);
+      for (int i = 5; i < args.length; i++) kinds.put(args[i].substring(0, args[i].indexOf('=')), args[i].substring(args[i].indexOf('=') + 1));
+      Sensors.run(Long.parseLong(args[1]), args[2].equals("once"), args[3], args[4].equals("lift"), kinds);
     }
     if (args.length == 5 && args[0].equals(Still.NAME)) {
       // Stdout carries the photo alone: what the shims print goes with the errors.

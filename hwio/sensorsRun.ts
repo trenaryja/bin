@@ -3,7 +3,7 @@ import { CLOCK_EVERY_MS, clockPings } from './clock'
 import { SERVER } from './core'
 import { type Driver, endedWithin, graceAfter, STOP_GRACE_MS } from './driver'
 import { lines } from './lines'
-import { parseSensor, sensorKinds } from './phoneSensors'
+import { asksLocation, parseSensor, sensorKinds } from './phoneSensors'
 import { ownRun } from './phoneServer'
 import { sensorRates } from './phoneSignals'
 import type { Signal } from './signals'
@@ -15,7 +15,8 @@ export const sensorsRun = async (serial: string, args: Parameters<Driver['readin
 	const run = await ownRun(serial, runs, { signal, cleanup: graceAfter(signal) })
 	if (signal.aborted) await run.end()
 	signal.throwIfAborted()
-	const child = Bun.spawn(run.command(SERVER.sensorsArgs(args, sensorKinds(sensorRates(args.rates)))), {
+	const rates = sensorRates(args.rates)
+	const child = Bun.spawn(run.command(SERVER.sensorsArgs(args, sensorKinds(rates), asksLocation(rates))), {
 		stdin: 'pipe',
 		stdout: 'pipe',
 		stderr: 'pipe',

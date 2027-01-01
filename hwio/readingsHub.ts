@@ -15,7 +15,7 @@ type Reader = {
 	fail: (error: unknown) => void
 }
 /** `settled`: a pass brought no new name, so `latest` holds every reading it asks. */
-type Run = { id: number; rates: Rates; every: string; stop: AbortController; settled: boolean }
+type Run = { id: number; rates: Rates; key: string; stop: AbortController; settled: boolean }
 /**
  * Readers of one device that one run reads for.
  * - `apart`: made by a failed read. Until it has a `run`, no other ask joins it: one that fails and rejoins faster than a first pass would restart it for ever.
@@ -33,11 +33,13 @@ const enter = (group: Group, reader: Reader) => {
 	group.readers.add(reader)
 	reader.group = group
 }
+/** What tells two asks apart, a name asked for from one `filled` in too, which `formatRates` doesn't say. */
+const keyOf = (rates: Rates) => JSON.stringify(rates)
 const unitedOf = (readers: Iterable<Reader>) => uniteRates(Array.from(readers, (reader) => reader.rates))
 /** Whether `run` reads all that `rates` asks, at least as often. */
-const covers = (run: Run, rates: Rates) => formatRates(uniteRates([run.rates, rates])) === run.every
+const covers = (run: Run, rates: Rates) => keyOf(uniteRates([run.rates, rates])) === run.key
 /** What a run reads for a reader by itself, to tell two asks apart. */
-const alone = (reader: Reader) => formatRates(unitedOf([reader]))
+const alone = (reader: Reader) => keyOf(unitedOf([reader]))
 
 const readingBy = (groups: ReadonlySet<Group>) =>
 	Array.from(
@@ -92,14 +94,14 @@ export const readingsHub = (
 	/** The run that reads what `group`'s readers ask now: the one under way when it does, else a new one. */
 	const follow = (group: Group) => {
 		const rates = unitedOf(group.readers)
-		const every = formatRates(rates)
-		if (group.run?.every === every || group.next?.every !== every) {
+		const key = keyOf(rates)
+		if (group.run?.key === key || group.next?.key !== key) {
 			group.next?.stop.abort()
 			group.next = undefined
 		}
-		const under = [group.run, group.next].find((run) => run?.every === every)
+		const under = [group.run, group.next].find((run) => run?.key === key)
 		if (under) return under
-		const run: Run = { id: ++runs, rates, every, stop: new AbortController(), settled: false }
+		const run: Run = { id: ++runs, rates, key, stop: new AbortController(), settled: false }
 		group.next = run
 		const read = async () => {
 			for await (const pass of open(group.device, { rates, once: false }, run.stop.signal)) {
@@ -133,7 +135,7 @@ export const readingsHub = (
 		const behind = [...group.readers].filter((reader) => !under || reader.from > under.id)
 		// None behind: `run` was to read less than `under`, which would read on for a reader that left.
 		const unread = behind.length > 0 ? behind : [...group.readers]
-		if ([...group.readers].every((reader) => alone(reader) === run.every)) return void drop(group, error)
+		if ([...group.readers].every((reader) => alone(reader) === run.key)) return void drop(group, error)
 		for (const reader of unread) group.readers.delete(reader)
 		if (group.readers.size === 0) drop(group)
 		else follow(group)
@@ -155,7 +157,7 @@ export const readingsHub = (
 			if (once) {
 				const covering = groupsOf(device).find(({ run, readers }) => {
 					const asked = [...[...readers].map((reader) => reader.rates), rates]
-					return run?.settled && run.every === formatRates(uniteRates(asked))
+					return run?.settled && run.key === keyOf(uniteRates(asked))
 				})
 				if (covering) return void (yield thinner(rates)(covering.latest.values().toArray()))
 				return void (yield thinner(rates)((await Array.fromAsync(open(device, { rates, once }, signal))).flat()))

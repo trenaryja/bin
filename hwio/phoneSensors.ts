@@ -68,3 +68,7 @@ export const sensorKinds = (rates: Rates) => {
 		}),
 	)
 }
+
+/** Whether location, or a part of it, was asked for by name: only then does a run lift the phone's limit on it (`Sensors.Throttle`). */
+export const asksLocation = ({ named }: Rates) =>
+	named.some(([name, everyMs, filled]) => everyMs !== undefined && !filled && name.split('.', 1)[0] === 'location')

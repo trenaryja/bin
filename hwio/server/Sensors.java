@@ -21,23 +21,33 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.system.ErrnoException;
+import android.system.Os;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.RandomAccessFile;
+import java.nio.channels.FileLock;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 import javax.crypto.Cipher;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * {@code HwioServer sensors <every ms> <once|loop> <rest ms|off> [<kind>=<ms|off>…]}: every sensor the phone has, a line an event on stdout, {@code <type>\t<name>\t<1|0>\t<ns>\t<value>,…}.
+ * {@code HwioServer sensors <every ms> <once|loop> <rest ms|off> <lift|keep> [<kind>=<ms|off>…]}: every sensor the phone has, a line an event on stdout, {@code <type>\t<name>\t<1|0>\t<ns>\t<value>,…}.
  * - {@code type} is Android's ({@code android.sensor.light}), {@code name} the part's own, 1 marks the sensor Android gives by default for its type, {@code values} are {@code SensorEvent.values} as they come.
  * - {@code ns} is the event's own time on the boot clock, which {@link HwioServer#clock} lets hwio map onto its own.
  * - A sensor runs at its kind's rate ({@code light=5000}; {@code battery} for what is paired, {@code location} for where the phone is), else at the rest's; off, it isn't run.
  * - Every {@code every} ms, what came since the last pass is printed: a steady sensor's events each its own rate apart, any other's newest; at 0 every event is, as fast as the sensor gives them. {@code once} exits after the first pass.
  * - A paired Bluetooth device's battery is a line too, of type {@code bluetooth.battery}: {@link #batteries}.
- * - Where the phone is, is a line too, of type {@code android.location}: {@link #locate}.
+ * - Where the phone is, is a line too, of type {@code android.location}: {@link #locate}. With {@code lift} it comes at its rate, not Android's for the background: {@link Throttle}.
  * - A one-shot sensor (significant motion) is armed again a pass after it fires.
  * - A sensor reports no slower than its own slowest rate, and as fast as any other app has it running; Android holds a pass's events and hands them over together.
  * - Measured on a Pixel 10 Pro XL's 40 sensors, across this process, Android's sensor service and its system server: 5% of one core at 1000 ms, 130% at 0; the accelerometer alone at 0, 45%; light and pressure alone at 1000 ms, or batteries alone, under 3%.
@@ -68,7 +78,7 @@ final class Sensors implements SensorEventListener {
   }
 
   /** Runs on the main looper, which the caller has prepared, until the process exits. */
-  static void run(long everyMs, boolean once, String rest, Map<String, String> kinds) throws ReflectiveOperationException {
+  static void run(long everyMs, boolean once, String rest, boolean lift, Map<String, String> kinds) throws ReflectiveOperationException {
     Context context = (Context) Class.forName("com.genymobile.scrcpy.FakeContext").getMethod("get").invoke(null);
     SensorManager manager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
     // At 0 a one-shot sensor is armed again at Android's own normal rate (SENSOR_DELAY_NORMAL, 200 ms).
@@ -83,7 +93,10 @@ final class Sensors implements SensorEventListener {
       else sensors.ask(sensor, Long.parseLong(rate), everyMs);
     }
     String location = kinds.getOrDefault("location", rest);
-    if (!location.equals("off")) sensors.locate(context, Long.parseLong(location));
+    if (!location.equals("off")) {
+      if (lift) new Throttle().lift();
+      sensors.locate(context, Long.parseLong(location));
+    }
     String battery = kinds.getOrDefault("battery", rest);
     BluetoothAdapter bluetooth = battery.equals("off") ? null : sensors.listen();
     // Asking Android of each paired device takes 60 ms (measured, 17 paired): on a thread of its own a fast pass isn't held up by it.
@@ -264,22 +277,24 @@ final class Sensors implements SensorEventListener {
    * Asks Android for a fix of where the phone is every {@code rateMs}, 0 for as fast as its provider gives them: a line each, {@code <latitude>,<longitude>,<accuracy>,<altitude>,<altitude accuracy>,<heading>,<speed>}, NaN for what the fix lacks.
    * - Switched off on the phone, location gives no fix until it is switched on.
    * - Android's service refuses a package that isn't the caller's, and the manager would name the system's: it is given the shell's context, as scrcpy's {@code FakeContext} gives the clipboard's.
-   * - Android asks its provider only every 30 min for an app it counts as in the background. The least time between two fixes is set apart from that, so the ones another app asks for still come.
-   * - Before Android 12 no quality can be asked, and the fused provider asked without one leaves GPS out.
+   * - Android counts this process as an app in the background and asks its provider for it only every 10 min (measured on a Pixel 10 Pro XL), unless {@link Throttle} lifts that. The least time between two fixes is set apart from it, so the ones another app asks for still come.
+   * - Of the fused provider where Android can be asked for quality, else of GPS and the network both: before Android 12 it can't be, and the fused provider asked without one leaves GPS out.
    */
   private void locate(Context context, long rateMs) {
     try {
       LocationManager locations = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
       boolean asksQuality = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S;
       List<String> providers = locations == null ? List.of() : locations.getAllProviders();
-      String provider = asksQuality && providers.contains(LocationManager.FUSED_PROVIDER) ? LocationManager.FUSED_PROVIDER : LocationManager.GPS_PROVIDER;
-      if (!providers.contains(provider)) return;
+      List<String> asked = asksQuality && providers.contains(LocationManager.FUSED_PROVIDER) ? List.of(LocationManager.FUSED_PROVIDER) : List.of(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER);
       java.lang.reflect.Field caller = LocationManager.class.getDeclaredField("mContext");
       caller.setAccessible(true);
       caller.set(locations, context);
-      if (asksQuality)
-        locations.requestLocationUpdates(provider, new LocationRequest.Builder(rateMs).setMinUpdateIntervalMillis(rateMs).setQuality(LocationRequest.QUALITY_HIGH_ACCURACY).build(), handler::post, this::located);
-      else locations.requestLocationUpdates(provider, rateMs, 0, this::located, handler.getLooper());
+      for (String provider : asked) {
+        if (!providers.contains(provider)) continue;
+        if (asksQuality)
+          locations.requestLocationUpdates(provider, new LocationRequest.Builder(rateMs).setMinUpdateIntervalMillis(rateMs).setQuality(LocationRequest.QUALITY_HIGH_ACCURACY).build(), handler::post, this::located);
+        else locations.requestLocationUpdates(provider, rateMs, 0, this::located, handler.getLooper());
+      }
     } catch (ReflectiveOperationException | RuntimeException e) {
       System.err.println("location: " + e);
     }
@@ -297,6 +312,122 @@ final class Sensors implements SensorEventListener {
     System.out.print(kept);
     System.out.flush();
     kept.setLength(0);
+  }
+
+  /**
+   * The shell's place, for as long as a run asks for location by name, in the phone's own setting of the apps Android gives fixes in the background at the rate they ask.
+   * - Without it a 1 s ask became 10 min on a Pixel 10 Pro XL; with it that phone, still and indoors, gave a fix each 10 s (measured).
+   * - {@link #RECORD} keeps what the setting was, from before it is changed until it is put back, so a run killed in between leaves the next one what to put back. A shell already in the setting is the user's own: nothing is recorded or changed.
+   * - Runs share it through two locks on that file, which Linux drops however a run ends: {@link #TURN}, held by the one reading or changing either, and {@link #USE}, shared by all who need the shell there. The last to end puts the setting back.
+   */
+  static final class Throttle {
+    private static final String SETTING = "location_background_throttle_package_whitelist";
+    private static final String SHELL = "com.android.shell";
+    private static final File RECORD = new File("/data/local/tmp/hwio-location-throttle");
+    /** Before the setting's old value in the record, so that an empty record says there is none. */
+    private static final String WAS = "was ";
+    /** What {@code settings} prints for a setting that isn't set. */
+    private static final String UNSET = "null";
+    /** The byte of {@link #RECORD} each lock is on. */
+    private static final long TURN = 0, USE = 1;
+    private RandomAccessFile record;
+    private FileLock turn, use;
+    private boolean over;
+
+    /** Puts the shell in the setting until this process ends. Not done once it is ending. */
+    synchronized void lift() {
+      if (over) return;
+      HwioServer.ON_EXIT.add(this::restore);
+      try {
+        open();
+        String now = settings("get", SETTING);
+        boolean listed = Arrays.asList(now.split(",")).contains(SHELL);
+        if (record.length() == 0) {
+          if (listed) {
+            RECORD.delete();
+            return;
+          }
+          record.write((WAS + now).getBytes(StandardCharsets.UTF_8));
+          record.getFD().sync();
+        }
+        use = record.getChannel().lock(USE, 1, true);
+        if (!listed) settings("put", SETTING, now.equals(UNSET) || now.isEmpty() ? SHELL : now + "," + SHELL);
+      } catch (IOException | RuntimeException e) {
+        System.err.println("location: fixes may come only every 10 min, Android's rate for the background: " + e.getMessage());
+      } finally {
+        letGo();
+      }
+    }
+
+    /** Takes the shell out of the setting again, unless another run needs it there: this run's doing, or that of one that was killed. */
+    synchronized void restore() {
+      over = true;
+      if (use == null && !RECORD.exists()) return;
+      try {
+        if (use == null) open();
+        else {
+          turn = record.getChannel().lock(TURN, 1, false);
+          use.release();
+        }
+        if (record.getChannel().tryLock(USE, 1, false) != null) {
+          record.seek(0);
+          String line = record.readLine();
+          if (line != null) putBack(line.substring(WAS.length()));
+          RECORD.delete();
+        }
+        use = null;
+      } catch (IOException | RuntimeException e) {
+        System.err.println("location: the phone's setting " + SETTING + " may still list " + SHELL + ", which the next hwio run takes out: " + e.getMessage());
+      } finally {
+        letGo();
+      }
+    }
+
+    /** Ends this run's turn, and its hold on the record where it has no use of it. */
+    private void letGo() {
+      try {
+        if (use != null) turn.release();
+        else if (record != null) record.close();
+      } catch (IOException ignored) {
+        // Dropped as the process ends.
+      }
+    }
+
+    /** Takes out the shell alone, not what another put there meanwhile. */
+    private static void putBack(String was) throws IOException {
+      String now = settings("get", SETTING);
+      if (!Arrays.asList(now.split(",")).contains(SHELL)) return;
+      String left = Arrays.stream(now.split(",")).filter(name -> !name.equals(SHELL)).collect(Collectors.joining(","));
+      if (left.isEmpty() && was.equals(UNSET)) settings("delete", SETTING);
+      else settings("put", SETTING, left);
+    }
+
+    /** Opens the record once it is this run's turn; one its last user deleted while this waited is opened anew. */
+    private void open() throws IOException {
+      while (true) {
+        record = new RandomAccessFile(RECORD, "rw");
+        turn = record.getChannel().lock(TURN, 1, false);
+        try {
+          if (Os.fstat(record.getFD()).st_ino == Os.stat(RECORD.getPath()).st_ino) return;
+        } catch (ErrnoException deleted) {
+          // Opened anew below.
+        }
+        record.close();
+      }
+    }
+
+    private static String settings(String verb, String... args) throws IOException {
+      List<String> command = new java.util.ArrayList<>(List.of("cmd", "settings", verb, "global"));
+      command.addAll(Arrays.asList(args));
+      Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+      try (BufferedReader out = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+        String said = out.lines().collect(Collectors.joining("\n"));
+        if (process.waitFor() != 0) throw new IOException(said);
+        return said;
+      } catch (InterruptedException e) {
+        throw new IOException(e);
+      }
+    }
   }
 
   /** A one-shot sensor is armed again a pass after it fires: armed at once, a still Pixel 10 Pro XL's stationary detector fired 385 times a second and the phone spent a whole core on it (measured). */

@@ -429,12 +429,13 @@ export const SERVER = {
 	},
 	/** Where photo `id` of `stream` waits to be read, once. */
 	photoSocket: (scid: string, stream: Stream, id: number) => `${socketOf(scid, stream)}-photo-${id}`,
-	/** A run that prints the phone's sensors (`Sensors.java`), a pass every `everyMs`, or `once`: those of each `kinds` at its own rate, the rest at `restMs`; no rate, not run. */
-	sensorsArgs: ({ everyMs, once, rates }: ReadingsArgs, kinds: ReadonlyMap<string, number | undefined>) => [
+	/** A run that prints the phone's sensors (`Sensors.java`), a pass every `everyMs`, or `once`: those of each `kinds` at its own rate, the rest at `rates.everyMs`; no rate, not run. `lift`: location is given past Android's limit on the background, which changes a setting of the phone (`Sensors.Throttle`). */
+	sensorsArgs: ({ everyMs, once, rates }: ReadingsArgs, kinds: Map<string, number | undefined>, lift: boolean) => [
 		'sensors',
 		msOrOff(everyMs),
 		once ? 'once' : 'loop',
 		msOrOff(rates.everyMs),
+		lift ? 'lift' : 'keep',
 		...Array.from(kinds, ([kind, ms]) => `${kind}=${msOrOff(ms)}`),
 	],
 }

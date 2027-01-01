@@ -13,11 +13,18 @@ export const EVERY_OPTION = {
 	default: '1',
 	pattern: /^(?:\d+(?:\.\d+)?|off)(?:,[a-z0-9.-]+\$?=(?:\d+(?:\.\d+)?|off))*$/,
 	expected: 'seconds (0 or more) or off, then any name=seconds or name=off',
-	help: "seconds between two readings of a device's sensors feed; 0 = as fast as the device answers. Readings that should differ follow by name, with their own seconds or off: 1,accelerometer=0,light=5,gyroscope=off. A name covers what it heads (temperature: every temperature.…) and its numbered ones (cell.signal: cell.signal-2), a name ending in $ only itself (battery$: the device's own, not those paired with it), the longest that fits wins, and off first leaves only the named. A device reads only what is asked for, each kind at its own rate. at 1 a MacBook's 120 readings cost 1 to 2% of one core, its light alone (off,light=1) under 0.5% (measured, M4)",
+	help: "seconds between two readings of a device's sensors feed; 0 = as fast as the device answers. Readings that should differ follow by name, with their own seconds or off: 1,accelerometer=0,light=5,gyroscope=off. A name covers what it heads (temperature: every temperature.…) and its numbered ones (cell.signal: cell.signal-2), a name ending in $ only itself (battery$: the device's own, not those paired with it), the longest that fits wins, and off first leaves only the named. A device reads only what is asked for, each kind at its own rate. A phone's location keeps its rate only when it, or a signal that reads it, is named (off,location=1), which puts adb's shell in the phone's setting location_background_throttle_package_whitelist until the feed ends; unnamed, a fix comes only when Android gives a background app one, each 10 min (measured, Pixel 10 Pro XL). at 1 a MacBook's 120 readings cost 1 to 2% of one core, its light alone (off,light=1) under 0.5% (measured, M4)",
 } as const satisfies OptionShape
 
+/** A name and its rate; `filled` where nobody asked for that name: hwio wrote it in, at the rate its asker gives the unnamed. */
+type NamedRate = readonly [name: string, everyMs: number | undefined, filled?: 'filled']
+
 /** `--every` as asked: the rate of what isn't named, and of each name; no rate is off. */
-export type Rates = { everyMs?: number; named: readonly (readonly [name: string, everyMs: number | undefined])[] }
+export type Rates = { everyMs?: number; named: readonly NamedRate[] }
+
+/** `name` at `everyMs`, `filled` unless it was `asked` for. */
+export const namedRate = (name: string, everyMs: number | undefined, asked: boolean): NamedRate =>
+	asked || everyMs === undefined ? [name, everyMs] : [name, everyMs, 'filled']
 
 /** `--readings`: which of its device's readings a feed's stream carries beside its picture. */
 export const READINGS_OPTION = {
@@ -79,12 +86,12 @@ const ALONE = '$'
 /** `name` without the `ALONE` it may end in: the reading it is of. */
 export const bare = (name: string) => name.replace(ALONE, '')
 
-/** The rate asked of a reading by name: the longest name that is it, is it `ALONE`, heads it (`accelerometer` heads `accelerometer.x`) or is what it was numbered from (`cell.signal` of `cell.signal-2`), else the rate of the unnamed. */
-export const rateOf =
-	({ everyMs, named }: Rates) =>
+/** What `rates` say of a reading by name: the longest name that is it, is it `ALONE`, heads it (`accelerometer` heads `accelerometer.x`) or is what it was numbered from (`cell.signal` of `cell.signal-2`). */
+const ruleOf =
+	({ named }: Rates) =>
 	(asked: string) => {
 		const name = bare(asked)
-		const rule = R.firstBy(
+		return R.firstBy(
 			named.filter(([head]) =>
 				head.endsWith(ALONE)
 					? head === `${name}${ALONE}`
@@ -92,8 +99,25 @@ export const rateOf =
 			),
 			[([head]) => head.length, 'desc'],
 		)
-		return rule ? rule[1] : everyMs
 	}
+
+/** The rate asked of a reading by name (`ruleOf`), else the rate of the unnamed. */
+export const rateOf = (rates: Rates) => {
+	const ruled = ruleOf(rates)
+	return (name: string) => {
+		const rule = ruled(name)
+		return rule ? rule[1] : rates.everyMs
+	}
+}
+
+/** Whether a reading was asked for by name (`ruleOf`), not read at the rate of the unnamed. */
+export const asksFor = (rates: Rates) => {
+	const ruled = ruleOf(rates)
+	return (name: string) => {
+		const rule = ruled(name)
+		return rule?.[1] !== undefined && !rule[2]
+	}
+}
 
 /** Whether anything is asked at all. */
 export const asksAny = ({ everyMs, named }: Rates) => [everyMs, ...named.map(([, ms]) => ms)].some(R.isDefined)
@@ -117,7 +141,15 @@ export const uniteRates = (all: readonly Rates[]): Rates => {
 	})
 	return {
 		everyMs: fastest(all.map(({ everyMs }) => everyMs)),
-		named: names.map((name) => [name, fastest(all.map((rates) => rateOf(heading(rates, name))(name)))] as const),
+		named: names.map((name) => {
+			const each = all.map((rates) => heading(rates, name))
+			const everyMs = fastest(each.map((rates) => rateOf(rates)(name)))
+			return namedRate(
+				name,
+				everyMs,
+				each.some((rates) => asksFor(rates)(name)),
+			)
+		}),
 	}
 }
 
