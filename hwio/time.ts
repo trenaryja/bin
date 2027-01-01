@@ -136,6 +136,8 @@ export const trueClock = async (option: string) => {
 				...(errorMs !== undefined && { errorMs: Math.round(errorMs * 10) / 10 }),
 			}
 		},
+		/** `at`'s way back: when a moment it dated was, on `performance.now()`'s clock, ms. */
+		whenMs: (at: string) => Date.parse(at) - (last.check?.offsetMs ?? 0) - performance.timeOrigin,
 		close: () => clearInterval(asking),
 	}
 }

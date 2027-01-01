@@ -4,8 +4,8 @@ import { z } from 'zod'
 import type { Devices } from './devices'
 import { formula, type Formula, type Read } from './formula'
 import { keepReading, type ReadingsHub, readingsHub } from './readingsHub'
-import { bare, passMsOf, rateOf, type Rates, type Reading, uniteRates } from './signals'
-import { trueClock } from './time'
+import { asksAny, bare, passMsOf, rateOf, type Rates, type Reading, uniteRates } from './signals'
+import { type TrueClock, trueClock } from './time'
 
 const heads = (head: string, name: string) => name === head || name.startsWith(`${head}.`)
 
@@ -336,7 +336,7 @@ const withSignals = ({
 				device,
 			)
 		}
-		const reads = plan.own.everyMs !== undefined || plan.own.named.some(([, everyMs]) => everyMs !== undefined)
+		const reads = asksAny(plan.own)
 		if (once) {
 			const [own] = await Promise.all([
 				reads ? Array.fromAsync(open(device, { rates: plan.own, once }, signal)) : [],
@@ -380,14 +380,16 @@ export const deviceReadings = (
 	warn = (line: string, device: string) => console.error(`${device}: ${line}`),
 ) => {
 	let clock: ReturnType<typeof trueClock> | undefined
+	let checked: TrueClock | undefined
 	const open: Open = async function* opened(device, { rates, once }, signal) {
 		clock ??= trueClock(time)
+		checked = await clock
 		yield* driverOf(device).readings({
 			device,
 			everyMs: passMsOf(rates),
 			rates,
 			once,
-			clock: await clock,
+			clock: checked,
 			signal,
 			warn: (line) => warn(line, device),
 		})
@@ -397,9 +399,12 @@ export const deviceReadings = (
 	)
 	return {
 		...hub,
+		/** When `reading`, one of these, was taken, on `performance.now()`'s clock, ms. */
+		whenMs: ({ at }: Reading) => checked?.whenMs(at),
 		close: async () => {
 			await hub.close()
 			;(await clock)?.close()
 		},
 	}
 }
+export type DeviceReadings = ReturnType<typeof deviceReadings>

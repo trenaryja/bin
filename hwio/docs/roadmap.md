@@ -62,7 +62,6 @@ What [vision.md](vision.md) describes and hwio doesn't do yet. An item leaves wh
 
 ## Sensors and outputs
 
-- A phone's sensor readings carried in each camera's MPEG-TS, where players skip them, to stay in step with the picture.
 - Every Pixel tested has accelerometer, gyro, compass, barometer, light, proximity, gravity, rotation and steps.
 - Per frame: exposure, ISO, zoom, the lens in use, brightness.
 - Infrared, vibration, torch and NFC, as far as each opens without an app.

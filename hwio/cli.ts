@@ -51,7 +51,7 @@ import { becomeApp } from './ownApp'
 import { catFeed, catReadings, snapFeed, snapPhoto, snapReadings, stopSignal, watchEvents } from './pipes'
 import { serveSession } from './serve'
 import { startSession } from './session'
-import { SENSORS } from './signals'
+import { CARRIED_HELP, checkReadings, SENSORS } from './signals'
 import { formatStatus, sessionText } from './status'
 
 const flagHelp = (options: Record<string, { default: string | boolean; help: string }>) =>
@@ -70,7 +70,7 @@ const USAGE = `Usage: hwio up [${FEED}...] [options]
        hwio ls [--json] [--port <n>]
        hwio watch [--json] [--port <n>]
        hwio cat ${FEED} [--mute] [--clock] [options] | <player>
-       hwio url ${FEED} [--mute] [--port <n>]
+       hwio url ${FEED} [--mute] [--readings <rates>] [--port <n>]
        hwio snap ${FEED} [--photo] [options] > frame.jpg
        hwio orient <phone> [auto|follow|portrait|landscape|0|90|180|270] [--port <n>]
        hwio set ${FEED} [<setting>=<value>...] [--over <ms>] [--port <n>]
@@ -107,6 +107,7 @@ cat     A feed as MPEG-TS on stdout, playable from its first byte, until the rea
         --clock is for a program reading ${LOCAL} feeds from another computer, as hwio does: stderr says the size, and
         answers each \`clock <id>\` line on stdin with \`clock <id> <ns> <ns>\`, the clock the stream's times are on;
         stdin's end stops it.
+${CARRIED_HELP}
         ${SENSORS} is the feed every device has, of what it reports of itself: temperatures, fans, battery, power,
         light, lid, screen, Wi-Fi and cell signal, load, each core's use, memory, disk room, a phone's every sensor (motion,
         compass, pressure, light…) and location, as far as its system tells. JSON lines, one reading each, a pass
@@ -345,7 +346,7 @@ const pipeFeed = async (
 	if (command === 'url') {
 		const port = Number(options.port)
 		await controlSession(port)
-		return void console.log(tsUrl(port, feed, !values.mute))
+		return void console.log(tsUrl(port, feed, { sound: !values.mute, readings: options.readings }))
 	}
 	// One frame needs no frame rate, and asking adb could stall before `snap`'s --timeout starts.
 	if (command === 'cat') await warnNoBurst([feed], devices, textLog)
@@ -442,6 +443,7 @@ const run = async (
 	if (command === 'completions') return void completions(rest)
 	const typed = R.pickBy(R.pick(values, R.keys(UP_OPTIONS)), R.isDefined)
 	const flags = await Promise.try(() => checkFlags(typed)).catch((error: unknown) => usageError(messageOf(error)))
+	await Promise.try(() => checkReadings(flags, command, rest)).catch((error: unknown) => usageError(messageOf(error)))
 	const path = configPath()
 	const file = loadConfig(path)
 	const options = resolveOptions(file, flags)

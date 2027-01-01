@@ -10,8 +10,9 @@ import { BACKLOG_MS, recentBytes } from './hub'
 import type { Log } from './log'
 import type { ReadingsHub } from './readingsHub'
 import type { Session } from './session'
-import { EVERY_OPTION, parseRates, type Reading } from './signals'
+import { EVERY_OPTION, parseRates, type Reading, READINGS_OPTION } from './signals'
 import { describeFeed, sessionEvents, type SessionStatus } from './status'
+import type { OptionShape } from './steer'
 import { PHOTO_NOTES } from './still'
 import { feedPage, viewMessage, WALL_PAGE } from './viewer'
 
@@ -124,6 +125,17 @@ const feedReader =
 	(query: URLSearchParams) =>
 		parseFeed(query.get('feed') ?? '', isPhone)
 
+/** The rates `query` asks as `key`, in the words its `--<key>` takes. */
+const ratesIn = (
+	query: URLSearchParams,
+	key: string,
+	{ default: unasked, pattern, expected }: OptionShape & { pattern: RegExp },
+) => {
+	const asked = query.get(key) ?? unasked
+	if (!pattern.test(asked)) throw new Error(`${key} takes ${expected}`)
+	return parseRates(asked)
+}
+
 /** Every address a session answers at, bar the pages' `/ws`. */
 const routesOf = (
 	{ session, devices, readings, log }: Served,
@@ -138,9 +150,11 @@ const routesOf = (
 		},
 	},
 	'GET /ts': {
-		help: '?feed=<feed>[&mic]: that feed as MPEG-TS for any player, `mic` with its sound',
-		answer: async (_, query) =>
-			streamed(await session.stream(feedIn(query), { sound: query.has('mic') }), 'video/mp2t'),
+		help: "?feed=<feed>[&mic][&readings=<rates>]: that feed as MPEG-TS for any player, `mic` with its sound, `readings` with its device's in a data track (`hwio cat --readings <rates>`)",
+		answer: async (_, query) => {
+			const along = { sound: query.has('mic'), readings: ratesIn(query, 'readings', READINGS_OPTION) }
+			return streamed(await session.stream(feedIn(query), along), 'video/mp2t')
+		},
 	},
 	'GET /feeds': {
 		help: "every feed's status, as `hwio ls --json`",
@@ -200,12 +214,11 @@ const routesOf = (
 		answer: async (request, query) => {
 			const device = query.get('device')
 			if (!device) throw new Error('sensors takes ?device=<device>')
-			const every = query.get('every') ?? EVERY_OPTION.default
-			if (!EVERY_OPTION.pattern.test(every)) throw new Error(`every takes ${EVERY_OPTION.expected}`)
+			const rates = ratesIn(query, 'every', EVERY_OPTION)
 			const left = new AbortController()
 			const signal = AbortSignal.any([request.signal, left.signal])
 			const who = query.get('as') ?? request.headers.get('user-agent') ?? undefined
-			const passes = readings.read(deviceOf(device), parseRates(every), { once: query.has('once'), signal, who })
+			const passes = readings.read(deviceOf(device), rates, { once: query.has('once'), signal, who })
 			return streamed(await readingLines(passes, () => left.abort()), 'application/x-ndjson')
 		},
 	},

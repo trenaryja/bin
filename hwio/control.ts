@@ -3,7 +3,7 @@ import { feedSpec, type Feed, type PhotoArgs } from './core'
 import { Offer } from './devices'
 import { lines } from './lines'
 import type { Log } from './log'
-import { ReadingsEnd } from './signals'
+import { asksAny, parseRates, ReadingsEnd } from './signals'
 import { SessionEvent, SessionStatus } from './status'
 import { PHOTO_NOTES } from './still'
 
@@ -67,16 +67,20 @@ export const photoFromSession = async (
 
 export const offersOf = async (port: number) => Offer.array().parse(await (await ask(port, '/devices')).json())
 
-const tsPath = (feed: Feed, sound: boolean) => `/ts?feed=${encodeURIComponent(feedSpec(feed))}${sound ? '&mic' : ''}`
+/** What a feed's MPEG-TS brings along: with `sound` a picture's sound (`soundOf`), and the `readings` asked, as `--readings` writes them. */
+export type Along = { sound: boolean; readings: string }
+
+const tsPath = (feed: Feed, { sound, readings }: Along) =>
+	`/ts?feed=${encodeURIComponent(feedSpec(feed))}${sound ? '&mic' : ''}${asksAny(parseRates(readings)) ? `&readings=${encodeURIComponent(readings)}` : ''}`
 
 /** The page of `feed`, for a browser or an OBS Browser Source. */
 export const pageUrl = (port: number, feed: Feed) => `${base(port)}/?feed=${encodeURIComponent(feedSpec(feed))}`
-/** The MPEG-TS address any player opens `feed` at; `sound` adds a picture's sound (`soundOf`). */
-export const tsUrl = (port: number, feed: Feed, sound: boolean) => base(port) + tsPath(feed, sound)
+/** The MPEG-TS address any player opens `feed` at. */
+export const tsUrl = (port: number, feed: Feed, along: Along) => base(port) + tsPath(feed, along)
 
 /** `feed` as MPEG-TS, streaming while it is read. `signal` ends the wait for it too: nothing comes back until its first bytes do. */
-export const streamFromSession = async (port: number, feed: Feed, sound: boolean, signal: AbortSignal) => {
-	const { body } = await ask(port, tsPath(feed, sound), { signal })
+export const streamFromSession = async (port: number, feed: Feed, along: Along, signal: AbortSignal) => {
+	const { body } = await ask(port, tsPath(feed, along), { signal })
 	if (!body) throw new Error('the session answered with no stream')
 	return body
 }

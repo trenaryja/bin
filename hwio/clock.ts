@@ -121,7 +121,6 @@ export type Latency = z.infer<typeof Latency>
 const LATENCY_WINDOW_MS = 10_000
 
 const DOMAINS: readonly Domain[] = ['boot', 'monotonic']
-const plausible = (ms: number, errorMs: number) => ms >= -errorMs && ms <= PLAUSIBLE_LATENCY_MS
 
 /** A frame read on `domain`, `ms` late, that settles its feed there: below zero within the clock error reads 0, as no frame lands before its capture. */
 const settled = (domain: Domain, ms: number) => ({ domain, ms: Math.max(0, ms), open: false })
@@ -141,6 +140,12 @@ export const latencyBook = () => {
 		string,
 		{ domain: Domain; open: boolean; frames: { atMs: number; ms: number }[]; errorMs: number }
 	>()
+	/** The clock each feed was last decided on, kept past its window: a feed's readings go on while its picture is gone. */
+	const domains = new Map<string, Domain>()
+	/** For a feed not decided yet, as one late from its start: the clock its last frame reads least late on. Its readings alone go by it; `ls` and the shared delay wait for a plausible frame. */
+	const guesses = new Map<string, Domain>()
+	const offsetIn = (domain: Domain, { offsetMs, monotonicOffsetMs }: ClockOffset) =>
+		domain === 'boot' ? offsetMs : monotonicOffsetMs
 	const recent = (name: string, nowMs: number) => {
 		const entry = feeds.get(name)
 		const cut = entry?.frames.findIndex(({ atMs }) => atMs >= nowMs - LATENCY_WINDOW_MS) ?? -1
@@ -149,11 +154,14 @@ export const latencyBook = () => {
 		return feeds.get(name)
 	}
 	const readIn = (domain: Domain, ptsUs: number, arrivalMs: number, clock: ClockOffset) =>
-		latencyMs(ptsUs, arrivalMs, { ...clock, offsetMs: domain === 'boot' ? clock.offsetMs : clock.monotonicOffsetMs })
-	const fitting = (ptsUs: number, arrivalMs: number, clock: ClockOffset) =>
+		latencyMs(ptsUs, arrivalMs, { ...clock, offsetMs: offsetIn(domain, clock) })
+	/** The clocks a frame reads no earlier than its capture on, least late first. */
+	const sinceCapture = (ptsUs: number, arrivalMs: number, clock: ClockOffset) =>
 		DOMAINS.map((domain) => ({ domain, ms: readIn(domain, ptsUs, arrivalMs, clock) }))
-			.filter(({ ms }) => plausible(ms, clock.errorMs))
+			.filter(({ ms }) => ms >= -clock.errorMs)
 			.toSorted((a, b) => a.ms - b.ms)
+	const fitting = (ptsUs: number, arrivalMs: number, clock: ClockOffset) =>
+		sinceCapture(ptsUs, arrivalMs, clock).filter(({ ms }) => ms <= PLAUSIBLE_LATENCY_MS)
 	/** The clock a frame of `name` reads on, its latency there, and whether that settles the feed's clock. */
 	const reading = (name: string, ptsUs: number, arrivalMs: number, clock: ClockOffset | undefined) => {
 		if (!clock) return
@@ -175,8 +183,13 @@ export const latencyBook = () => {
 		age: (name: string, ptsUs: number, arrivalMs: number, clock: ClockOffset | undefined) =>
 			reading(name, ptsUs, arrivalMs, clock)?.ms,
 		heard: (name: string, ptsUs: number, arrivalMs: number, clock: ClockOffset | undefined) => {
+			if (!clock) return
+			if (!domains.has(name)) {
+				const [least] = sinceCapture(ptsUs, arrivalMs, clock)
+				if (least) guesses.set(name, least.domain)
+			}
 			const read = reading(name, ptsUs, arrivalMs, clock)
-			if (!read || !clock) return
+			if (!read) return
 			const entry = recent(name, arrivalMs) ?? {
 				domain: read.domain,
 				open: read.open,
@@ -184,15 +197,23 @@ export const latencyBook = () => {
 				errorMs: clock.errorMs,
 			}
 			entry.domain = read.domain
+			if (!read.open) domains.set(name, read.domain)
 			entry.open = read.open
 			entry.frames.push({ atMs: arrivalMs, ms: read.ms })
 			entry.errorMs = clock.errorMs
 			feeds.set(name, entry)
 		},
+		/** What to take from this Mac's clock, ms, for the clock feed `name`'s frames are stamped on, a guess until one is decided (`guesses`); undefined while its phone's clock is unknown or no frame since `restarted` reads after its capture. */
+		offsetMs: (name: string, clock: ClockOffset | undefined) => {
+			const domain = domains.get(name) ?? guesses.get(name)
+			return clock && domain && offsetIn(domain, clock)
+		},
 		/** Feed `name`'s stream started afresh (its phone connection dropped and came back): its next frames may sit on the other clock. Its window's frames still count. */
 		restarted: (name: string) => {
 			const entry = feeds.get(name)
 			if (entry) entry.open = true
+			domains.delete(name)
+			guesses.delete(name)
 		},
 		of: (name: string, nowMs: number): Latency | undefined => {
 			const entry = recent(name, nowMs)

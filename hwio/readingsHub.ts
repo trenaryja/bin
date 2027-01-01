@@ -220,23 +220,29 @@ export const readingsHub = (
 }
 export type ReadingsHub = ReturnType<typeof readingsHub>
 
-/** `device`'s readings through `readings` for the reader `who`, each pass to `heard`, until `signal` aborts; a read that fails tells `failed` with the wait before the next try, each twice the last, as a feed's. */
+/** `device`'s readings through `readings` for the reader `who`, each pass to `heard`, until `signal` aborts; a read that fails tells `failed` with the wait before the next try, each twice the last, from `first` to `max`. */
 export const keepReading = async (
 	read: ReadingsHub['read'],
-	{ device, rates, who, signal }: { device: string; rates: Rates; who: string; signal: AbortSignal },
+	{
+		device,
+		rates,
+		who,
+		signal,
+		retryMs: { first, max } = { first: RETRY_MS, max: RETRY_MAX_MS },
+	}: { device: string; rates: Rates; who: string; signal: AbortSignal; retryMs?: { first: number; max: number } },
 	{ heard, failed }: { heard: (pass: Reading[]) => void; failed: (error: unknown, waitMs: number) => void },
 ) => {
-	let wait = RETRY_MS / 2
+	let wait = first / 2
 	const stopped = () => signal.aborted
 	while (!signal.aborted)
 		try {
 			for await (const pass of read(device, rates, { once: false, signal, who })) {
-				wait = RETRY_MS / 2
+				wait = first / 2
 				heard(pass)
 			}
 		} catch (error) {
 			if (stopped()) return
-			wait = Math.min(wait * 2, RETRY_MAX_MS)
+			wait = Math.min(wait * 2, max)
 			failed(error, wait)
 			await pause(wait, signal)
 		}

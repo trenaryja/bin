@@ -1,11 +1,15 @@
+import { messageOf } from '@trenaryja/config'
 import * as R from 'remeda'
 import { alignment, holdClock, holdOf, isAligned, isHeld, latencyBook, oncePerFrame } from './clock'
-import { type Feed, feedName, feedSpec, groupOf, isAudio, type IsPhone, soundOf } from './core'
-import type { DeviceGroup } from './driver'
-import { type FeedHub, feedHub, type FeedSource, rawStream } from './hub'
+import type { DeviceReadings } from './computed'
+import { type Feed, feedName, feedSpec, groupOf, isAudio, type IsPhone, SERVER, soundOf } from './core'
+import { type DeviceGroup, RETRY_MS } from './driver'
+import { type Carried, type FeedHub, feedHub, type FeedSource, rawStream } from './hub'
 import { lateness } from './late'
 import type { Log } from './log'
+import { keepReading } from './readingsHub'
 import { groupKey, markFeed, wanted } from './recover'
+import { asksAny, type Rates, type Reading } from './signals'
 import type { FeedStatus } from './status'
 import { SHORTFALL_MS } from './watchFeeds'
 
@@ -82,6 +86,11 @@ export const feedReading = ({
 	return {
 		hub,
 		latencies,
+		/** What to take from `performance.now()`'s clock for the one feed `name`'s frames are stamped on (`latencyBook`). */
+		offsetMs: (name: string) => {
+			const status = feeds.get(name)
+			return latencies.offsetMs(name, status && runnerOf(status.feed)?.clock())
+		},
 		/** What recovery reads of each feed's frames: how fast they arrive, and whether they came late lately (`lateness`): a shortfall then is its link's, which its device's bitrate answers, not its camera's. */
 		links: {
 			rate: hub.rate,
@@ -100,6 +109,47 @@ export const feedReading = ({
 /** One access unit for a page: `holdMs`, how long it waits before it is decoded. */
 export type ViewFrame = { data: Uint8Array; key: boolean; ptsUs: number; holdMs: number }
 
+/** What `feed`'s stream carries of its device's readings at `rates`: read for it while it streams, and a read that fails tried again as often as the feed is, so a phone back from a drop has both. */
+const carriedOf = (
+	feed: Feed,
+	rates: Rates,
+	{
+		readings,
+		offsetMs,
+		log,
+	}: { readings?: Pick<DeviceReadings, 'read' | 'whenMs'>; log: Log } & Pick<Carried, 'offsetMs'>,
+): Carried | undefined => {
+	if (!asksAny(rates)) return
+	if (!readings) throw new Error('this session reads no sensors')
+	return {
+		...R.pick(readings, ['whenMs']),
+		offsetMs,
+		follow: (heard) => {
+			const over = new AbortController()
+			let failing = false
+			const failed = (error: unknown) => {
+				if (!failing)
+					log(`its stream goes on without readings until they can be read again: ${messageOf(error)}`, {
+						...feed,
+						level: 'warning',
+					})
+				failing = true
+			}
+			const passed = (pass: readonly Reading[]) => {
+				failing = false
+				heard(pass)
+			}
+			const who = `${feedSpec(feed)}'s stream`
+			void keepReading(
+				readings.read,
+				{ device: feed.phone, rates, who, signal: over.signal, retryMs: RETRY_MS },
+				{ heard: passed, failed },
+			)
+			return () => over.abort()
+		},
+	}
+}
+
 /** The verbs that read a session's feeds: each reader keeps its feed streaming, on or not, until `lingerMs` after it leaves. */
 export const readVerbs = ({
 	feeds,
@@ -110,6 +160,7 @@ export const readVerbs = ({
 	lingerMs,
 	enqueue,
 	reconcile,
+	...carrying
 }: {
 	feeds: Map<string, FeedStatus>
 	isPhone: IsPhone
@@ -120,7 +171,7 @@ export const readVerbs = ({
 	lingerMs: number
 	enqueue: (label: string, work: () => Promise<void>) => Promise<void>
 	reconcile: () => Promise<void>
-}) => {
+} & Parameters<typeof carriedOf>[2]) => {
 	const lingering = new Set<Timer>()
 	let over = false
 	const count = (read: readonly Feed[], delta: number) =>
@@ -140,18 +191,24 @@ export const readVerbs = ({
 		lingering.add(timer)
 	}
 	return {
-		/** `feed` as MPEG-TS from its first byte, until cancelled. With `sound`, a picture carries its sound too, in sync (`soundOf`). */
-		stream: async (feed: Feed, { sound: wantSound = false }: { sound?: boolean } = {}) => {
+		/** `feed` as MPEG-TS from its first byte, until cancelled. With `sound`, a picture carries its sound too, in sync (`soundOf`); with `readings`, its device's at those rates (`carrier` in `hub.ts`). */
+		stream: async (feed: Feed, { sound: wantSound = false, readings }: { sound?: boolean; readings?: Rates } = {}) => {
 			const name = feedName(feed)
 			// A failed feed nothing stands in for stays down (`wantedFeeds`): a player would wait on silence forever.
 			const down = feeds.get(name)
 			if (down?.state === 'failed' && !chains.has(name))
 				throw new Error(`${feedSpec(feed)} failed: ${down.error} — \`hwio on\` it to retry`)
+			const carried = readings && carriedOf(feed, readings, carrying)
 			const heard = wantSound ? soundOf(feed, isPhone) : undefined
 			const sound = heard && { phone: feed.phone, stream: heard }
 			const read = sound ? [feed, sound] : [feed]
 			await count(read, 1)
-			return rawStream(follow, name, { mic: sound && feedName(sound), onCancel: () => leave(read) })
+			return rawStream(follow, name, {
+				main: SERVER.pid(feed.stream),
+				mic: sound && feedName(sound),
+				readings: carried,
+				onCancel: () => leave(read),
+			})
 		},
 		/** Shows `feed` frame by frame until the function returned is called; `reset` hears that a new stream starts. `passive` watches without keeping it streaming. */
 		view: (

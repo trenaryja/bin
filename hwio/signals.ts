@@ -19,6 +19,42 @@ export const EVERY_OPTION = {
 /** `--every` as asked: the rate of what isn't named, and of each name; no rate is off. */
 export type Rates = { everyMs?: number; named: readonly (readonly [name: string, everyMs: number | undefined])[] }
 
+/** `--readings`: which of its device's readings a feed's stream carries beside its picture. */
+export const READINGS_OPTION = {
+	default: 'off',
+	pattern: EVERY_OPTION.pattern,
+	expected: EVERY_OPTION.expected,
+	help: "its device's readings that a feed read by `hwio cat` or `hwio url` carries in step with its picture, as --every writes them (off,location=1: where it is, each second): the lines of its sensors feed, in a data track players skip, each stamped as a frame of its moment. off = no track, nothing read",
+} as const satisfies OptionShape
+
+/** Refuses a `--readings` asked on `command` where no stream would carry it; returns `flags`. Only a typed flag: a config file's is its default for `cat` and `url`. */
+export const checkReadings = <T extends { readings?: string }>(flags: T, command: string, words: readonly string[]) => {
+	if (!asksAny(parseRates(flags.readings ?? READINGS_OPTION.default))) return flags
+	if (command === 'up' || command === 'obs')
+		throw new Error(
+			`\`hwio ${command}\` carries no --readings, as each reader asks for its own: \`hwio cat <device>:<stream> --readings <rates>\`, or the same on \`hwio url\``,
+		)
+	const sensors = words.find((word) => word.endsWith(`:${SENSORS}`))
+	if (sensors)
+		throw new Error(
+			`${sensors} is the readings themselves, with no video to carry them: drop --readings and set their rates with --every`,
+		)
+	return flags
+}
+
+// eslint-disable-next-line unicorn/prefer-https -- an XML namespace, a name compared as text
+const GPX = 'http://www.topografix.com/GPX/1/1'
+/** The help's word on `--readings`: recording with it, and what becomes of the track. */
+export const CARRIED_HELP = String.raw`        --readings puts its device's readings in that stream, in step with its picture. A walk recorded, then its route:
+          hwio cat my-phone --readings off,location=1 > walk.ts
+          ffmpeg -v error -i walk.ts -map 0:d -c copy -f data - | jq -rs '"<gpx version=\"1.1\" creator=\"hwio\"
+            xmlns=\"${GPX}\"><trk><trkseg>", (group_by(.at)[] | .[0].at as $at |
+            map({(.name): .value}) | add | select(has("location.latitude") and has("location.longitude")) |
+            "<trkpt lat=\"\(.["location.latitude"])\" lon=\"\(.["location.longitude"])\"><time>\($at)</time></trkpt>"),
+            "</trkseg></trk></gpx>"' > walk.gpx
+        Converting keeps the track only with ffmpeg's -map 0, and whole only to .ts: MP4 drops its last readings, MKV refuses it.
+        Played live, it starts once ffmpeg has read 5 MB, looking for what the track is; -probesize 32 starts it at once.`
+
 const msOf = (word = '') => (word === 'off' ? undefined : Number(word) * 1000)
 const wordOf = (ms?: number) => (ms === undefined ? 'off' : String(ms / 1000))
 
@@ -58,6 +94,9 @@ export const rateOf =
 		)
 		return rule ? rule[1] : everyMs
 	}
+
+/** Whether anything is asked at all. */
+export const asksAny = ({ everyMs, named }: Rates) => [everyMs, ...named.map(([, ms]) => ms)].some(R.isDefined)
 
 /** The fastest rate asked: how far apart a device's passes are. */
 export const passMsOf = ({ everyMs, named }: Rates) => {

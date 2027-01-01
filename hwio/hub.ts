@@ -1,7 +1,8 @@
 import { connect, type Socket } from 'node:net'
 import * as R from 'remeda'
 import { isAudio, MIC, SERVER, type Stream } from './core'
-import { avMuxer, type Frame, joinOffset, tsDemuxer, tsPackets } from './mpegts'
+import { type Frame, joinOffset, trackMuxer, tsDemuxer, tsPackets } from './mpegts'
+import type { Reading } from './signals'
 
 /** Where a feed streams from right now: its local port and which stream it is; undefined while it's off or restarting. */
 export type FeedSource = (name: string) => { port: number; stream: Stream } | undefined
@@ -115,20 +116,73 @@ export const recentBytes = (windowMs: number) => {
 	}
 }
 
-/** Feed `name` as MPEG-TS that plays from its first byte, rejoining at a join point after each phone reconnect or once the reader falls `BACKLOG_MS` behind; with `mic`, the camera's picture and that mic's sound come as one program (`avMuxer`) and the picture never waits on the mic. */
+/** What a stream needs to carry readings beside its feed. */
+export type Carried = {
+	/** Calls back with each pass of them until the function returned is called. */
+	follow: (heard: (pass: readonly Reading[]) => void) => () => void
+	/** When one was taken, on `performance.now()`'s clock, ms. */
+	whenMs: (reading: Reading) => number | undefined
+	/** What to take from that clock for the one feed `from`'s frames are stamped on, ms; undefined while undecided. */
+	offsetMs: (from: string) => number | undefined
+}
+
+/** Hands readings to `muxer` as lines dated on the clock of the feed shown, `from`: the newest of each name waits while that clock is undecided, no frame has gone, or the reader is `behind`. */
+const carrier = (
+	{ whenMs, offsetMs }: Carried,
+	{ muxer, behind }: { muxer: Pick<ReturnType<typeof trackMuxer>, 'lines' | 'due'>; behind: () => boolean },
+) => {
+	const held = new Map<string, Reading>()
+	const date = (offset: number) => {
+		const nowMs = performance.now()
+		const lines = Array.from(held.values(), (reading) => ({
+			ms: (whenMs(reading) ?? nowMs) - offset,
+			line: `${JSON.stringify(reading)}\n`,
+		}))
+		if (muxer.lines(lines, nowMs - offset)) held.clear()
+	}
+	return {
+		hold: (pass: readonly Reading[]) => {
+			for (const reading of pass) held.set(reading.name, reading)
+		},
+		/** What of them goes now; `gone` says no picture does. */
+		take: (from: string, gone: boolean) => {
+			const offset = held.size > 0 && !behind() ? offsetMs(from) : undefined
+			if (offset !== undefined) date(offset)
+			return muxer.due(gone)
+		},
+	}
+}
+
+/** Feed `name` as MPEG-TS that plays from its first byte, rejoining at a join point after each phone reconnect or once the reader falls `BACKLOG_MS` behind. With `mic` or `readings` the feed (its packets on PID `main`), that mic's sound and those readings come as one program (`trackMuxer`), and the feed never waits on either. */
 export const rawStream = (
 	tap: FeedHub['tap'],
 	name: string,
-	{ mic, onCancel = R.doNothing() }: { mic?: string; onCancel?: () => void } = {},
+	{
+		main = SERVER.pid('back'),
+		mic,
+		readings,
+		onCancel = R.doNothing(),
+	}: { main?: number; mic?: string; readings?: Carried; onCancel?: () => void } = {},
 ) => {
 	const untaps: (() => void)[] = []
 	return new ReadableStream<Uint8Array>(
 		{
 			start: (controller) => {
 				let joined = false
-				let own = true
+				let shown = name
 				const backlog = recentBytes(BACKLOG_MS)
-				const muxer = mic ? avMuxer({ video: SERVER.pid('back'), audio: SERVER.pid(MIC) }) : undefined
+				const behind = (bytes = 0) => (controller.desiredSize ?? 0) < -backlog(performance.now(), bytes)
+				const muxer =
+					mic || readings
+						? trackMuxer({ main, audio: mic ? SERVER.pid(MIC) : undefined, data: Boolean(readings) })
+						: undefined
+				const carried = muxer && readings && carrier(readings, { muxer, behind })
+				const carry = () => {
+					const run = carried?.take(shown, !joined)
+					if (!run?.length) return
+					backlog(performance.now(), run.length)
+					controller.enqueue(run)
+				}
 				const leave = () => {
 					joined = false
 					muxer?.rejoin()
@@ -136,13 +190,14 @@ export const rawStream = (
 				untaps.push(
 					tap(name, {
 						packets: (packets, from) => {
-							own = from === name
-							if ((controller.desiredSize ?? 0) < -backlog(performance.now(), packets.byteLength)) leave()
-							const run = muxer ? muxer.video(packets) : packets
-							const at = joined ? 0 : joinOffset(run)
+							shown = from
+							if (behind(packets.byteLength)) leave()
+							const at = joined ? 0 : joinOffset(packets)
 							if (at < 0) return
 							joined = true
-							controller.enqueue(at === 0 ? run : run.subarray(at))
+							const run = at === 0 ? packets : packets.subarray(at)
+							controller.enqueue(muxer ? muxer.main(run) : run)
+							carry()
 						},
 						drop: leave,
 					}),
@@ -152,10 +207,17 @@ export const rawStream = (
 						tap(mic, {
 							packets: (packets) => {
 								// A backup's picture is on another device's clock, so this mic would play out of step beside it.
-								const run = joined && own ? muxer.audio(packets) : undefined
+								const run = joined && shown === name ? muxer.audio(packets) : undefined
 								if (run?.length) controller.enqueue(run)
 							},
 							drop: muxer.rejoin,
+						}),
+					)
+				if (readings && carried)
+					untaps.push(
+						readings.follow((pass) => {
+							carried.hold(pass)
+							carry()
 						}),
 					)
 			},

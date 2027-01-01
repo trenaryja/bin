@@ -2,6 +2,7 @@ import * as R from 'remeda'
 import { cameraVerbs } from './cameraVerbs'
 import { severe } from './caps'
 import { frameMs, type Latency } from './clock'
+import type { DeviceReadings } from './computed'
 import { controlMemory } from './controls'
 import {
 	AUTO,
@@ -26,7 +27,6 @@ import type { HeldRules } from './heldRules'
 import type { Log } from './log'
 import { serialQueue } from './queue'
 import { feedReading, readVerbs } from './reading'
-import type { ReadingsHub } from './readingsHub'
 import { reconciler, settled } from './reconcile'
 import { clearFailure, groupKey, markFeed, recoverFeeds, wanted } from './recover'
 import { type Remembered, rememberedFile } from './remembered'
@@ -313,8 +313,8 @@ export const startSession = ({
 	lingerMs?: number
 	/** Where phones' learned caps and relay paths persist: none, the user's cache. */
 	remembered?: Remembered
-	/** The hub the session's `sensors` feeds are read through, listed in its status, and its streaming phones' health is read through; none, and no health is read (a `snap`). */
-	readings?: Pick<ReadingsHub, 'read' | 'reading'>
+	/** The hub the session's `sensors` feeds are read through, listed in its status, and its streaming phones' health and the readings its feeds carry are read through; none, and no health is read (a `snap`). */
+	readings?: Pick<DeviceReadings, 'read' | 'reading' | 'whenMs'>
 	/** The rules the session holds (`heldRules`): judged for each device with a feed; `options` gives a device's with those that hold. */
 	rules?: Pick<HeldRules, 'follow' | 'standing'>
 	log: Log
@@ -340,7 +340,7 @@ export const startSession = ({
 		frameMs: frameMs(AUTO.fps),
 		log,
 	})
-	const { hub, latencies, links, hold, photos } = besidePhotos(reading, feeds)
+	const { hub, latencies, links, photos, ...timing } = besidePhotos(reading, feeds)
 	const phones = () => streamingPhones(groups.values())
 	const health = watchHealth({ read: readings?.read, isPhone, streaming: phones, log, changed })
 	listeners.add(health.follow)
@@ -403,7 +403,7 @@ export const startSession = ({
 	if (rules)
 		listeners.add(() => rules.follow(R.unique(Array.from(feeds.values(), ({ feed }) => feed.phone)), taking.refresh))
 	const shared = { feeds, isPhone, enqueue, reconcile }
-	const { forget, readWhile, ...readers } = readVerbs({ ...shared, hold, follow, chains, lingerMs })
+	const { forget, readWhile, ...readers } = readVerbs({ ...shared, ...timing, readings, log, follow, chains, lingerMs })
 	return {
 		/** Turns `targets` on or off (`toggle` flips each); off with none named turns every feed off. One turned on that failed starts again. Resolves once each feed turned on is live or failing, or after `SETTLE_MS`. */
 		set: async (targets: Feed[], to: boolean | 'toggle') => {

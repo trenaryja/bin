@@ -7,6 +7,7 @@ import { deviceReadings } from './computed'
 import { computerClock } from './computer'
 import { COMPUTER } from './computerName'
 import {
+	type Along,
 	controlSession,
 	photoFromSession,
 	readingsFromSession,
@@ -33,7 +34,7 @@ import type { Within } from './driver'
 import type { Log } from './log'
 import { tsDemuxer } from './mpegts'
 import { startSession } from './session'
-import { parseRates, passMsOf, SENSORS } from './signals'
+import { asksAny, parseRates, passMsOf, READINGS_OPTION, SENSORS } from './signals'
 import { formatEvent, type SessionStatus } from './status'
 import { heldBy, photoOf } from './still'
 import { toolPath } from './tools'
@@ -74,31 +75,34 @@ const tellReader = async (
 	}
 }
 
-/** `feed` as MPEG-TS, with its sound when `sound` (`soundOf`): through the `hwio up` running on `options.port` when there is one, sharing its stream, else from a session of this process's own, which with `health` reads its phone's heat and camera-service memory while it streams. `close` ends the read, and the session when it's this process's. */
+/** `feed` as MPEG-TS, with what comes `Along`: through the `hwio up` running on `options.port` when there is one, sharing its stream, else from a session of this process's own, which with `health` reads its phone's heat and camera-service memory while it streams. `close` ends the read, and the session when it's this process's. */
 const openFeed = async (
 	feed: Feed,
 	{ options, devices, log }: FeedSetup,
 	{
 		sound = false,
+		readings: along = READINGS_OPTION.default,
 		tell = false,
 		health = false,
 		signal,
-	}: { sound?: boolean; tell?: boolean; health?: boolean; signal: AbortSignal },
+	}: Partial<Along> & { tell?: boolean; health?: boolean; signal: AbortSignal },
 ) => {
 	const port = Number(options.port)
 	if (await sessionRunning(port)) {
 		const status = () => controlSession(port)
 		if (tell) void tellReader(feed, status, { log, signal }).catch(() => {})
-		const body = streamFromSession(port, feed, sound, signal)
+		const body = streamFromSession(port, feed, { sound, readings: along }, signal)
 		return { body, status, close: () => body.then((video) => video.cancel()).catch(() => {}) }
 	}
 	const stream = parseStreamOptions(options, AUTO)
-	// `--time` is not asked: health is judged by its values, and no one sees when they were read.
+	const carried = parseRates(along)
+	// For health alone `--time` is not asked: it is judged by its values, and no one sees when they were read.
+	const time = asksAny(carried) ? options.time : 'none'
 	const readings = health
-		? deviceReadings(devices, 'none', (line, phone) => log(line, { level: 'warning', phone }))
+		? deviceReadings(devices, time, (line, phone) => log(line, { level: 'warning', phone }))
 		: undefined
 	const session = startSession({ devices, options: () => stream, readings, log })
-	const body = session.stream(feed, { sound })
+	const body = session.stream(feed, { sound, readings: carried })
 	if (tell) void tellReader(feed, session.status, { log, signal })
 	return {
 		body,
@@ -185,7 +189,7 @@ export const catReadings = async (device: string, setup: PipeSetup) => {
 	}
 }
 
-/** `hwio cat`: `feed` as MPEG-TS on stdout, a picture with its sound (`soundOf`) unless `mute`; survives phone restarts. With `clock`, a hwio on another computer reads it: told the feed's size and this computer's clock, gone once stdin ends. Refuses a terminal: binary video there garbles it. */
+/** `hwio cat`: `feed` as MPEG-TS on stdout, a picture with its sound (`soundOf`) unless `mute`, and the `--readings` asked; survives phone restarts. With `clock`, a hwio on another computer reads it, without them: told the feed's size and this computer's clock, gone once stdin ends. Refuses a terminal: binary video there garbles it. */
 export const catFeed = async (feed: Feed, { mute, clock }: { mute: boolean; clock: boolean }, setup: PipeSetup) => {
 	if (process.stdout.isTTY)
 		throw new Error(
@@ -197,7 +201,8 @@ export const catFeed = async (feed: Feed, { mute, clock }: { mute: boolean; cloc
 	const signal = AbortSignal.any([stopSignal(), over.signal])
 	if (clock) void answerClock(over.signal).finally(() => over.abort())
 	try {
-		const { body, close } = await openFeed(feed, setup, { sound: !mute, tell: clock, health: true, signal })
+		const readings = clock ? READINGS_OPTION.default : setup.options.readings
+		const { body, close } = await openFeed(feed, setup, { sound: !mute, readings, tell: clock, health: true, signal })
 		await body.then((video) => pipeline(Readable.fromWeb(video), process.stdout, { signal })).finally(close)
 	} catch (error) {
 		if (!signal.aborted && !isClosedPipe(error)) throw error

@@ -4,7 +4,7 @@ import { CLOCK } from './clock'
 import { COMPUTER } from './computerName'
 import { SET_OPTIONS, SET_SWITCHES } from './controls'
 import { LOG_FORMATS } from './log'
-import { READ_OPTIONS, type ReadingsArgs } from './signals'
+import { READ_OPTIONS, READINGS_OPTION, type ReadingsArgs } from './signals'
 import { bitsOf, type OptionShape, parseSteer, ranged, rangeOf, STEER_KEYS, STEER_OPTIONS, steered } from './steer'
 
 /** Whichever computer hwio runs on, as `localhost` is, so one script fits every computer; its feeds go by its own name (`deviceOf`). */
@@ -179,6 +179,7 @@ export const UP_OPTIONS = {
 		help: 'your own command, by path, that finds phones by name: given a name it connects that phone and prints its serial, given --list it prints every name. None by default: a bare address (100.64.0.7, phone.lan) needs none, hwio finds its debug port',
 	},
 	...READ_OPTIONS,
+	readings: READINGS_OPTION,
 	'log-format': {
 		default: 'text',
 		help: 'text, or json: one object per line (_time, _msg, level, app, phone, stream), for VictoriaLogs, jq or any JSON-lines ingest',
@@ -240,15 +241,17 @@ const snapFlags = (type: 'string' | 'boolean') =>
 	R.keys(SNAP_OPTIONS).filter((name) => SNAP_OPTIONS[name].type === type)
 
 const PIPE_OPTIONS = [...PHONE_OPTIONS, 'port', 'resolve', ...R.keys(READ_OPTIONS)] as const
+/** What `up` and `obs` read: every option bar `readings`, which `checkReadings` refuses there. */
+const SESSION_FLAGS = R.keys(UP_OPTIONS).filter((name) => name !== 'readings')
 /** Each command and the flags it reads, defined once: the CLI dispatches on these keys and completion offers them. Value flags take the next word. */
 export const COMMANDS = {
-	up: { values: R.keys(UP_OPTIONS), switches: [] },
+	up: { values: SESSION_FLAGS, switches: [] },
 	on: { values: ['port'], switches: [] },
 	off: { values: ['port'], switches: [] },
 	ls: { values: ['port'], switches: ['json'] },
 	watch: { values: ['port'], switches: ['json'] },
-	cat: { values: PIPE_OPTIONS, switches: ['mute', 'clock'] },
-	url: { values: ['port'], switches: ['mute'] },
+	cat: { values: [...PIPE_OPTIONS, 'readings'], switches: ['mute', 'clock'] },
+	url: { values: ['port', 'readings'], switches: ['mute'] },
 	snap: { values: [...PIPE_OPTIONS, ...snapFlags('string')], switches: snapFlags('boolean') },
 	orient: { values: ['port'], switches: [] },
 	set: { values: ['port', ...R.keys(SET_OPTIONS)], switches: R.keys(SET_SWITCHES) },
@@ -256,7 +259,7 @@ export const COMMANDS = {
 	rules: { values: ['resolve', 'time'], switches: ['json'] },
 	time: { values: ['time'], switches: ['json'] },
 	config: { values: R.keys(UP_OPTIONS), switches: ['json', 'schema'] },
-	obs: { values: R.keys(UP_OPTIONS), switches: [] },
+	obs: { values: SESSION_FLAGS, switches: [] },
 	completions: { values: [], switches: [] },
 } as const satisfies Record<string, { values: readonly string[]; switches: readonly string[] }>
 export type Command = keyof typeof COMMANDS
