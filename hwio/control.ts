@@ -141,14 +141,13 @@ export async function* sessionEventsFrom(port: number, signal: AbortSignal) {
 	const answer = await ask(port, '/events', { signal }).catch((error: unknown) => {
 		if (!signal.aborted) throw error
 	})
-	const reader = answer?.body?.pipeThrough(new TextDecoderStream()).getReader()
-	if (!reader) return
-	let carry = ''
+	const body = answer?.body
+	if (!body) return
+	// A stream that fails has ended, as the session stopped or `signal` aborted; a line that doesn't parse still throws.
+	const coming = lines(body, { tail: false })
 	for (;;) {
-		const { done, value = '' } = await reader.read().catch(() => ({ done: true, value: undefined }))
-		if (done) return
-		const whole = (carry + value).split('\n')
-		carry = whole.pop() ?? ''
-		for (const line of whole) if (line) yield SessionEvent.parse(JSON.parse(line))
+		const { value } = await coming.next().catch(() => ({ value: undefined }))
+		if (value === undefined) return
+		if (value) yield SessionEvent.parse(JSON.parse(value))
 	}
 }

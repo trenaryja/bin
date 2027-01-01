@@ -13,6 +13,12 @@ const STREAM_TYPE = { h264: 0x1b, hevc: 0x24, adtsAac: 0x0f, data: 0x06 } as con
 /** Byte `i` of `bytes`, 0 past the end: the caller bounds every read, so this only satisfies the index type. */
 const byte = (bytes: Uint8Array, i: number) => bytes[i] ?? 0
 
+const pidAt = (packets: Uint8Array, at: number) => ((byte(packets, at + 1) & 0x1f) << 8) | byte(packets, at + 2)
+const startsUnit = (packets: Uint8Array, at: number) => (byte(packets, at + 1) & 0x40) !== 0
+
+/** `parts` one after another, in an array of their own. */
+const joined = (parts: Uint8Array[]) => Bun.concatArrayBuffers(parts, Infinity, true)
+
 /** Whether a NAL header byte starts a picture decoding can start at: H.264's IDR (type 5); HEVC's IRAP (types 16–21: BLA, IDR, CRA), read off the first of its two header bytes. */
 const STARTS = {
 	[STREAM_TYPE.h264]: (header: number) => (header & 0x1f) === 5,
@@ -55,37 +61,25 @@ export const tsDemuxer = (pid: number, video: boolean, emit: (frame: Frame) => v
 	let streamType: keyof typeof STARTS = STREAM_TYPE.h264
 	const flush = () => {
 		if (parts.length === 0) return
-		const data = new Uint8Array(have)
-		let at = 0
-		for (const part of parts) {
-			data.set(part, at)
-			at += part.length
-		}
+		const data = joined(parts)
 		parts = []
 		have = 0
 		expected = -1
 		emit({ data, key: !video || hasKey(data, streamType), ptsUs })
 	}
 	return (chunk: Uint8Array) => {
-		let data = chunk
-		if (carry.length > 0) {
-			data = new Uint8Array(carry.length + chunk.length)
-			data.set(carry)
-			data.set(chunk, carry.length)
-		}
+		const data = carry.length > 0 ? joined([carry, chunk]) : chunk
 		let offset = 0
 		for (; offset + PACKET <= data.length; offset += PACKET) {
 			const packet = data.subarray(offset, offset + PACKET)
-			if (video && packet[0] === SYNC && (((byte(packet, 1) & 0x1f) << 8) | byte(packet, 2)) === PMT_PID)
-				streamType = videoTypeOf(packet) ?? streamType
-
-			if (packet[0] !== SYNC || (((byte(packet, 1) & 0x1f) << 8) | byte(packet, 2)) !== pid) continue
+			if (video && packet[0] === SYNC && pidAt(packet, 0) === PMT_PID) streamType = videoTypeOf(packet) ?? streamType
+			if (packet[0] !== SYNC || pidAt(packet, 0) !== pid) continue
 			const control = (byte(packet, 3) >> 4) & 3
 			const start = 4 + (control & 2 ? 1 + byte(packet, 4) : 0)
 			if (!(control & 1) || start >= PACKET) continue
 			// Copied: the socket may reuse its buffer once this chunk is handled.
 			let payload = packet.slice(start)
-			if (byte(packet, 1) & 0x40) {
+			if (startsUnit(packet, 0)) {
 				flush()
 				const length = (byte(payload, 4) << 8) | byte(payload, 5)
 				const headerLength = byte(payload, 8)
@@ -105,12 +99,7 @@ export const tsDemuxer = (pid: number, video: boolean, emit: (frame: Frame) => v
 export const tsPackets = (emit: (packets: Uint8Array) => void) => {
 	let carry = new Uint8Array(0)
 	return (chunk: Uint8Array) => {
-		let data = chunk
-		if (carry.length > 0) {
-			data = new Uint8Array(carry.length + chunk.length)
-			data.set(carry)
-			data.set(chunk, carry.length)
-		}
+		const data = carry.length > 0 ? joined([carry, chunk]) : chunk
 		const whole = data.length - (data.length % PACKET)
 		// Copied: the socket may reuse its buffer once this chunk is handled.
 		if (whole > 0) emit(data.slice(0, whole))
@@ -124,9 +113,6 @@ export const joinOffset = (packets: Uint8Array) => {
 		if (packets[at] === SYNC && (byte(packets, at + 1) & 0x1f) === 0 && byte(packets, at + 2) === 0) return at
 	return -1
 }
-
-const pidAt = (packets: Uint8Array, at: number) => ((byte(packets, at + 1) & 0x1f) << 8) | byte(packets, at + 2)
-const startsUnit = (packets: Uint8Array, at: number) => (byte(packets, at + 1) & 0x40) !== 0
 
 /** CRC-32/MPEG-2's table (polynomial 0x04C11DB7, MSB first), computed at load: 256 entries, microseconds. */
 const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, index) => {
