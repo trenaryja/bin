@@ -33,7 +33,7 @@ export const parseEarbuds = (said: Uint8Array, rssi: number): Earbuds | undefine
  * Starts hearing Apple's earbuds near a Mac, which say in a broadcast what macOS tells no other program: whether each bud is in an ear.
  * - Only as macOS's app "hwio" (`isApp`): macOS ends a program that listens with no app to ask leave for. Asked once; refused, nothing is heard.
  * - What macOS calls back runs on this thread, in the returned read: no other thread touches what was heard.
- * @returns a read of each pair heard within `HEARD_MS`, by the product id macOS knows its model by, strongest first
+ * @returns a read of each pair heard within `HEARD_MS`, by the product id macOS knows its model by, strongest first; its `close` stops the scan
  */
 export const earbudsNear = (cocoa: Objc) => {
 	const heard = new Map<string, { said: Earbuds; atMs: number }>()
@@ -71,8 +71,12 @@ export const earbudsNear = (cocoa: Objc) => {
 		'centralManagerDidUpdateState:': { types: 'v@:@', run: listen },
 		'centralManager:didDiscoverPeripheral:advertisementData:RSSI:': { types: 'v@:@@@@', run: found },
 	})
-	cocoa.sendAll(cocoa.send(cocoa.classOf('CBCentralManager'), 'alloc'), 'initWithDelegate:queue:options:', delegate)
-	return () => {
+	const central = cocoa.sendAll(
+		cocoa.send(cocoa.classOf('CBCentralManager'), 'alloc'),
+		'initWithDelegate:queue:options:',
+		delegate,
+	)
+	const read = () => {
 		cocoa.turn()
 		for (const [id, { atMs }] of heard) if (Date.now() - atMs > HEARD_MS) heard.delete(id)
 		return heard
@@ -81,4 +85,13 @@ export const earbudsNear = (cocoa: Objc) => {
 			.toArray()
 			.toSorted((a, b) => b.rssi - a.rssi)
 	}
+	const close = () => {
+		// Asked to stop while Bluetooth is off or refused, CoreBluetooth complains.
+		if (Number(cocoa.send(central, 'state') ?? 0) === ON) cocoa.send(central, 'stopScan')
+		// Before what it calls is freed: a call already waiting for this thread then goes nowhere.
+		cocoa.send(central, 'setDelegate:', null)
+		for (const object of [central, delegate]) cocoa.send(object, 'release')
+		for (const callback of [listen, found]) callback.close()
+	}
+	return Object.assign(read, { close })
 }

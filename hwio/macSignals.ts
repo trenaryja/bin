@@ -64,12 +64,14 @@ const thermal = (cocoa: Objc) => {
 
 /** What a Mac's body tells, no admin asked: how far its lid is open, how bright each screen that says is, its Wi-Fi link, and the battery of each thing joined to it. */
 const body = (cocoa: Objc, ask: Asker) => {
-	const { symbols: io } = dlopen('/System/Library/Frameworks/IOKit.framework/IOKit', {
+	const iokit = dlopen('/System/Library/Frameworks/IOKit.framework/IOKit', {
 		IOHIDManagerCreate: { args: [FFIType.ptr, FFIType.u32], returns: FFIType.ptr },
 		IOHIDManagerSetDeviceMatching: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.void },
 		IOHIDManagerOpen: { args: [FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
 		IOHIDManagerCopyDevices: { args: [FFIType.ptr], returns: FFIType.ptr },
+		IOHIDManagerClose: { args: [FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
 		IOHIDDeviceOpen: { args: [FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
+		IOHIDDeviceClose: { args: [FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
 		IOHIDDeviceGetReport: {
 			args: [FFIType.ptr, FFIType.u32, FFIType.i64, FFIType.ptr, FFIType.ptr],
 			returns: FFIType.i32,
@@ -78,12 +80,13 @@ const body = (cocoa: Objc, ask: Asker) => {
 		IOPSCopyPowerSourcesList: { args: [FFIType.ptr], returns: FFIType.ptr },
 		IOPSGetPowerSourceDescription: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.ptr },
 	})
-	const { symbols: screens } = dlopen('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics', {
+	const graphics = dlopen('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics', {
 		CGGetOnlineDisplayList: { args: [FFIType.u32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
 	})
-	const { symbols: display } = dlopen('/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices', {
+	const services = dlopen('/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices', {
 		DisplayServicesGetBrightness: { args: [FFIType.u32, FFIType.ptr], returns: FFIType.i32 },
 	})
+	const [{ symbols: io }, { symbols: screens }, { symbols: display }] = [iokit, graphics, services]
 	// The lid's hinge is a HID orientation sensor (usage page 0x20, usage 0x8A) on MacBooks that have one.
 	const hinges = io.IOHIDManagerCreate(null, 0)
 	io.IOHIDManagerSetDeviceMatching(
@@ -93,7 +96,8 @@ const body = (cocoa: Objc, ask: Asker) => {
 		),
 	)
 	io.IOHIDManagerOpen(hinges, 0)
-	const hinge = cocoa.send(io.IOHIDManagerCopyDevices(hinges), 'anyObject')
+	const hingeSet = io.IOHIDManagerCopyDevices(hinges)
+	const hinge = cocoa.send(hingeSet, 'anyObject')
 	if (hinge) io.IOHIDDeviceOpen(hinge, 0)
 
 	const joined = ask('battery')
@@ -199,12 +203,19 @@ const body = (cocoa: Objc, ask: Asker) => {
 			await Bun.sleep(50)
 		}
 	}
-	return { read, settle }
+	const close = () => {
+		near?.close()
+		if (hinge) io.IOHIDDeviceClose(hinge, 0)
+		io.IOHIDManagerClose(hinges, 0)
+		for (const object of [hingeSet, hinges]) if (object) cocoa.send(object, 'release')
+		for (const library of [iokit, graphics, services]) library.close()
+	}
+	return { read, settle, close }
 }
 
 /** Reads each of `SENSORS` that is asked for by name: a sensor's name is known before it is read. */
 const sensed = (cocoa: Objc, ask: Asker) => {
-	const { symbols: io } = dlopen('/System/Library/Frameworks/IOKit.framework/IOKit', {
+	const iokit = dlopen('/System/Library/Frameworks/IOKit.framework/IOKit', {
 		IOHIDEventSystemClientCreate: { args: [FFIType.ptr], returns: FFIType.ptr },
 		IOHIDEventSystemClientSetMatching: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
 		IOHIDEventSystemClientCopyServices: { args: [FFIType.ptr], returns: FFIType.ptr },
@@ -213,6 +224,7 @@ const sensed = (cocoa: Objc, ask: Asker) => {
 		IOHIDServiceClientCopyEvent: { args: [FFIType.ptr, FFIType.i64, FFIType.i32, FFIType.i64], returns: FFIType.ptr },
 		IOHIDEventGetFloatValue: { args: [FFIType.ptr, FFIType.i32], returns: FFIType.f64 },
 	})
+	const { symbols: io } = iokit
 	type Id = Parameters<typeof cocoa.textOf>[0]
 	const described = (object: Id) => cocoa.textOf(cocoa.send(object, 'description'))
 	const clients = SENSORS.map((sensor) => {
@@ -221,7 +233,7 @@ const sensed = (cocoa: Objc, ask: Asker) => {
 		io.IOHIDEventSystemClientSetMatching(client, cocoa.plist(matching))
 		return { ...sensor, client, due: ask(sensor.kind).due }
 	})
-	return () =>
+	const read = () =>
 		clients.flatMap(({ kind, unit, type, labeled, client, due }) => {
 			if (!due()) return []
 			const services = io.IOHIDEventSystemClientCopyServices(client)
@@ -249,18 +261,26 @@ const sensed = (cocoa: Objc, ask: Asker) => {
 			// A sensor with nothing behind it answers far below what any temperature can be (-9201 °C, measured).
 			return found.filter(({ value }) => typeof value === 'number' && value > ABSOLUTE_ZERO_C)
 		})
+	const close = () => {
+		for (const { client } of clients) cocoa.send(client, 'release')
+		iokit.close()
+	}
+	return Object.assign(read, { close })
 }
 
 /** Reads a Mac's signals: every temperature sensor and the light sensor, each fan, how hard heat presses, its battery's state, wear and the power it draws, its `body`, and the bytes it has moved (`macTraffic`). One pass took 140 ms on an M4 MacBook Pro, the first 660 (measured). */
 export const macSignals = (ask: Asker) => {
 	const cocoa = objc(['IOKit', 'CoreWLAN', 'CoreBluetooth'])
-	const [bodily, traffic, sensors] = [body(cocoa, ask), macTraffic(cocoa, ask), sensed(cocoa, ask)]
+	// Pooled, as each pass is: outside a pool, what macOS makes for these is never freed.
+	const [bodily, traffic, sensors] = cocoa.pooled(
+		() => [body(cocoa, ask), macTraffic(cocoa, ask), sensed(cocoa, ask)] as const,
+	)
 	const [heat, fanned, powered] = [
 		ask('thermal').due,
 		ask('fan').due,
 		ask('battery', 'charging', 'plugged', 'power').due,
 	]
-	const { symbols: io } = dlopen('/System/Library/Frameworks/IOKit.framework/IOKit', {
+	const iokit = dlopen('/System/Library/Frameworks/IOKit.framework/IOKit', {
 		IOServiceOpen: { args: [FFIType.u32, FFIType.u32, FFIType.u32, FFIType.ptr], returns: FFIType.i32 },
 		IOConnectCallStructMethod: {
 			args: [FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr],
@@ -272,18 +292,17 @@ export const macSignals = (ask: Asker) => {
 			args: [FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.u32],
 			returns: FFIType.i32,
 		},
+		IOServiceClose: { args: [FFIType.u32], returns: FFIType.i32 },
+		IOObjectRelease: { args: [FFIType.u32], returns: FFIType.i32 },
 	})
+	const { symbols: io } = iokit
 	const described = (object: Parameters<typeof cocoa.textOf>[0]) => cocoa.textOf(cocoa.send(object, 'description'))
 	const battery = io.IOServiceGetMatchingService(0, io.IOServiceMatching(cstring('AppleSmartBattery')))
 
-	const { symbols: mach } = dlopen('/usr/lib/libSystem.B.dylib', { task_self_trap: { args: [], returns: FFIType.u32 } })
+	const mach = dlopen('/usr/lib/libSystem.B.dylib', { task_self_trap: { args: [], returns: FFIType.u32 } })
 	const controller = new Uint32Array(1)
-	io.IOServiceOpen(
-		io.IOServiceGetMatchingService(0, io.IOServiceMatching(cstring('AppleSMC'))),
-		mach.task_self_trap(),
-		0,
-		ptr(controller),
-	)
+	const chip = io.IOServiceGetMatchingService(0, io.IOServiceMatching(cstring('AppleSMC')))
+	io.IOServiceOpen(chip, mach.symbols.task_self_trap(), 0, ptr(controller))
 	/** Asks the Mac's controller (SMC) one thing of a four-letter `key`: `SMC.info`, or `SMC.read` of `size` bytes. */
 	const smc = (key: string, question: number, size = 0) => {
 		const [request, reply] = [new Uint8Array(SMC.bytes), new Uint8Array(SMC.bytes)]
@@ -349,7 +368,7 @@ export const macSignals = (ask: Asker) => {
 		]
 	}
 
-	return async () => {
+	const read = async () => {
 		await bodily.settle()
 		return cocoa.pooled(() => [
 			...sensors(),
@@ -362,4 +381,12 @@ export const macSignals = (ask: Asker) => {
 			]),
 		])
 	}
+	const close = () => {
+		for (const part of [bodily, traffic, sensors]) part.close()
+		if (controller[0]) io.IOServiceClose(controller[0])
+		for (const object of [chip, battery]) if (object) io.IOObjectRelease(object)
+		for (const library of [iokit, mach]) library.close()
+		cocoa.close()
+	}
+	return Object.assign(read, { close })
 }

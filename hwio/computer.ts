@@ -30,8 +30,8 @@ export type Platform = {
 	) => { args: string[]; isRgb?: boolean; stages?: string[]; stdin?: ReadableStream<Uint8Array>; close?: () => void }
 	encoder: (codec: StreamOptions['codec'], bitrate: number) => Promise<Encoder>
 	clock: () => ClockOffset
-	/** Opens what reads the computer's own signals, a pass a call; a system hwio reads none on has none. */
-	signals?: (ask: Asker) => () => Signal[] | Promise<Signal[]>
+	/** Opens what reads the computer's own signals, a pass a call, until its `close`, which lets go of what it opened; a system hwio reads none on has none. */
+	signals?: (ask: Asker) => (() => Signal[] | Promise<Signal[]>) & { close?: () => void }
 	/** Whether the system lets this app use `source`; `why` says what the person must do. */
 	access: (source: Source) => { allowed: true; why?: string } | { allowed: false; why: string }
 }
@@ -220,10 +220,14 @@ export const computerDriver: Driver = {
 		const system = R.once(platform)
 		return processGroup(args, { run: runStream(system), clock: () => system().clock() })
 	},
-	readings: (args) => {
+	readings: async function* readings(args) {
 		const ask = asker(args.rates)
 		const [read, system] = [platform().signals?.(ask), systemSignals(ask)]
-		return poll(async () => [...((await read?.()) ?? []), ...system()], args)
+		try {
+			yield* poll(async () => [...((await read?.()) ?? []), ...system()], args)
+		} finally {
+			read?.close?.()
+		}
 	},
 	hardware: async () => ({
 		streams: nameSources(await platform().sources()).map(R.pick(['name', 'label', 'id'])),

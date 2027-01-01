@@ -12,15 +12,16 @@ const IF = { bytes: 180, name: 16, received: 116, sent: 124 } as const
  * Reads the bytes a Mac has moved since it started: over each network interface, and to and from each disk; only those that have moved any.
  * - The kernel's 64-bit counts: the ones `getifaddrs` and the interface list give other programs wrap at 4 GB and are rounded to 1024 (measured).
  * - One pass of 47 interfaces and 6 disks took 1 ms on an M4 MacBook Pro (measured).
+ * @returns a read of them, until its `close`
  */
 export const macTraffic = (cocoa: Objc, ask: Asker) => {
-	const { symbols: system } = dlopen('/usr/lib/libSystem.B.dylib', {
+	const system = dlopen('/usr/lib/libSystem.B.dylib', {
 		sysctl: {
 			args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64],
 			returns: FFIType.i32,
 		},
 	})
-	const { symbols: io } = dlopen('/System/Library/Frameworks/IOKit.framework/IOKit', {
+	const iokit = dlopen('/System/Library/Frameworks/IOKit.framework/IOKit', {
 		IOServiceMatching: { args: [FFIType.ptr], returns: FFIType.ptr },
 		IOServiceGetMatchingServices: { args: [FFIType.u32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
 		IOIteratorNext: { args: [FFIType.u32], returns: FFIType.u32 },
@@ -34,8 +35,9 @@ export const macTraffic = (cocoa: Objc, ask: Asker) => {
 			returns: FFIType.ptr,
 		},
 	})
+	const { symbols: io } = iokit
 	const sysctl = (names: readonly number[], into: Uint8Array) =>
-		system.sysctl(
+		system.symbols.sysctl(
 			ptr(new Int32Array(names)),
 			names.length,
 			ptr(into),
@@ -84,5 +86,10 @@ export const macTraffic = (cocoa: Objc, ask: Asker) => {
 		})
 	}
 	const [net, disk] = [ask('network').due, ask('disk').due]
-	return () => [...(net() ? network() : []), ...(disk() ? disks() : [])]
+	const read = () => [...(net() ? network() : []), ...(disk() ? disks() : [])]
+	const close = () => {
+		system.close()
+		iokit.close()
+	}
+	return Object.assign(read, { close })
 }

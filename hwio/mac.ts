@@ -1,4 +1,5 @@
 import { dlopen, FFIType, ptr } from 'bun:ffi'
+import * as R from 'remeda'
 import type { Mode, Platform, Source } from './computer'
 import { ffmpegArgs, ffmpegOutput } from './ffmpeg'
 import { macSignals } from './macSignals'
@@ -90,24 +91,28 @@ export const parseModes = (text: string): Mode[] =>
 const SETTINGS = 'System Settings → Privacy & Security'
 
 export const mac = (): Platform => {
-	const foundation = objc(['AVFoundation', 'AppKit'])
-	const { uptimeMs, displays, mediaAccess, screenAccess } = system(foundation)
-	const sound = macSound(foundation)
+	// Opened at first use: nothing closes these, and a readings open, which makes a `Platform` each time, uses none.
+	const native = R.once(() => {
+		const foundation = objc(['AVFoundation', 'AppKit'])
+		return { ...system(foundation), sound: macSound(foundation) }
+	})
 	return {
 		defaultInput: 'default',
 		sources: async () => [
 			...parseDevices(await ffmpegOutput(['-f', 'avfoundation', '-list_devices', 'true', '-i', ''])),
-			...sound.sources(),
+			...native().sound.sources(),
 		],
 		// No camera runs at 999 fps, so ffmpeg answers with the modes it does run, without opening it.
 		modes: async ({ kind, input }) =>
 			kind === 'screen'
-				? displays()
+				? native()
+						.displays()
 						.slice(Number(/\d+$/.exec(input)?.[0]))
 						.slice(0, 1)
 				: parseModes(await ffmpegOutput(['-f', 'avfoundation', '-framerate', '999', '-i', `${input}:none`])),
 		input: ({ kind, input, id }, mode) => {
 			if (!mode) {
+				const { uptimeMs, sound } = native()
 				const start = uptimeMs() / MS_PER_S
 				const { rate, channels, ...heard } = kind === 'sound' ? sound.open(input, start) : sound.mic(id, start)
 				// The offset goes on the output: under `-copyts` ffmpeg takes no `-itsoffset`, and the sound started at 0 (measured).
@@ -139,19 +144,21 @@ export const mac = (): Platform => {
 		},
 		signals: macSignals,
 		clock: () => {
+			// Opened before `performance.now()`: the time opening takes would otherwise land in the offset.
+			const { uptimeMs } = native()
 			const offsetMs = performance.now() - uptimeMs()
 			return { offsetMs, monotonicOffsetMs: offsetMs, errorMs: 0 }
 		},
 		// What the Mac plays takes both: the screen's for the sound itself, the mic's for any input a program hears. Tapped without the first, macOS holds every program's sound until a person answers its pop-up.
 		access: ({ kind }) => {
-			if ((kind === 'screen' || kind === 'sound') && !screenAccess())
+			if ((kind === 'screen' || kind === 'sound') && !native().screenAccess())
 				return {
 					allowed: false,
 					why: `macOS doesn't let hwio record the ${kind} yet: turn hwio on in ${SETTINGS} → Screen & System Audio Recording, then run this again`,
 				}
 			if (kind === 'screen') return { allowed: true }
 			const [name, media] = kind === 'camera' ? (['Camera', 'vide'] as const) : (['Microphone', 'soun'] as const)
-			const status = mediaAccess(media)
+			const status = native().mediaAccess(media)
 			if (status === 1 || status === 2)
 				return {
 					allowed: false,
