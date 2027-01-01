@@ -1,11 +1,13 @@
 import { AUTO, type Feed, type Group, groupOf, type Held, isAudio, type Picture, type Stream } from './core'
 import { groupKey, wanted } from './recover'
-import type { FeedState, FeedStatus } from './status'
+import { type FeedState, type FeedStatus, isBusy } from './status'
 
 /** Where a feed holds the encoder it chose: live, or retrying, which comes back with the choice that fit beside the rest (a phone back after a drop). */
 const HOLDING: ReadonlySet<FeedState> = new Set(['live', 'retrying'])
 /** A feed as the encoder budget reads it, among every phone's. */
-type Encoding = Pick<FeedStatus, 'state' | 'chosen'> & { feed: Feed }
+type Encoding = Pick<FeedStatus, 'state' | 'error' | 'chosen'> & { feed: Feed }
+/** Whether a feed's next choice is still to come: starting, or waiting for another app to let go of its camera (`isBusy`), which starts the moment it does. */
+const isStarting = (feed: Encoding) => feed.state === 'starting' || isBusy(feed)
 const pictureOn = (phone: string, feeds: Iterable<Encoding>) =>
 	[...feeds].filter(({ feed }) => feed.phone === phone && !isAudio(feed.stream))
 const longShort = ({ width, height }: Pick<Picture, 'width' | 'height'>) =>
@@ -32,7 +34,7 @@ export const requestedHeld = (
 	const [width, height] = upright ? [side.short, side.long] : [side.long, side.short]
 	return { stream, width, height, fps, starting: true }
 }
-/** The encoders `group` on `phone` counts beside it: every other group's picture there, by the encoder it chose while it holds one (`HOLDING`), and while starting by the most it may ask for (`requestedHeld` at its group's `ceiling`), so groups restarting together count each other's next choice or more; a sound takes none, and a feed that never went live none until it starts. */
+/** The encoders `group` on `phone` counts beside it: every other group's picture there, by the encoder it chose while it holds one (`HOLDING`), and while starting (`isStarting`) by the most it may ask for (`requestedHeld` at its group's `ceiling`), so groups restarting together count each other's next choice or more; a sound takes none, and a feed that never went live none until it starts. */
 export const heldBeside = (
 	{ phone, group }: { phone: string; group: Group },
 	feeds: Iterable<Encoding>,
@@ -40,8 +42,10 @@ export const heldBeside = (
 ): Held[] =>
 	pictureOn(phone, feeds)
 		.filter(({ feed }) => groupOf(feed.stream) !== group)
-		.flatMap(({ feed: { stream }, state, chosen }) => {
-			if (state === 'starting') return requestedHeld(stream, ceiling(groupOf(stream)), chosen)
+		.flatMap((encoding) => {
+			const { state, chosen, feed } = encoding
+			const { stream } = feed
+			if (isStarting(encoding)) return requestedHeld(stream, ceiling(groupOf(stream)), chosen)
 			if (!HOLDING.has(state) || !chosen) return []
 			return { stream, width: chosen.width, height: chosen.height, fps: chosen.fps }
 		})
@@ -55,7 +59,7 @@ const stopped = (now: Encoding | undefined, returns: Returns) =>
 /** Whether a stream counted at `counted` gave way: it stopped, or holds less than counted on some axis and more on none (a starting peer counted at its ceiling that settled smaller). */
 const gaveWay = (counted: Held, now: Encoding | undefined, returns: Returns) => {
 	if (stopped(now, returns)) return true
-	if (!now?.chosen || !HOLDING.has(now.state)) return false
+	if (!now?.chosen || !HOLDING.has(now.state) || isStarting(now)) return false
 	const [long, short] = longShort(now.chosen)
 	const [countedLong, countedShort] = longShort(counted)
 	const less = [long - countedLong, short - countedShort, now.chosen.fps - counted.fps]
@@ -63,7 +67,7 @@ const gaveWay = (counted: Held, now: Encoding | undefined, returns: Returns) => 
 }
 const at = (here: readonly Encoding[], stream: Stream) => here.find(({ feed }) => feed.stream === stream)
 const startingBeside = (here: readonly Encoding[], group: Group) =>
-	here.some(({ feed, state }) => groupOf(feed.stream) !== group && state === 'starting')
+	here.some((encoding) => groupOf(encoding.feed.stream) !== group && isStarting(encoding))
 /** A group's start on its phone, and the encoders it counted beside it then (`heldBeside`). */
 type Started = { phone: string; group: Group; held: readonly Held[] }
 /** Whether `group` on `phone`, started beside `held`, restarts to step back up: it is live, a feed it counted gave way (`gaveWay`), and no other group there is starting, so what it counts next is what the phone runs. */

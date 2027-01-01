@@ -220,7 +220,7 @@ export const SNAP_OPTIONS = {
 	photo: {
 		type: 'boolean',
 		default: false,
-		help: "a phone camera's own full-sensor photo, not a frame of its video: taken once exposure and focus settle, half of --timeout at most. A lens the running `hwio up` streams gives it there and streams on, its picture perhaps pausing meanwhile; another lens of that phone needs its cameras off",
+		help: "a phone camera's own full-sensor photo, not a frame of its video: taken once exposure and focus settle, half of --timeout at most; while another app has the camera it waits, up to --timeout. A lens the running `hwio up` streams gives it there and streams on, its picture perhaps pausing meanwhile, with the stream's `hwio set` zoom, focus, exposure and torch, so a zoomed stream's photo is a crop of the sensor; another lens of that phone needs its cameras off",
 	},
 	format: {
 		type: 'string',
@@ -372,6 +372,8 @@ export const SERVER = {
 	},
 	/** A camera's `<stream> settled` line, printed once its exposure has settled -> the stream. */
 	settled: (line: string) => /^([a-z][a-z0-9-]*) settled$/.exec(line)?.[1],
+	/** A stderr line that a camera waits for another app to let go of it -> true; that the wait is over -> false (`HwioServer.whenFree`); anything else -> undefined. */
+	busy: (line: string) => (/^\S+ camera (?:in use|let go) by /.test(line) ? line.includes(' in use ') : undefined),
 	/** Exit codes: the request can never work on this phone, a screen or its sound the phone can't provide included (don't retry; the feed fails naming the cause); `orient=follow` saw a turn, or the screen's display turned or changed size (restart now); another app took a camera (restart now: the next run waits for it to let go); the hardware took the request but couldn't run it, an encoder failing or a session the camera wouldn't configure (step down a notch and restart). */
 	exit: { unsupported: 3, turned: 4, taken: 5, overloaded: 6 },
 	/** Printed on its own line just before an `unsupported` exit that the phone's other groups' encoders (`Held`) left no room for: `<beside> <stream>,…`, the streams it was refused beside (`HwioServer.Held.refusal`). */
@@ -410,8 +412,8 @@ export const SERVER = {
 		return scid && /^[0-9a-f]{8}$/.test(scid) && streams.length > 0 ? { scid, streams } : undefined
 	},
 	listArgs: ['list'],
-	/** A run that takes one photo (`Still.java`), its file alone on stdout, waiting up to `patienceMs` for exposure and focus to settle. */
-	photoArgs: (asked: PhotoArgs) => ['photo', ...photoWords(asked)],
+	/** Run `id` that takes one photo (`Still.java`), its file alone on stdout, waiting up to `patienceMs` for exposure and focus to settle. */
+	photoArgs: (id: string, asked: PhotoArgs) => ['photo', id, ...photoWords(asked)],
 	/** The stdin line that asks a running server for photo `id` from a camera it streams, which streams on (`Still.live`); it gives up at twice `patienceMs`. */
 	photoLine: (id: number, asked: PhotoArgs) => ['photo', id, ...photoWords(asked)].join(' '),
 	/** A `photo <id> <is>[ <text>]` line, how photo `id` goes: `ready`, its file waits on `photoSocket`; `note`, what to know of it; then `done`, sent whole, `text` its bytes, or `failed`, `text` why. Anything else -> undefined. */
@@ -421,9 +423,14 @@ export const SERVER = {
 	},
 	/** Where photo `id` of `stream` waits to be read, once. */
 	photoSocket: (scid: string, stream: Stream, id: number) => `${socketOf(scid, stream)}-photo-${id}`,
-	/** A run that prints the phone's sensors (`Sensors.java`), a pass every `everyMs`, or `once`: those of each `kinds` at its own rate, the rest at `rates.everyMs`; no rate, not run. `lift`: location is given past Android's limit on the background, which changes a setting of the phone (`Sensors.Throttle`). */
-	sensorsArgs: ({ everyMs, once, rates }: ReadingsArgs, kinds: Map<string, number | undefined>, lift: boolean) => [
+	/** Run `id` that prints the phone's sensors (`Sensors.java`), a pass every `everyMs`, or `once`: those of each `kinds` at its own rate, the rest at `rates.everyMs`; no rate, not run. `lift`: location is given past Android's limit on the background, which changes a setting of the phone (`Sensors.Throttle`). */
+	sensorsArgs: (
+		id: string,
+		{ everyMs, once, rates }: ReadingsArgs,
+		{ kinds, lift }: { kinds: Map<string, number | undefined>; lift: boolean },
+	) => [
 		'sensors',
+		id,
 		msOrOff(everyMs),
 		once ? 'once' : 'loop',
 		msOrOff(rates.everyMs),

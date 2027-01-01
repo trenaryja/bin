@@ -43,7 +43,7 @@ const reason = (error: unknown) =>
 /** The phone's cameras and which can stream at once, from the phone's own camera service. */
 const listCameras = async (serial: string, runs: Set<string>) => {
 	const run = await ownRun(serial, runs)
-	const result = await adb$`${run.command(SERVER.listArgs)}`.nothrow().quiet().finally(run.end)
+	const result = await adb$`${run.command(() => SERVER.listArgs)}`.nothrow().quiet().finally(run.end)
 	if (result.exitCode !== 0) throw new Error(`camera list failed: ${result.stderr.toString().trim()}`)
 	return PhoneCameras.parse(JSON.parse(result.stdout.toString().trim().split('\n').at(-1) ?? ''))
 }
@@ -71,6 +71,8 @@ const launch = async (
 		refused: (stream: Stream, refusal: Refusal) => void
 		display: (stream: string, off: boolean) => void
 		settled: (stream: string) => void
+		/** Another app has a camera of the run's, which waits; or it has let go, and the run starts. */
+		busy: (state: GroupState) => void
 		/** Why the run aborted (`abortCause`). */
 		aborted: () => Promise<string>
 	},
@@ -94,10 +96,12 @@ const launch = async (
 		for await (const line of lines(child.stderr)) {
 			// A setting the camera can't do is no error of the run: logged, and forgotten so status shows what it does.
 			const refused = refusedSetting(line)
+			const busy = SERVER.busy(line)
+			if (busy !== undefined) on.busy(busy ? { state: 'retrying', error: line, retryInMs: 0 } : { state: 'starting' })
 			if (refused) {
 				log(line)
 				on.refused(refused.stream, refused.refusal)
-			} else if (line) onError(line)
+			} else if (line && busy !== false) onError(line)
 		}
 	})()
 	/** The run's exit code, once all it said is in `errors`, an abort's cause last. */
@@ -329,6 +333,7 @@ const phoneGroup = ({
 					refused: (stream, refusal) => onRefused([stream], refusal),
 					display: (stream, off) => onState([stream], { state: 'display', off }),
 					settled: (stream) => onState([stream], { state: 'settled' }),
+					busy: onState.bind(undefined, streams),
 					aborted: () => abortCause(serial, scid, signal),
 				})
 				onStep("waiting for a frame from hwio's server on the phone")
@@ -435,8 +440,8 @@ export const phoneDriver = (phone: string, resolve: string, runs: Set<string>): 
 		await assertFree(serial, (stream) => groupOf(stream) === 'camera', { signal })
 		onStep?.("copying hwio's server to the phone")
 		const run = await ownRun(serial, runs, { signal, cleanup })
-		onStep?.("waiting for the photo from hwio's server on the phone")
 		signal.addEventListener('abort', () => void run.end(), { once: true })
-		return photoFrom(run.command(SERVER.photoArgs(args)), args).finally(run.end)
+		const command = run.command((id) => SERVER.photoArgs(id, args))
+		return photoFrom(command, { ...args, aborted: run.aborted }).finally(run.end)
 	},
 })

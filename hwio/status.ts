@@ -9,6 +9,7 @@ import {
 	feedName,
 	ORIENTS,
 	type PhoneCameras,
+	SERVER,
 	STREAM,
 	type Stream,
 } from './core'
@@ -55,6 +56,10 @@ export const FeedStatus = z.object({
 })
 export type FeedStatus = z.infer<typeof FeedStatus>
 export type FeedState = FeedStatus['state']
+
+/** Whether a feed waits for another app to let go of its camera (`SERVER.busy`). */
+export const isBusy = ({ state, error = '' }: Partial<Pick<FeedStatus, 'state' | 'error'>> = {}) =>
+	state === 'retrying' && SERVER.busy(error) === true
 
 /** Brings `phone`'s `streams` back from failed: each marked starting with its failure cleared, `why` logged, `changed` told, then `restart` run (a stall's retry, a refusal's come-back). */
 export const startAgain = (

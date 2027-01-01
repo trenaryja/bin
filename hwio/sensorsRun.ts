@@ -5,7 +5,7 @@ import { SERVER } from './core'
 import { type Driver, graceAfter } from './driver'
 import { lines } from './lines'
 import { asksLocation, parseSensor, sensorKinds } from './phoneSensors'
-import { ownRun } from './phoneServer'
+import { ABORTED, ownRun } from './phoneServer'
 import { sensorRates } from './phoneSignals'
 import type { Signal, TellSource } from './signals'
 
@@ -17,12 +17,9 @@ export const sensorsRun = async (serial: string, args: Parameters<Driver['readin
 	if (signal.aborted) await run.end()
 	signal.throwIfAborted()
 	const rates = sensorRates(args.rates)
-	const child = Bun.spawn(run.command(SERVER.sensorsArgs(args, sensorKinds(rates), asksLocation(rates))), {
-		stdin: 'pipe',
-		stdout: 'pipe',
-		stderr: 'pipe',
-		env: adbEnv,
-	})
+	const asked = { kinds: sensorKinds(rates), lift: asksLocation(rates) }
+	const command = run.command((id) => SERVER.sensorsArgs(id, args, asked))
+	const child = Bun.spawn(command, { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: adbEnv })
 	// The one pass comes `--every` after the server starts.
 	if (args.once) args.onWait?.(args.everyMs)
 	const server = clockedChild(child)
@@ -49,6 +46,7 @@ export const sensorsRun = async (serial: string, args: Parameters<Driver['readin
 			more.resolve(true)
 		}
 		const [code] = await Promise.all([child.exited, complained])
+		if (code === ABORTED) throw new Error(`sensors failed: ${await run.aborted()}`)
 		if (code) throw new Error(`sensors failed: ${[...complaints].join('\n') || `exit ${code}`}`)
 	})()
 	// Thrown by `read` or `passes`, not as a rejection nothing handles.

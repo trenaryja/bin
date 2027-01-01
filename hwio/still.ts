@@ -11,10 +11,11 @@ import {
 	SNAP_OPTIONS,
 	type UpOptions,
 } from './core'
-import { type Driver, endedWithin, STOP_GRACE_MS } from './driver'
+import { type Driver, endedWithin, STOP_GRACE_MS, type Within } from './driver'
 import { lines } from './lines'
 import type { Log } from './log'
 import { oneOf } from './oneOf'
+import { ABORTED } from './phoneServer'
 import { SENSORS } from './signals'
 import type { SessionStatus } from './status'
 
@@ -51,6 +52,10 @@ export const heldBy = (feed: Feed, { feeds }: SessionStatus, port: number) => {
 		`the \`hwio up\` on port ${port} has ${held.join(' and ')}, and a photo from a lens it doesn't stream needs the phone's cameras to itself: \`hwio off ${held.join(' ')} --port ${port}\` first, take it from ${held.join(' or ')}, or leave out --photo for a frame of the video`,
 	)
 }
+
+/** The step a one-shot is at while its camera `isBusy`. */
+export const BUSY_STEP = 'waiting for another app to let go of the camera'
+const PHOTO_STEP = "waiting for the photo from hwio's server on the phone"
 
 /** What a phone said of a photo, sent beside the file or the error as an HTTP header, which carries only ASCII. */
 export const PHOTO_NOTES = {
@@ -108,9 +113,18 @@ export const livePhotos = (send: (line: string) => void) => {
 	}
 }
 
-/** The photo the server run `command` (`SERVER.photoArgs`) takes; what the phone says meanwhile goes to `log`, and its last line is the error of a run that gives none. */
-export const photoFrom = async (command: string[], { log, signal }: { log: Log; signal: AbortSignal }) => {
+/** The photo the server run `command` (`SERVER.photoArgs`) takes; what the phone says meanwhile goes to `log`, and its last line is the error of a run that gives none, or `aborted` (`abortCause`). A wait for another app to let go of the camera is logged as it starts. */
+export const photoFrom = async (
+	command: string[],
+	{
+		log,
+		signal,
+		onStep,
+		aborted,
+	}: { log: Log; signal: AbortSignal; onStep?: Within['onStep']; aborted: () => Promise<string> },
+) => {
 	signal.throwIfAborted()
+	onStep?.(PHOTO_STEP)
 	const child = Bun.spawn(command, { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: adbEnv })
 	/** Closing stdin ends the server on the phone, which lets go of the camera. */
 	const stop = async () => {
@@ -121,12 +135,18 @@ export const photoFrom = async (command: string[], { log, signal }: { log: Log; 
 	signal.addEventListener('abort', () => void stop(), { once: true })
 	const said: string[] = []
 	const listening = (async () => {
-		for await (const line of lines(child.stderr)) if (line) said.push(line)
+		for await (const line of lines(child.stderr)) {
+			const busy = SERVER.busy(line)
+			if (busy !== undefined) onStep?.(busy ? BUSY_STEP : PHOTO_STEP)
+			if (busy) log(line)
+			else if (line && busy === undefined) said.push(line)
+		}
 	})()
 	const [photo, code] = await Promise.all([new Response(child.stdout).bytes(), child.exited, listening])
 	signal.throwIfAborted()
 	const failed = code !== 0 || photo.length === 0
-	const why = failed ? said.pop() : undefined
+	const last = failed ? said.pop() : undefined
+	const why = code === ABORTED ? await aborted() : last
 	for (const line of said) log(line)
 	if (failed) throw new Error(why ?? `the phone gave no photo (exit ${code})`)
 	return photo

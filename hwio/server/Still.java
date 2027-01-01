@@ -52,7 +52,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * One photo from a camera or lens: {@code HwioServer photo <stream> <jpg|dng> <orient> <patience ms>} opens a camera for it ({@link #run}), the stdin line {@code photo} asks a run for one from a camera it streams ({@link #live}).
+ * One photo from a camera or lens: {@code HwioServer photo <id> <stream> <jpg|dng> <orient> <patience ms>} opens a camera for it ({@link #run}), once no other app holds it, the stdin line {@code photo} asks a run for one from a camera it streams ({@link #live}).
  * - Frames run until their results say exposure and focus have settled, {@code patience ms} at most, which is half of what the asker waits; the photo is then one {@code TEMPLATE_STILL_CAPTURE} in the same session, which keeps both.
  * - A size the camera won't configure or capture gives way to the next one down, and the asker is told.
  */
@@ -135,31 +135,32 @@ final class Still {
     }
   }
 
-  /** {@code HwioServer photo}: the file goes to {@code out}, stdout ({@code SERVER.photoArgs} in core.ts). Exit 3: this camera can't give what was asked; 1: it was busy or failed. Either way stderr's last line is why. */
+  /** {@code HwioServer photo}: the file goes to {@code out}, stdout ({@code SERVER.photoArgs} in core.ts). Exit 3: this camera can't give what was asked; 1: it failed, or another app took it. Either way stderr's last line is why. */
   static void run(String[] args, FileOutputStream out) {
     try {
-      String name = args[1];
-      if (!FORMATS.contains(args[2])) HwioServer.fail(HwioServer.EXIT_UNSUPPORTED, "a photo is " + String.join(" or ", FORMATS) + ", not " + args[2]);
+      String name = args[2], format = args[3];
+      if (!FORMATS.contains(format)) HwioServer.fail(HwioServer.EXIT_UNSUPPORTED, "a photo is " + String.join(" or ", FORMATS) + ", not " + format);
       HandlerThread thread = new HandlerThread("photo");
       thread.start();
       Handler handler = new Handler(thread.getLooper());
-      HwioServer.Orientation orientation = new HwioServer.Orientation(handler, args[3]);
+      HwioServer.Orientation orientation = new HwioServer.Orientation(handler, args[4]);
       CameraManager manager = HwioServer.cameraManager();
       List<HwioServer.Lens> lenses = HwioServer.lenses(manager);
       if (lenses.isEmpty()) HwioServer.fail(1, "the camera service is restarting (it lists no cameras); take the photo again in a few seconds");
       HwioServer.Lens lens = HwioServer.named(lenses, name);
       CameraCharacteristics own = manager.getCameraCharacteristics(lens.physical == null ? lens.id : lens.physical);
-      long patienceMs = Long.parseLong(args[4]);
-      List<Shot> shots = shots(own, args[2]);
-      if (shots.isEmpty()) HwioServer.fail(HwioServer.EXIT_UNSUPPORTED, lacking(name, own, args[2]));
+      long deadline = deadline(Long.parseLong(args[5]));
+      List<Shot> shots = shots(own, format);
+      if (shots.isEmpty()) HwioServer.fail(HwioServer.EXIT_UNSUPPORTED, lacking(name, own, format));
       Alone alone = new Alone(manager, lens, own, handler);
-      Still still = new Still(alone, lens, own, orientation.initial(), patienceMs, deadline(patienceMs), handler, System.err::println);
       alone.open(manager);
+      // Half of what a wait for the camera left, so the photo still makes the deadline.
+      Still still = new Still(alone, lens, own, orientation.initial(), leftMs(deadline) / 2, deadline, handler, System.err::println);
       for (Shot shot : shots) {
         if (still.take(shot, out)) HwioServer.exit(0);
         still.missed(shot);
       }
-      HwioServer.fail(1, name + " gave no " + args[2] + " at any size it lists"
+      HwioServer.fail(1, name + " gave no " + format + " at any size it lists"
           + (lens.physical == null ? "" : "; `" + lens.facing + "` is the camera it is part of"));
     } catch (Exception e) {
       HwioServer.fail(1, "photo failed: " + e);
@@ -493,6 +494,8 @@ final class Still {
     private final Handler handler;
     private final ImageReader preview;
     private CameraDevice camera;
+    /** Waiting for another app to let go of the camera; read and set on the handler's thread. */
+    private boolean waiting;
 
     Alone(CameraManager manager, HwioServer.Lens lens, CameraCharacteristics own, Handler handler) throws CameraAccessException {
       this.lens = lens;
@@ -510,9 +513,15 @@ final class Still {
       }, handler);
     }
 
-    void open(CameraManager manager) throws Exception {
-      String busy = lens.name + " is in use by another app; close that app, then take the photo again";
+    /** Opens the camera, once any other app that has it lets go. */
+    void open(CameraManager manager) throws InterruptedException {
       CountDownLatch ready = new CountDownLatch(1);
+      handler.post(() -> open(manager, ready));
+      ready.await();
+    }
+
+    /** On the handler's thread, as its callbacks are: Android tells one refusal twice, as {@code onError} and as an exception, and in turn they start one wait. */
+    private void open(CameraManager manager, CountDownLatch ready) {
       try {
         manager.openCamera(lens.id, new CameraDevice.StateCallback() {
           @Override
@@ -524,19 +533,36 @@ final class Still {
 
           @Override
           public void onDisconnected(CameraDevice device) {
-            HwioServer.fail(1, busy);
+            HwioServer.fail(1, lens.name + " camera taken by another app before the photo was; take it again");
           }
 
           @Override
           public void onError(CameraDevice device, int error) {
-            HwioServer.fail(1, error == ERROR_CAMERA_IN_USE || error == ERROR_MAX_CAMERAS_IN_USE ? busy : lens.name + " camera error " + error);
+            if (error == ERROR_CAMERA_IN_USE && camera == null) awaitFree(manager, ready);
+            else HwioServer.fail(1, error == ERROR_MAX_CAMERAS_IN_USE ? crowded() : lens.name + " camera error " + error);
           }
         }, handler);
       } catch (CameraAccessException e) {
-        if (e.getReason() != CameraAccessException.CAMERA_IN_USE && e.getReason() != CameraAccessException.MAX_CAMERAS_IN_USE) throw e;
-        HwioServer.fail(1, busy);
+        if (e.getReason() == CameraAccessException.MAX_CAMERAS_IN_USE) HwioServer.fail(1, crowded());
+        if (e.getReason() == CameraAccessException.CAMERA_IN_USE) awaitFree(manager, ready);
+        else HwioServer.fail(1, "photo failed: " + e);
+      } catch (RuntimeException e) {
+        HwioServer.fail(1, "photo failed: " + e);
       }
-      ready.await();
+    }
+
+    private void awaitFree(CameraManager manager, CountDownLatch ready) {
+      if (waiting) return;
+      waiting = true;
+      HwioServer.whenFree(manager, lens.id, handler, lens.name, "taking the photo", () -> {
+        waiting = false;
+        open(manager, ready);
+      });
+    }
+
+    /** Not waited out: this camera is free itself, so nothing tells when the other one is. */
+    private String crowded() {
+      return lens.name + " can't open beside another camera an app has open; close that app, then take the photo again";
     }
 
     @Override

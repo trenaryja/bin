@@ -93,15 +93,16 @@ public final class HwioServer {
       System.out.println(list(cameraManager()));
       System.exit(0);
     }
-    if (args.length >= 5 && args[0].equals(Sensors.NAME)) {
+    // Each run's id, second, is for the phone's crash log alone: `abortCause` in phoneServer.ts finds the run by it.
+    if (args.length >= 6 && args[0].equals(Sensors.NAME)) {
       watchStdin();
       Looper.prepareMainLooper();
       applyWorkarounds();
       Map<String, String> kinds = new HashMap<>();
-      for (int i = 5; i < args.length; i++) kinds.put(args[i].substring(0, args[i].indexOf('=')), args[i].substring(args[i].indexOf('=') + 1));
-      Sensors.run(Long.parseLong(args[1]), args[2].equals("once"), args[3], args[4].equals("lift"), kinds);
+      for (int i = 6; i < args.length; i++) kinds.put(args[i].substring(0, args[i].indexOf('=')), args[i].substring(args[i].indexOf('=') + 1));
+      Sensors.run(Long.parseLong(args[2]), args[3].equals("once"), args[4], args[5].equals("lift"), kinds);
     }
-    if (args.length == 5 && args[0].equals(Still.NAME)) {
+    if (args.length == 6 && args[0].equals(Still.NAME)) {
       // Stdout carries the photo alone: what the shims print goes with the errors.
       System.setOut(System.err);
       watchStdin();
@@ -390,6 +391,26 @@ public final class HwioServer {
 
   /** What else to free on the way out, like {@link #OPEN}: a mirrored screen's display. */
   static final List<Runnable> ON_EXIT = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+  /**
+   * Runs {@code open} once another app lets go of camera {@code id}, saying on stderr that {@code names} waits to {@code start}, and when the wait is over ({@code SERVER.busy} in core.ts).
+   * - Android refuses a shell process the camera while a foreground app has it ("Higher-priority client", measured on the Pixel 5a), so hwio never takes it back, only waits.
+   */
+  static void whenFree(CameraManager manager, String id, Handler handler, String names, String start, Runnable open) {
+    System.err.println(names + " camera in use by another app; " + start + " when it lets go");
+    manager.registerAvailabilityCallback(new CameraManager.AvailabilityCallback() {
+      private boolean over;
+
+      @Override
+      public void onCameraAvailable(String available) {
+        if (!available.equals(id) || over) return;
+        over = true;
+        manager.unregisterAvailabilityCallback(this);
+        System.err.println(names + " camera let go by the other app");
+        open.run();
+      }
+    }, handler);
+  }
 
   /** Closes every open camera and runs {@link #ON_EXIT}, then exits. Left to process death, the camera service frees them only once it notices, and the server replacing this one meanwhile got "too many cameras open" (ERROR_MAX_CAMERAS_IN_USE, measured on the Pixel 5a); close() tells it at once. */
   static void exit(int code) {
@@ -875,7 +896,7 @@ public final class HwioServer {
     /** Waiting for another app to let go of this camera (`open`). */
     volatile boolean waiting;
 
-    /** Opens this camera, or, while another app holds it, opens it once that app lets go: Android refuses a shell process the camera while a foreground app has it ("Higher-priority client", measured on the Pixel 5a), so hwio never takes it back, only waits. */
+    /** Opens this camera, or, while another app holds it, opens it once that app lets go ({@link HwioServer#whenFree}). */
     void open(CameraManager manager, Handler handler, CountDownLatch opened) throws Exception {
       String names = outputs.stream().map(output -> output.name).collect(java.util.stream.Collectors.joining("+"));
       try {
@@ -913,20 +934,14 @@ public final class HwioServer {
     private void awaitFree(CameraManager manager, Handler handler, CountDownLatch opened, String names) {
       if (waiting) return;
       waiting = true;
-      System.err.println(names + " camera in use by another app; starting when it lets go");
-      manager.registerAvailabilityCallback(new CameraManager.AvailabilityCallback() {
-        @Override
-        public void onCameraAvailable(String available) {
-          if (!available.equals(id) || !waiting) return;
-          waiting = false;
-          manager.unregisterAvailabilityCallback(this);
-          try {
-            open(manager, handler, opened);
-          } catch (Exception e) {
-            fail(1, names + " camera: " + e);
-          }
+      whenFree(manager, id, handler, names, "starting", () -> {
+        waiting = false;
+        try {
+          open(manager, handler, opened);
+        } catch (Exception e) {
+          fail(1, names + " camera: " + e);
         }
-      }, handler);
+      });
     }
 
     /** What runs the streams; null while one session gives way to another, when settings wait for the next to take them. */

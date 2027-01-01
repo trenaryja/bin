@@ -5,7 +5,21 @@ import type { Log } from './log'
 import type { readVerbs } from './reading'
 import { settled } from './reconcile'
 import { groupKey } from './recover'
-import type { FeedState, FeedStatus, SessionStatus } from './status'
+import { type FeedState, type FeedStatus, isBusy, type SessionStatus } from './status'
+
+/** Resolves once `over` holds, judged at each change `listeners` hears, or `signal` aborts. */
+const until = (listeners: Set<() => void>, over: () => boolean, signal: AbortSignal) =>
+	new Promise<void>((done) => {
+		const check = () => {
+			if (!signal.aborted && !over()) return
+			listeners.delete(check)
+			signal.removeEventListener('abort', check)
+			done()
+		}
+		listeners.add(check)
+		signal.addEventListener('abort', check)
+		check()
+	})
 
 /** The verbs that change a session's cameras while they stream. */
 export const cameraVerbs = ({
@@ -64,9 +78,10 @@ export const cameraVerbs = ({
 		changed()
 		return status()
 	},
-	/** One full-sensor photo from `feed`'s lens, which streams on, held as by a reader until the photo is over; one still starting is waited for. */
+	/** One full-sensor photo from `feed`'s lens, which streams on, held as by a reader until the photo is over; one still starting is waited for, and so, for twice `patienceMs` at most, is one whose camera another app has. */
 	photo: async ({ phone, stream }: Feed, asked: Omit<PhotoArgs, 'stream'> & { log: Log; signal: AbortSignal }) => {
 		const feed = { phone, stream }
+		const isWaiting = () => isBusy(feeds.get(feedName(feed)))
 		const assertState = (...taken: FeedState[]) => {
 			const { state = 'off', error } = feeds.get(feedName(feed)) ?? {}
 			if (groupOf(stream) !== 'camera' || !taken.includes(state))
@@ -75,9 +90,15 @@ export const cameraVerbs = ({
 				)
 		}
 		// Before it is read, which would start a lens that is off.
-		assertState('starting', 'live')
+		if (!isWaiting()) assertState('starting', 'live')
+		const startMs = performance.now()
+		const over = AbortSignal.any([asked.signal, AbortSignal.timeout(2 * asked.patienceMs)])
 		return readWhile(feed, async () => {
 			await settled(feeds, listeners, [feedName(feed)])
+			while (isWaiting() && !over.aborted) {
+				await until(listeners, () => !isWaiting(), over)
+				await settled(feeds, listeners, [feedName(feed)])
+			}
 			assertState('live')
 			const take = groups.get(groupKey(phone, groupOf(stream)))?.runner.photo
 			if (!take)
@@ -85,7 +106,9 @@ export const cameraVerbs = ({
 					`no photo from ${feedSpec(feed)}: a computer's camera gives none, \`hwio snap ${feedSpec(feed)}\` a frame of its video`,
 				)
 			photos.add(feed)
-			return take({ ...asked, stream }).finally(() => photos.delete(feed))
+			// Half of the time left, as it was half of the whole.
+			const patienceMs = Math.max(0, Math.round(asked.patienceMs - (performance.now() - startMs) / 2))
+			return take({ ...asked, stream, patienceMs }).finally(() => photos.delete(feed))
 		})
 	},
 })

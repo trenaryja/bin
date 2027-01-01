@@ -37,8 +37,8 @@ import { tsDemuxer } from './mpegts'
 import { oneOf } from './oneOf'
 import { startSession } from './session'
 import { asksAny, parseRates, passMsOf, READINGS_OPTION, SENSORS } from './signals'
-import { formatEvent, type SessionStatus } from './status'
-import { heldBy, photoOf } from './still'
+import { type FeedStatus, formatEvent, isBusy, type SessionStatus } from './status'
+import { BUSY_STEP, heldBy, photoOf } from './still'
 import { toolPath } from './tools'
 
 const statusIn = ({ feeds }: SessionStatus, feed: Feed) =>
@@ -100,7 +100,7 @@ const openFeed = async (
 		const status = () => controlSession(port)
 		if (tell) void tellReader(feed, status, { log, signal }).catch(() => {})
 		const body = streamFromSession(port, feed, { sound, readings: along }, signal)
-		return { body, status, close: () => body.then((video) => video.cancel()).catch(() => {}) }
+		return { body, status, shared: true, close: () => body.then((video) => video.cancel()).catch(() => {}) }
 	}
 	const stream = parseStreamOptions(options, AUTO)
 	const carried = parseRates(along)
@@ -115,6 +115,7 @@ const openFeed = async (
 	return {
 		body,
 		status: session.status,
+		shared: false,
 		close: async () => {
 			await body.then((video) => video.cancel()).catch(() => {})
 			await session.close()
@@ -124,8 +125,7 @@ const openFeed = async (
 }
 
 /** Whether `feed`'s picture is worth keeping yet: its camera's exposure settled, or a backup's shows in its place. Throws why it never will be. */
-const isSettled = async (feed: Feed, status: () => SessionStatus | Promise<SessionStatus>) => {
-	const { state, error, settled, showing } = statusIn(await status(), feed) ?? {}
+const isSettled = (feed: Feed, { state, error, settled, showing }: Partial<FeedStatus> = {}) => {
 	if (state === 'failed') throw new Error(error)
 	return Boolean(settled ?? showing) || (state === 'live' && groupOf(feed.stream) !== 'camera')
 }
@@ -326,6 +326,24 @@ const heldTo = (devices: Devices, within: Within): Devices => ({
 	},
 })
 
+/** Follows a feed's status for whether another app has its camera, returned: while one does, that is the step told to `onStep`, in place of `first`, and the feed's own word for it goes once to `log`. */
+const busyTeller = (first: string, { onStep, log }: { onStep: Within['onStep']; log?: Log }) => {
+	let busy = false
+	return (status?: FeedStatus) => {
+		const was = busy
+		busy = isBusy(status)
+		if (busy !== was) onStep(busy ? BUSY_STEP : first)
+		if (busy && !was && status?.error) log?.(status.error)
+		return busy
+	}
+}
+
+/** What a picture's timeout says: what it was still at, and the repair, `otherwise` unless another app has the camera. */
+const pictureLate =
+	({ what, timeoutS, otherwise }: { what: string; timeoutS: number; otherwise: string }) =>
+	(step: string) =>
+		`no ${what} within ${timeoutS} s, still ${step}${step === BUSY_STEP ? ': close that app, or raise --timeout' : otherwise}`
+
 /** `hwio snap <device>:sensors`: one pass of its readings on stdout, within `timeout` seconds besides the pass's own `--every` wait. */
 export const snapReadings = async (device: string, timeout: string, setup: PipeSetup) => {
 	const { timeoutS } = parseTimeout(timeout)
@@ -351,16 +369,27 @@ export const snapFeed = async (
 	if (isAudio(feed.stream)) throw new Error(`snap takes a picture feed (a camera, lens or screen), not ${feed.stream}`)
 	const known = oneOf('--format', format, SNAP_FORMATS.frame, SNAP_OPTIONS.format.help)
 	const { timeoutS, patienceMs } = parseTimeout(timeout)
-	const late = (step: string) =>
-		`no frame from ${feedSpec(feed)} within ${timeoutS} s, still ${step} — \`hwio ls\` shows why, or raise --timeout`
-	await printTaken({ timeoutS, first: 'waiting for a frame', late }, async (within) => {
+	const late = pictureLate({
+		what: `frame from ${feedSpec(feed)}`,
+		timeoutS,
+		otherwise: ' — `hwio ls` shows why, or raise --timeout',
+	})
+	const first = 'waiting for a frame'
+	await printTaken({ timeoutS, first, late }, async (within) => {
 		const signal = within.deadline
-		const patience = AbortSignal.timeout(patienceMs)
+		const endMs = performance.now() + 2 * patienceMs
 		const done = new AbortController()
 		const reading = AbortSignal.any([signal, done.signal])
 		const limited = { ...setup, devices: heldTo(setup.devices, within) }
-		const { body, status, close } = await openFeed(feed, limited, { signal: reading })
-		const ready = async () => (await isSettled(feed, status)) || patience.aborted
+		const { body, status, shared, close } = await openFeed(feed, limited, { signal: reading })
+		// This process's own session logs the phone's word itself.
+		const tellBusy = busyTeller(first, { onStep: within.onStep, log: shared ? setup.log : undefined })
+		let freeMs = performance.now()
+		const ready = async () => {
+			const now = statusIn(await status(), feed)
+			if (tellBusy(now)) freeMs = performance.now()
+			return isSettled(feed, now) || performance.now() > (freeMs + endMs) / 2
+		}
 		return heldUntil(body, { stream: feed.stream, ready, signal: reading })
 			.then(({ held, earlyS }) => decodeFrame(held, { format: known, earlyS, signal }))
 			.finally(() => {
@@ -382,11 +411,21 @@ export const snapPhoto = async (
 	const turned = orient ?? session?.orient[feed.phone] ?? options.orient
 	const { args, take } = photoOf(feed, devices.driverOf(feed.phone), { format, orient: turned, patienceMs })
 	const streamed = session && heldBy(feed, session, port)
-	const late = (step: string) => `no photo from ${feedSpec(feed)} within ${timeoutS} s, still ${step}: raise --timeout`
+	const late = pictureLate({ what: `photo from ${feedSpec(feed)}`, timeoutS, otherwise: ': raise --timeout' })
 	const first = streamed ? 'waiting for it from the running `hwio up`' : 'finding the phone'
-	await printTaken({ timeoutS, first, late }, ({ deadline: signal, onStep }) =>
-		streamed ? photoFromSession(port, feed.phone, args, { log, signal }) : take({ ...args, log, signal, onStep }),
-	)
+	await printTaken({ timeoutS, first, late }, async ({ deadline: signal, onStep }) => {
+		if (!streamed) return take({ ...args, log, signal, onStep })
+		const over = new AbortController()
+		const tellBusy = busyTeller(first, { onStep, log })
+		const following = async () => {
+			while (!signal.aborted && !over.signal.aborted) {
+				tellBusy(statusIn(await controlSession(port), feed))
+				await Bun.sleep(100)
+			}
+		}
+		void following().catch(() => {})
+		return photoFromSession(port, feed.phone, args, { log, signal }).finally(() => over.abort())
+	})
 }
 
 export const watchEvents = async (port: number, json: boolean) => {

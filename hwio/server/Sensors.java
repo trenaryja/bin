@@ -41,7 +41,7 @@ import javax.crypto.Cipher;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * {@code HwioServer sensors <every ms> <once|loop> <rest ms|off> <lift|keep> [<kind>=<ms|off>…]}: every sensor the phone has, a line an event on stdout, {@code <type>\t<name>\t<1|0>\t<ns>\t<value>,…}.
+ * {@code HwioServer sensors <id> <every ms> <once|loop> <rest ms|off> <lift|keep> [<kind>=<ms|off>…]}: every sensor the phone has, a line an event on stdout, {@code <type>\t<name>\t<1|0>\t<ns>\t<value>,…}.
  * - {@code type} is Android's ({@code android.sensor.light}), {@code name} the part's own, 1 marks the sensor Android gives by default for its type, {@code values} are {@code SensorEvent.values} as they come.
  * - {@code ns} is the event's own time on the boot clock, which {@link HwioServer#clock} lets hwio map onto its own.
  * - A sensor runs at its kind's rate ({@code light=5000}; {@code battery} for what is paired, {@code location} for where the phone is), else at the rest's; off, it isn't run.

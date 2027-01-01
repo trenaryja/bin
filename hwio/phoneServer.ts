@@ -86,13 +86,20 @@ export const assertFree = async (
 /** The code the phone's shell exits with once SIGABRT ended the server, 128 + 6, printing a bare "Aborted". */
 export const ABORTED = 134
 
+/** What run `id`'s last report in a phone's crash log, as `logcat -v raw` prints it, says it aborted for. */
+const abortMessage = (crashLog: string, id: string) => {
+	// A stream's run has its id first; one that does one thing, after its verb.
+	const ran = new RegExp(`${SERVER.main} (?:[a-z]+ )?${id} `)
+	const report = crashLog.split(/^\*{3}(?: \*{3})+$/m).findLast((text) => ran.test(text))
+	// Several lines where Java's runtime aborts: what was wrong, then the calls it came from.
+	return /^Abort message: '([\s\S]*?)'\r?$/m.exec(report ?? '')?.[1]?.replaceAll(/\s+/g, ' ')
+}
+
 /** Why native code on the phone at `serial` ended run `id`'s server with SIGABRT, from the phone's crash log: no Java handler sees it. */
 export const abortCause = async (serial: string, id: string, signal?: AbortSignal) => {
 	const crashLog = ['adb', '-s', serial, 'logcat', '-b', 'crash', '-d']
 	const printed = await adbText([...crashLog, '-v', 'raw'], signal).catch(() => '')
-	const report = printed.split(/^\*{3}(?: \*{3})+$/m).findLast((text) => text.includes(`${SERVER.main} ${id} `))
-	// Several lines where Java's runtime aborts: what was wrong, then the calls it came from.
-	const cause = /^Abort message: '([\s\S]*?)'\r?$/m.exec(report ?? '')?.[1]?.replaceAll(/\s+/g, ' ')
+	const cause = abortMessage(printed, id)
 	return `hwio's server on the phone aborted: ${cause ?? `its crash log doesn't say why (\`${crashLog.join(' ')}\`)`}`
 }
 
@@ -109,7 +116,7 @@ export const serverCommand = (serial: string, id: string, args: string[]) => [
 	...args,
 ]
 
-/** A server run that does one thing and ends: `command` starts it with its arguments, `end` takes its jars off the phone. */
+/** A server run that does one thing and ends: `command` starts it with the arguments `args` gives for its id, `aborted` says why it did (`abortCause`), `end` takes its jars off the phone. */
 export const ownRun = async (serial: string, runs: Set<string>, { signal, cleanup }: Bounds = {}) => {
 	const id = runId()
 	let ended: Promise<void> | undefined
@@ -123,5 +130,9 @@ export const ownRun = async (serial: string, runs: Set<string>, { signal, cleanu
 		await end()
 		throw error
 	})
-	return { command: (args: string[]) => serverCommand(serial, id, args), end }
+	return {
+		command: (args: (id: string) => string[]) => serverCommand(serial, id, args(id)),
+		aborted: () => abortCause(serial, id, signal),
+		end,
+	}
 }
