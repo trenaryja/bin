@@ -7,7 +7,7 @@ import { ffmpegArgs, PACKED } from './ffmpeg'
 import { linux } from './linux'
 import { mac } from './mac'
 import { processGroup, streamFrom, type StreamRun } from './processGroup'
-import { type Asker, asker, polled, type Signal, sourcesOf, systemSignals } from './signals'
+import { type Asker, asker, numbered, polled, type Signal, slug, sourcesOf, systemSignals } from './signals'
 import { area, longShort, scaledBitrate } from './steer'
 import { toolPath } from './tools'
 import { windows } from './windows'
@@ -46,23 +46,16 @@ const platform = () => {
 	return load()
 }
 
-const slug = (label: string) =>
-	label
-		.toLowerCase()
-		.replaceAll(/\b(?:camera|microphone)\b|\((?:r|tm)\)|['’]/g, '')
-		.replaceAll(/[^a-z0-9]+/g, '-')
-		.replaceAll(/^-|-$/g, '')
-
 /** Each source under the stream name hwio gives it: screens by number, the main one plain `screen`; the whole sound, listed first, plain `sound`; any other by its own name (`mic-macbook-pro`, `sound-music`), a second of the same name numbered. */
 export const nameSources = (sources: readonly Source[]) => {
-	const taken = new Map<Stream, number>()
-	return sources.map((source) => {
-		const isPlain = source.kind === SCREEN || (source.kind === SOUND && !taken.has(SOUND))
-		const base = isPlain ? source.kind : [source.kind, slug(source.label)].filter(Boolean).join('-')
-		const count = (taken.get(base) ?? 0) + 1
-		taken.set(base, count)
-		return { ...source, name: count === 1 ? base : `${base}-${count}` }
-	})
+	const wholeSound = sources.findIndex(({ kind }) => kind === SOUND)
+	return numbered(
+		sources.map((source, index) => {
+			const isPlain = source.kind === SCREEN || index === wholeSound
+			const words = source.label.toLowerCase().replaceAll(/\b(?:camera|microphone)\b|\((?:r|tm)\)|['’]/g, '')
+			return { ...source, name: isPlain ? source.kind : [source.kind, slug(words)].filter(Boolean).join('-') }
+		}),
+	)
 }
 
 type Bound = Pick<StreamOptions, 'width' | 'height' | 'fps'>

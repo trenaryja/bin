@@ -3,6 +3,7 @@ import { cpus, freemem, loadavg, totalmem } from 'node:os'
 import * as R from 'remeda'
 import { z } from 'zod'
 import { pause } from './driver'
+import { heads } from './shaped'
 import type { OptionShape } from './steer'
 import { systemMs, TIME_OPTION, type TrueClock } from './time'
 
@@ -102,9 +103,7 @@ const ruleOf =
 		const name = bare(asked)
 		return R.firstBy(
 			named.filter(([head]) =>
-				head.endsWith(ALONE)
-					? head === `${name}${ALONE}`
-					: name === head || name.startsWith(`${head}.`) || name.replace(NUMBER, '') === head,
+				head.endsWith(ALONE) ? head === `${name}${ALONE}` : heads(head, name) || name.replace(NUMBER, '') === head,
 			),
 			[([head]) => head.length, 'desc'],
 		)
@@ -181,9 +180,9 @@ export const asker = (rates: Rates) => {
 		}
 		return { wanted: everyMs !== Infinity, due }
 	}
-	const part = (...heads: string[]) =>
+	const part = (...prefixes: string[]) =>
 		paced(
-			heads.flatMap((head) => [
+			prefixes.flatMap((head) => [
 				rate(head),
 				...rates.named.filter(([name]) => name.startsWith(`${head}.`)).map(([name]) => rate(name)),
 			]),
