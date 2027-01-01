@@ -263,7 +263,13 @@ describe('menu', () => {
 		state: 'failed',
 		error: 'no tele camera on this phone',
 	} as const
-	const hot = { battery: 79, charging: false, temperatureC: 38.8, thermal: 'severe' } as const
+	const hot = {
+		battery: 79,
+		charging: false,
+		temperatureC: 38.8,
+		thermal: 'serious',
+		'thermal.native': 'severe',
+	} as const
 	test('the menu is a phone × stream grid with health, and names the cursor feed', () =>
 		expect(
 			menuLines(
@@ -273,11 +279,11 @@ describe('menu', () => {
 				false,
 			),
 		).toEqual([
-			'  my-phone    ● back 1080p60   ○ front          ○ mic            ○ tele           ↻90      79% 38.8°C severe',
+			'  my-phone    ● back 1080p60   ○ front          ○ mic            ○ tele           ↻90      79% 38.8°C serious',
 			'  desk-phone  ○ back           ○ front          ✕ mic            ⊘ tele           ↻auto',
 			'',
 			'  ←↑↓→ move · space toggle · r rotate · q quit · desk-phone mic: retrying: phone asleep',
-			'  ⚠ my-phone: thermal severe: Android throttles the camera (fps drops) — cool it, plug it in, or turn a feed off',
+			'  ⚠ my-phone: thermal serious: Android throttles the camera (fps drops) — cool it, plug it in, or turn a feed off',
 		]))
 })
 

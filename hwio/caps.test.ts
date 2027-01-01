@@ -3,7 +3,6 @@ import { ceilingKey, stepDownOverloaded } from './caps'
 import { parseStreamOptions } from './core'
 import { recoverFeeds, tick } from './recover'
 import { defaults, enqueue, rig } from './recover.rig'
-import type { THERMAL } from './status'
 
 describe('a set its hardware refused', () => {
 	test('steps one of its own sizes down, remembered at once, and asks no more from then on, climbing included', () => {
@@ -44,8 +43,14 @@ describe('a set its hardware refused', () => {
 	test('refused at thermal severe or worse, holds only until the phone cools to none, then retries once', async () => {
 		const { recovery, saved, restarts, logs } = rig('auto', [30], 0)
 		recovery.ceilings.clear()
-		let thermal: (typeof THERMAL)[number] = 'critical'
-		recovery.health = () => ({ battery: 100, charging: true, temperatureC: 40, thermal })
+		let thermal: 'none' | 'critical' = 'critical'
+		recovery.health = () => ({
+			battery: 100,
+			charging: true,
+			temperatureC: 40,
+			thermal: thermal === 'none' ? 'nominal' : 'critical',
+			'thermal.native': thermal,
+		})
 		const camera = {
 			width: 4032,
 			height: 3024,

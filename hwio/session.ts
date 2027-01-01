@@ -157,7 +157,7 @@ const groupOptions =
 		const steered = recovery.cap(phone, running, { ...options(phone), orient: orientOf(phone) }, hold)
 		if (hold)
 			log(
-				`${SCREEN} starts at thermal ${health.of(phone)?.thermal} beside ${beside.map(({ stream }) => stream).join('+')}; held to at most ${steered.fps} fps, ${Math.max(steered.width, steered.height)}x${Math.min(steered.width, steered.height)}, back up once below severe for ${COOL_HOLD_MS / 1000} s`,
+				`${SCREEN} starts at thermal ${health.of(phone)?.thermal} beside ${beside.map(({ stream }) => stream).join('+')}; held to at most ${steered.fps} fps, ${Math.max(steered.width, steered.height)}x${Math.min(steered.width, steered.height)}, back up once below serious for ${COOL_HOLD_MS / 1000} s`,
 				{ phone },
 			)
 		return { ...recovery.route(phone, running, steered), held: beside }

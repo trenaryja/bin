@@ -18,7 +18,7 @@ import { type Feed, feedName, type Group, groupOf, type Stream, type StreamOptio
 import type { Chosen } from './driver'
 import { growsThroughRelay, MEMORY_SAMPLES, slope } from './growth'
 import type { Ceiling } from './remembered'
-import { type FeedStatus, startAgain, THERMAL } from './status'
+import { type FeedStatus, SHARED_THERMAL, startAgain } from './status'
 import type { Prefer } from './steer'
 import { type Cap, climbOne, climbs, COOL_HOLD_MS, directCollapsed, nextStep, stepTo } from './thermal'
 import { ANSWER_MS, FEED_STALL_MS, HOLDS_RATE, SHORTFALL_MS, watchShortfall, watchStalls } from './watchFeeds'
@@ -150,7 +150,7 @@ const restartStalled = async (recovery: Recovery, feed: Feed) => {
 		stepTo(stepped, key, step)
 		stalled.delete(key)
 		log(
-			`${feed.stream} stalled at thermal ${health(feed.phone)?.thermal}; restarting ${group.streams.join('+')} at ${step.fps} fps, ${step.long}x${step.short}, back up once below severe for ${COOL_HOLD_MS / 1000} s`,
+			`${feed.stream} stalled at thermal ${health(feed.phone)?.thermal}; restarting ${group.streams.join('+')} at ${step.fps} fps, ${step.long}x${step.short}, back up once below serious for ${COOL_HOLD_MS / 1000} s`,
 			{ phone: feed.phone },
 		)
 		return group.runner.set(group.streams)
@@ -163,7 +163,7 @@ const restartStalled = async (recovery: Recovery, feed: Feed) => {
 		const hot = read && severe(read) ? ` (thermal ${read.thermal}: cooling may help)` : ''
 		const wait = Math.min((retries.get(feedName(feed))?.wait ?? RETRY_MS / 2) * 2, RETRY_MAX_MS)
 		retries.set(feedName(feed), { at: Date.now() + wait, wait })
-		const error = `stalled again after a restart; the phone won't feed it alongside the rest${hot} — retrying from ${new Date(Date.now() + wait).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} once below thermal severe (or turn it off and on)`
+		const error = `stalled again after a restart; the phone won't feed it alongside the rest${hot} — retrying from ${new Date(Date.now() + wait).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} once below thermal serious (or turn it off and on)`
 		log(`${feed.stream} ${error}`, { phone: feed.phone, level: 'warning' })
 		markFeed(feeds, feed, (status) => {
 			status.state = 'failed'
@@ -247,7 +247,7 @@ export const tick = (recovery: Recovery, enqueue: (what: string, run: () => Prom
 		const step = recovery.stepped.get(key)
 		if (step && climbs(step, !read || severe(read), Date.now())) {
 			climbOne(recovery.stepped, key)
-			recovery.log(`below thermal severe for ${COOL_HOLD_MS / 1000} s; restarting ${streams.join('+')} one step up`, {
+			recovery.log(`below thermal serious for ${COOL_HOLD_MS / 1000} s; restarting ${streams.join('+')} one step up`, {
 				phone,
 			})
 			void enqueue('climbing back after cooling', () => runner.set(streams))
@@ -258,7 +258,7 @@ export const tick = (recovery: Recovery, enqueue: (what: string, run: () => Prom
 			recovery.refusedHot.delete(key)
 			recovery.lifted.add(key)
 			recovery.log(
-				`cooled to thermal none (refused more at ${THERMAL[refusal.thermal]}); restarting ${streams.join('+')} without its ${refusal.long}x${refusal.short} bound`,
+				`cooled to thermal nominal (refused more at ${SHARED_THERMAL[refusal.thermal]}); restarting ${streams.join('+')} without its ${refusal.long}x${refusal.short} bound`,
 				{ phone },
 			)
 			void enqueue('lifting a refusal after cooling', () => runner.set(streams))
@@ -269,7 +269,7 @@ export const tick = (recovery: Recovery, enqueue: (what: string, run: () => Prom
 		recovery.stalled.delete(key)
 		recovery.lifted.add(key)
 		recovery.log(
-			`cooled to thermal ${THERMAL[now]} (capped at ${THERMAL[ceiling.thermal]}); restarting ${streams.join('+')} without its ${ceiling.fps} fps cap`,
+			`cooled to thermal ${SHARED_THERMAL[now]} (capped at ${SHARED_THERMAL[ceiling.thermal]}); restarting ${streams.join('+')} without its ${ceiling.fps} fps cap`,
 			{ phone },
 		)
 		void enqueue('lifting a cap after cooling', () => runner.set(streams))

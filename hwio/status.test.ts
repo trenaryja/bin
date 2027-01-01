@@ -15,7 +15,13 @@ describe('feed status', () => {
 		state: 'retrying',
 		error: 'phone asleep',
 	} as const
-	const hot = { battery: 79, charging: false, temperatureC: 38.8, thermal: 'severe' } as const
+	const hot = {
+		battery: 79,
+		charging: false,
+		temperatureC: 38.8,
+		thermal: 'serious',
+		'thermal.native': 'severe',
+	} as const
 	test('ls lines up each feed with its state', () =>
 		expect(formatSession({ feeds: [live, failing], phones: {}, orient: {} })).toBe(
 			'my-phone back   live 1920x1080 60fps\ndesk-phone mic  retrying: phone asleep',
@@ -48,8 +54,8 @@ describe('feed status', () => {
 			[
 				'my-phone back  live 1920x1080 60fps',
 				'',
-				'my-phone       79% unplugged · 38.8°C · thermal severe',
-				'               ⚠ thermal severe: Android throttles the camera (fps drops) — cool it, plug it in, or turn a feed off',
+				'my-phone       79% unplugged · 38.8°C · thermal serious',
+				'               ⚠ thermal serious: Android throttles the camera (fps drops) — cool it, plug it in, or turn a feed off',
 			].join('\n'),
 		))
 	test('a live feed says the path its frames took, and a learned relay the trade it made', () => {
@@ -105,18 +111,21 @@ test('any powered source counts as charging in a phone’s health, whatever its 
 		charging: true,
 		temperatureC: 28.7,
 		thermal: 'critical',
+		'thermal.native': 'critical',
 	}))
 
 describe('healthWarnings', () => {
-	const cool = { battery: 50, charging: false, temperatureC: 30, thermal: 'light' } as const
+	const cool = { battery: 50, charging: false, temperatureC: 30, thermal: 'fair', 'thermal.native': 'light' } as const
 	test('nothing to say about a cool, charged phone', () => expect(healthWarnings(cool)).toEqual([]))
 	test('a low battery warns only while unplugged', () => {
 		expect(healthWarnings({ ...cool, battery: 15 })).toEqual(['battery 15% and unplugged: plug it in'])
 		expect(healthWarnings({ ...cool, battery: 15, charging: true })).toEqual([])
 	})
 	test('severe heat throttles; emergency shuts the cameras off', () => {
-		expect(healthWarnings({ ...cool, thermal: 'moderate' })).toEqual([])
-		expect(healthWarnings({ ...cool, thermal: 'critical' })[0]).toContain('throttles')
-		expect(healthWarnings({ ...cool, thermal: 'emergency' })[0]).toContain('shutting the cameras off')
+		expect(healthWarnings({ ...cool, thermal: 'fair', 'thermal.native': 'moderate' })).toEqual([])
+		expect(healthWarnings({ ...cool, thermal: 'critical', 'thermal.native': 'critical' })[0]).toContain('throttles')
+		expect(healthWarnings({ ...cool, thermal: 'critical', 'thermal.native': 'emergency' })[0]).toContain(
+			'shutting the cameras off',
+		)
 	})
 })

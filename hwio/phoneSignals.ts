@@ -1,13 +1,11 @@
 import * as R from 'remeda'
 import { adbText } from './adb'
-import { type Asker, type Found, numbered, type Rates, slug, THERMAL_STATES, timedLater } from './signals'
-import { THERMAL } from './status'
+import { type Asker, type Found, numbered, type Rates, slug, timedLater } from './signals'
+import { SHARED_THERMAL, THERMAL } from './status'
 
 /** Android's code for a battery taking charge (`BatteryManager.BATTERY_STATUS_CHARGING`). */
 const CHARGING = 2
 const KB = 1024
-/** Each of Android's `THERMAL` words as the `THERMAL_STATES` word every device says, by Chromium's mapping (`MapToDeviceThermalState`). */
-const SHARED_THERMAL = [0, 1, 1, 2, 3, 3, 3].map((state) => THERMAL_STATES[state])
 
 /** Android's values for a radio reading it doesn't have: `CellInfo.UNAVAILABLE` and `WifiInfo.INVALID_RSSI`. */
 const UNAVAILABLE = 2_147_483_647

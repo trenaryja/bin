@@ -8,7 +8,7 @@ import { floorMisses, type Steer } from './steer'
 import { type Cap, nextStep, type Stepped, stepTo } from './thermal'
 
 /** `health`'s heat as a `THERMAL` index, none if unread. */
-export const heat = (health: PhoneHealth | undefined) => (health ? THERMAL.indexOf(health.thermal) : 0)
+export const heat = (health: PhoneHealth | undefined) => (health ? THERMAL.indexOf(health['thermal.native']) : 0)
 
 /** Whether `health` reads thermal severe or worse, where Android throttles the cameras. */
 export const severe = (health: PhoneHealth | undefined) => heat(health) >= THERMAL.indexOf('severe')
@@ -273,7 +273,7 @@ export const stepDownOverloaded = (
 		remember(recovery)
 	}
 	const until = hot
-		? `while thermal ${read?.thermal}, until it cools to none`
+		? `while thermal ${read?.thermal}, until it cools to nominal`
 		: `from now on (remembered in ${recovery.remembered.where}; remove its refused entry to retry)`
 	recovery.log(`${streams.join('+')}: ${why}; restarting at ${refusalText(bound)} at most, ${until}`, {
 		phone,

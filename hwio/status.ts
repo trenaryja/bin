@@ -13,7 +13,7 @@ import {
 	type Stream,
 } from './core'
 import type { Log } from './log'
-import { type Reading, SENSORS } from './signals'
+import { type Reading, SENSORS, THERMAL_STATES } from './signals'
 
 /** Where a feed stands in a session. `retrying` keeps trying with backoff until it's turned off: a phone asleep, rebooting or off Wi-Fi comes back by itself. `failed` is a request the phone can never meet (a lens it lacks, cameras it can't stream together); turning the feed off and on tries again. `learned` is what the session found best for the feed's set and applies itself (a relay path), until its entry in the learned file is removed. */
 export const FeedStatus = z.object({
@@ -75,13 +75,17 @@ export const startAgain = (
 	return restart()
 }
 
+/** Android's thermal words, coolest first: finer than `THERMAL_STATES`, so what acts on heat compares these. */
 export const THERMAL = ['none', 'light', 'moderate', 'severe', 'critical', 'emergency', 'shutdown'] as const
+/** Each `THERMAL` level as the `THERMAL_STATES` word every device says, by Chromium's mapping (`MapToDeviceThermalState`). */
+export const SHARED_THERMAL = [0, 1, 1, 2, 3, 3, 3].map((state) => THERMAL_STATES[state])
 
 export const PhoneHealth = z.object({
 	battery: z.number(),
 	charging: z.boolean(),
 	temperatureC: z.number(),
-	thermal: z.enum(THERMAL),
+	thermal: z.enum(THERMAL_STATES),
+	'thermal.native': z.enum(THERMAL),
 })
 export type PhoneHealth = z.infer<typeof PhoneHealth>
 
@@ -112,10 +116,17 @@ export const healthOf = (readings: ReadonlyMap<string, Reading['value']>): Phone
 	const battery = readings.get('battery')
 	const charging = readings.get('plugged')
 	const temperature = readings.get('temperature.battery')
-	const thermal = THERMAL.find((word) => word === readings.get('thermal.native'))
+	const native = THERMAL.find((word) => word === readings.get('thermal.native'))
+	const thermal = native && SHARED_THERMAL[THERMAL.indexOf(native)]
 	if (typeof battery !== 'number' || typeof temperature !== 'number' || typeof charging !== 'boolean' || !thermal)
 		return
-	return { battery: Math.round(battery), charging, temperatureC: R.round(temperature, 1), thermal }
+	return {
+		battery: Math.round(battery),
+		charging,
+		temperatureC: R.round(temperature, 1),
+		thermal,
+		'thermal.native': native,
+	}
 }
 
 /** Below this, unplugged, a phone is close to dying: a little above Android's own low-battery warning (15% by default). */
@@ -124,12 +135,12 @@ const LOW_BATTERY = 20
 const HOT = THERMAL.indexOf('severe')
 
 /** What needs a person: a low unplugged battery, or heat that throttles or will stop the cameras. */
-export const healthWarnings = ({ battery, charging, thermal }: PhoneHealth) => [
+export const healthWarnings = ({ battery, charging, thermal, 'thermal.native': native }: PhoneHealth) => [
 	...(battery < LOW_BATTERY && !charging ? [`battery ${battery}% and unplugged: plug it in`] : []),
-	...(THERMAL.indexOf(thermal) >= HOT
+	...(THERMAL.indexOf(native) >= HOT
 		? [
-				THERMAL.indexOf(thermal) >= THERMAL.indexOf('emergency')
-					? `thermal ${thermal}: Android is shutting the cameras off — cool it or turn feeds off`
+				THERMAL.indexOf(native) >= THERMAL.indexOf('emergency')
+					? `thermal ${thermal} (native ${native}): Android is shutting the cameras off — cool it or turn feeds off`
 					: `thermal ${thermal}: Android throttles the camera (fps drops) — cool it, plug it in, or turn a feed off`,
 			]
 		: []),
