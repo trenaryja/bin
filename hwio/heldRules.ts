@@ -1,6 +1,7 @@
 import { messageOf } from '@trenaryja/config'
 import * as R from 'remeda'
-import { optionsOfRule, type Rule } from './config'
+import { controlsOfRule, optionsOfRule, phoneOptionsOfRule, type Rule } from './config'
+import { parseSettings } from './controls'
 import type { Log } from './log'
 import { keepReading, type ReadingsHub } from './readingsHub'
 import { formatTests, judge, readingOf, readsOf, stand, type Standing, type Value } from './rules'
@@ -53,6 +54,8 @@ export const heldRules = ({
 		[when, until].flat().some((condition) => R.keys(condition).some((key) => CLOCKED.has(key))),
 	)
 	const read = (device: string, name: string) => readingOf(values.get(device) ?? new Map(), name).value
+	/** The rules that hold for `device`, in the file's order. */
+	const holding = (device: string) => rules.filter((_, index) => standings.get(device)?.[index]?.since !== undefined)
 
 	const look = () => {
 		clearTimeout(state.timer)
@@ -108,8 +111,12 @@ export const heldRules = ({
 
 	return {
 		/** The options of each rule that holds for `device`, in the file's order: a later one wins (`resolveOptions`). */
-		of: (device: string) =>
-			rules.filter((_, index) => standings.get(device)?.[index]?.since !== undefined).map(optionsOfRule),
+		of: (device: string) => holding(device).map(phoneOptionsOfRule),
+		/** The camera settings the rules that hold for `device` set, a later rule winning setting by setting. */
+		controls: (device: string) => {
+			const set = new Map(holding(device).flatMap((rule) => R.entries(controlsOfRule(rule))))
+			return parseSettings(Array.from(set, ([key, value]) => `${key}=${value}`))
+		},
 		/** Each rule that holds, numbered as `hwio rules` numbers them, with its device, since when, and what it sets. */
 		standing: () =>
 			standings

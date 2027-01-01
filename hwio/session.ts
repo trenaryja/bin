@@ -3,7 +3,7 @@ import { cameraVerbs } from './cameraVerbs'
 import { severe } from './caps'
 import { frameMs, type Latency } from './clock'
 import type { DeviceReadings } from './computed'
-import { controlMemory } from './controls'
+import { controlMemory, type Refusal } from './controls'
 import {
 	AUTO,
 	type Feed,
@@ -108,7 +108,7 @@ const feedNotes = (
 	missesOf: ReturnType<typeof floorMisser>,
 	recovery: ReturnType<typeof recoveryFor>,
 ) => ({
-	settings: ({ phone, stream }: Feed) => settings.of(phone, stream),
+	settings: ({ phone, stream }: Feed) => (groupOf(stream) === 'camera' ? settings.of(phone, stream) : {}),
 	below: ({ phone, stream }: Feed) => missesOf(phone, stream),
 	learned: ({ phone, stream }: Feed) => recovery.learnedOf(phone, stream),
 })
@@ -242,40 +242,65 @@ const groupUpdater =
 		changed()
 		if (state.state !== 'live') return
 
-		if (groupOf(streams[0] ?? MIC) === 'camera') recovery.ran(phone)
 		health.live(phone)
+		if (groupOf(streams[0] ?? MIC) !== 'camera') return
+		recovery.ran(phone)
 		for (const line of settings.replay(phone, streams)) group?.runner.control(line)
 	}
 
-/** What takes up a device's options that change while it streams (a rule starting or ending): `starts` notes what each group starts with, `refresh` restarts the pictures that started under others. Steering and sync take hold as they are, and sound keeps going. */
+/** What takes up a device's options and camera settings that change while it streams (a rule starting or ending): `starts` notes what each group starts with, `refresh` sets its cameras as the rules now hold them and restarts the pictures that started under other options. Steering and sync take hold as they are, and sound keeps going. */
 const optionTaker = ({
+	feeds,
 	groups,
 	options,
+	settings,
 	enqueue,
 	changed,
 }: {
+	feeds: ReadonlyMap<string, FeedStatus>
 	groups: ReadonlyMap<string, { phone: string; group: Group; runner: DeviceGroup; streams: readonly Stream[] }>
+	settings: ReturnType<typeof controlMemory>
 	options: (phone: string) => StreamOptions
 	enqueue: (what: string, run: () => Promise<void>) => Promise<void>
 	changed: () => void
 }) => {
 	const serverSide = (phone: string) => R.omit(options(phone), ['steer', 'sync'])
 	const started = new Map<string, ReturnType<typeof serverSide>>()
+	/** Whether a group shows pictures that started under options that have changed since. */
+	const isStale = ({ phone, group, streams }: { phone: string; group: Group; streams: readonly Stream[] }) =>
+		streams.some((stream) => !isAudio(stream)) && !R.isDeepEqual(started.get(groupKey(phone, group)), serverSide(phone))
 	return {
 		starts: (phone: string, group: Group) => started.set(groupKey(phone, group), serverSide(phone)),
-		refresh: (device: string) =>
+		/** Forgets what `phone`'s cameras refused of `streams`, and sets them as that leaves them. */
+		refused: (phone: string, streams: readonly Stream[], refusal: Refusal) => {
+			const cameras = groups.get(groupKey(phone, 'camera'))
+			for (const line of streams.flatMap((stream) => settings.forget(phone, stream, refusal)))
+				cameras?.runner.control(line)
+			changed()
+		},
+		refresh: (device: string) => {
+			const followed = () => {
+				const cameras = groups.get(groupKey(device, 'camera'))
+				// Cameras about to restart, or starting, are set once live (`replay`): the ones running may refuse what the next take, as background blur at 4K.
+				if (cameras && isStale(cameras)) return
+				const live = (cameras?.streams ?? []).filter(
+					(stream) => feeds.get(feedName({ phone: device, stream }))?.state === 'live',
+				)
+				for (const line of settings.follow(device, live)) cameras?.runner.control(line)
+			}
+			followed()
 			void enqueue('taking up changed options', async () => {
 				changed()
+				followed()
 				const stale = groups
 					.values()
-					.filter(
-						({ phone, group, streams }) =>
-							phone === device &&
-							streams.some((stream) => !isAudio(stream)) &&
-							!R.isDeepEqual(started.get(groupKey(phone, group)), serverSide(phone)),
-					)
+					.filter((running) => running.phone === device && isStale(running))
+					.toArray()
 				await Promise.all(stale.map(({ runner, streams }) => runner.set(streams)))
-			}),
+				// A device may keep its cameras running under the changed options, as a computer does for `orient`.
+				followed()
+			})
+		},
 	}
 }
 
@@ -316,7 +341,7 @@ export const startSession = ({
 	/** The hub the session's `sensors` feeds are read through, listed in its status, and its streaming phones' health and the readings its feeds carry are read through; none, and no health is read (a `snap`). */
 	readings?: Pick<DeviceReadings, 'read' | 'reading' | 'whenMs'>
 	/** The rules the session holds (`heldRules`): judged for each device with a feed; `options` gives a device's with those that hold. */
-	rules?: Pick<HeldRules, 'follow' | 'standing'>
+	rules?: Pick<HeldRules, 'controls' | 'follow' | 'standing'>
 	log: Log
 }) => {
 	const feeds = new Map<string, FeedStatus>()
@@ -327,7 +352,7 @@ export const startSession = ({
 	/** Each phone's orientation where `orient` changed it from its `options`. */
 	const orients = new Map<string, Orient>()
 	const orientOf = (phone: string) => orients.get(phone) ?? options(phone).orient
-	const settings = controlMemory()
+	const settings = controlMemory(rules?.controls)
 	const listeners = new Set<() => void>()
 	const changed = () => {
 		for (const listener of listeners) listener()
@@ -353,7 +378,7 @@ export const startSession = ({
 	const warnFloors = floorWarner(log, missesOf)
 	const update = groupUpdater({ feeds, groups, chosen, settings, warnFloors, health, recovery, changed })
 
-	const taking = optionTaker({ groups, options, enqueue, changed })
+	const taking = optionTaker({ feeds, groups, settings, options, enqueue, changed })
 	const restartGroups = reconciler({
 		feeds,
 		groups,
@@ -369,10 +394,7 @@ export const startSession = ({
 				},
 				log: (line, fields) => log(line, { phone, ...(group !== 'camera' && { stream: group }), ...fields }),
 				onState: (running, state) => update(phone, running, state),
-				onRefused: (running, refusal) => {
-					settings.forget(phone, running, refusal)
-					changed()
-				},
+				onRefused: (running, refusal) => taking.refused(phone, running, refusal),
 				onOverloaded: (running, ran, why) => recovery.overloaded(phone, running, ran, why),
 			}),
 	})

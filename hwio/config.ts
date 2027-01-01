@@ -6,6 +6,7 @@ import * as R from 'remeda'
 import { z } from 'zod'
 import { Signals } from './computed'
 import { COMPUTER } from './computerName'
+import { CONTROLS, parseSettings, type ControlName } from './controls'
 import {
 	AUTO,
 	deviceOf,
@@ -52,6 +53,23 @@ const optionValue = (name: UpOption) => {
 }
 
 const optional = (_: unknown, name: UpOption) => optionValue(name).optional()
+
+/** One camera setting's value as a rule spells it: what `hwio set` takes after `=`, checked by the same parser. */
+const controlValue = (name: ControlName) =>
+	z
+		.string()
+		.superRefine((value, context) => {
+			try {
+				parseSettings([`${name}=${value}`])
+			} catch (error) {
+				context.addIssue({ code: 'custom', message: messageOf(error) })
+			}
+		})
+		.meta({ description: CONTROLS[name].help })
+
+/** Every camera setting a rule can hold, by name. */
+const CONTROL_NAMES = R.keys(CONTROLS)
+const ruleControls = R.mapValues(CONTROLS, (_, name) => controlValue(name).optional())
 
 /** Every `hwio up` option, each optional and checked as above: the flags typed, and the config file's top level. */
 const Options = z.strictObject(R.mapValues(UP_OPTIONS, optional))
@@ -144,10 +162,16 @@ export const ConfigFile = z
 			}),
 		signals: Signals.optional(),
 		rules: z
-			.array(z.strictObject({ ...RuleTiming, ...R.mapValues(R.pick(UP_OPTIONS, PHONE_OPTIONS), optional) }))
+			.array(
+				z.strictObject({
+					...RuleTiming,
+					...R.mapValues(R.pick(UP_OPTIONS, PHONE_OPTIONS), optional),
+					...ruleControls,
+				}),
+			)
 			.optional()
 			.meta({
-				description: `options that hold while a condition on readings is true, per device: \`when\`, \`for\`, \`until\`, then any of ${PHONE_OPTIONS.join(', ')}. Where several hold, a later rule wins, option by option. \`hwio rules\` says which are true now, and why`,
+				description: `options and camera settings that hold while a condition on readings is true, per device: \`when\`, \`for\`, \`until\`, then any of ${PHONE_OPTIONS.join(', ')}, and any camera setting as \`hwio set\` spells it (${CONTROL_NAMES.join(', ')}). Where several hold, a later rule wins, one by one. A held camera setting sets every camera of the device, over \`hwio set\`; when no rule holds it, each goes back to what \`hwio set\` last asked, else its reset. \`hwio rules\` says which are true now, and why`,
 			}),
 	})
 	.superRefine((config, context) => {
@@ -178,7 +202,7 @@ const keysAt = (path: readonly PropertyKey[]) =>
 		: path[0] === 'presets'
 			? PRESET_OPTIONS
 			: path[0] === 'rules'
-				? [...R.keys(RuleTiming), ...PHONE_OPTIONS]
+				? [...R.keys(RuleTiming), ...PHONE_OPTIONS, ...CONTROL_NAMES]
 				: DEVICE_KEYS
 
 /** What belongs where zod found the wrong type: a cause the user can act on, not zod's type name. */
@@ -232,7 +256,7 @@ export const loadConfig = (path: string): ConfigFile => {
 	const checked = ConfigFile.safeParse(json)
 	if (!checked.success)
 		throw new Error(`bad config ${path}:\n${checked.error.issues.map(describeIssue(json)).join('\n')}\n${repair}`)
-	const rules = (checked.data.rules ?? []).map(optionsOfRule)
+	const rules = (checked.data.rules ?? []).map(phoneOptionsOfRule)
 	for (const device of [undefined, ...R.keys(checked.data.devices ?? {})])
 		try {
 			for (const held of [[], ...rules.map((rule) => [rule])])
@@ -245,8 +269,12 @@ export const loadConfig = (path: string): ConfigFile => {
 }
 
 export type Rule = NonNullable<ConfigFile['rules']>[number]
-/** What a rule sets while it holds: its options, without when it holds. */
-export const optionsOfRule = (rule: Rule) => R.pick(rule, PHONE_OPTIONS)
+/** The `hwio up` options a rule sets while it holds. */
+export const phoneOptionsOfRule = (rule: Rule) => R.pick(rule, PHONE_OPTIONS)
+/** The camera settings a rule holds, as it spells them. */
+export const controlsOfRule = (rule: Rule) => R.pick(rule, CONTROL_NAMES)
+/** Everything a rule sets while it holds, options and camera settings, without when it holds. */
+export const optionsOfRule = (rule: Rule) => ({ ...phoneOptionsOfRule(rule), ...controlsOfRule(rule) })
 
 /** Every preset by name: the built-ins, each replaced whole by the file's of the same name. */
 const presetsOf = (config: ConfigFile): Record<string, Preset> => ({ ...BUILT_IN_PRESETS, ...config.presets })

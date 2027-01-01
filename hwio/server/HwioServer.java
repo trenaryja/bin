@@ -978,16 +978,23 @@ public final class HwioServer {
       }
     };
 
+    /** {@code output}'s stream, then every other this camera feeds, comma-separated: whom a setting it refuses or clamps concerns ({@code refusedSetting} in controls.ts). */
+    private String streamsFrom(Output output) {
+      StringBuilder names = new StringBuilder(output.name);
+      for (Output other : outputs) if (other != output) names.append(',').append(other.name);
+      return names.toString();
+    }
+
     /** One {@code set} line's settings for the stream {@code output}: each applied in order, one this camera refuses skipped with its reason, then sent. */
     void set(Output output, long ms, float[] ease, String[] settings) {
       for (String setting : settings) {
         int equals = setting.indexOf('=');
         try {
           if (equals < 1) throw new IllegalArgumentException("expected key=value");
-          controls.set(setting.substring(0, equals), setting.substring(equals + 1), ms, ease, output.turns(), output.size());
+          controls.set(streamsFrom(output), setting.substring(0, equals), setting.substring(equals + 1), ms, ease, output.turns(), output.size());
           System.err.printf("camera %s %s%s%n", id, setting, ms > 0 ? " over " + ms + " ms" : "");
         } catch (RuntimeException e) {
-          System.err.println("ignored " + setting + ": " + e.getMessage());
+          System.err.println("ignored " + setting + " for " + streamsFrom(output) + ": " + e.getMessage());
         }
       }
       controls.step();

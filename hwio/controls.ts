@@ -1,5 +1,7 @@
 /** What `hwio set` can change on a streaming camera, defined once: the CLI's help and completion, the socket's validation and the phone's `set` line all derive from it. */
 
+import * as R from 'remeda'
+
 type Control = {
 	help: string
 	/** What people type -> the phone's canonical form; throws naming the forms it takes. */
@@ -199,67 +201,227 @@ export const parseSettings = (words: readonly string[]): Setting[] =>
 export const setLine = (stream: string, settings: readonly Setting[], ms: number, ease: readonly number[] = [0, 1]) =>
 	`set ${stream} ${Math.round(ms)} ${ease.join(',')} ${settings.map(({ key, wire: value }) => `${key}=${value}`).join(' ')}`
 
-const at = (phone: string, stream: string, key: string) => JSON.stringify([phone, stream, key])
+const at = (...path: readonly string[]) => JSON.stringify(path)
 
-/** What the phone's stderr says of one setting it did not take as asked: `ignored <key>=<wire>: <why>` (refused), or `camera <id> <key> reaches <range>; <wire> clamped to <kept>` (kept: what it applied). Undefined for any other line. */
-export const refusedSetting = (line: string): Refusal | undefined => {
-	const [, key, value] = /^ignored ([\w.-]+)=(\S+): /u.exec(line) ?? []
-	if (key && value) return { key, wire: value }
-	const [, clamped, asked, kept] = /^camera \S+ ([\w.-]+) reaches [^;]*; (\S+) clamped to (\S+)$/u.exec(line) ?? []
-	return clamped && asked && kept ? { key: clamped, wire: asked, kept } : undefined
+/**
+ * What the phone's stderr says of one setting it did not take as asked; undefined for any other line. `<streams>` is the stream it was asked of, then every other one its camera feeds: `front`, or `wide,tele`.
+ * - Refused: `ignored <key>=<wire> for <streams>: <why>`.
+ * - Clamped: `camera <id> <key> reaches <range>; <wire> clamped to <kept> for <streams>`, `kept` being what it applied.
+ */
+export const refusedSetting = (line: string): { stream: string; refusal: Refusal } | undefined => {
+	const refused = /^ignored (?<key>[\w.-]+)=(?<wire>\S+) for (?<streams>[\w,-]+): /u.exec(line)
+	const clamped =
+		/^camera \S+ (?<key>[\w.-]+) reaches [^;]*; (?<wire>\S+) clamped to (?<kept>\S+) for (?<streams>[\w,-]+)$/u.exec(
+			line,
+		)
+	const { key, wire: value, kept, streams } = (refused ?? clamped)?.groups ?? {}
+	const [stream, ...beside] = streams?.split(',') ?? []
+	if (!key || !value || !stream) return
+	return { stream, refusal: { key, wire: value, ...(kept && { kept }), ...(beside.length > 0 && { beside }) } }
 }
 
-/** `wire` is what was asked; `kept`, when the camera clamped it rather than refused, what it applied. */
-export type Refusal = { key: string; wire: string; kept?: string }
+/** Whether `line` answers a setting asked of a phone's camera (taken, refused or clamped): each answer is news, however often it was said before. */
+export const answersSetting = (line: string) =>
+	/^camera \S+ [\w.-]+=\S+(?: over \d+ ms)?$/u.test(line) || refusedSetting(line) !== undefined
+
+/** `wire` is what was asked; `kept`, when the camera clamped it rather than refused, what it applied; `beside`, the other streams that camera feeds. */
+export type Refusal = { key: string; wire: string; kept?: string; beside?: readonly string[] }
 
 /** The unit suffix `parse` reads back, for the settings a clamp can land on. */
 const UNIT: Partial<Record<string, string>> = { zoom: 'x', focus: 'd', wb: 'K' }
 const same = (sent: string, asked: string) => Number(Number(sent).toPrecision(4)) === Number(asked)
+const isAbout = (refusal: Refusal, setting: Setting) =>
+	refusal.kept === undefined ? setting.wire === refusal.wire : same(setting.wire, refusal.wire)
 
-/** Each camera feed's settings, kept so a camera that restarts (a drop, a turn, a lower rate) comes back set the same. Owned by one session. */
-export const controlMemory = () => {
-	/** By phone, stream and setting, oldest ask first: where two lenses of one camera were set, the later ask wins again. */
-	const asked = new Map<string, { phone: string; stream: string; setting: Setting }>()
-	return {
-		/** Remembers camera `phone`'s `stream`'s `settings` and returns the line that sets them over `ms`. */
-		ask: (phone: string, stream: string, settings: readonly Setting[], ms: number) => {
-			for (const setting of settings) {
-				asked.delete(at(phone, stream, setting.key))
-				const reset = isControl(setting.key) ? (controlOf(setting.key).reset ?? 'default') : 'default'
-				if (setting.wire !== reset) asked.set(at(phone, stream, setting.key), { phone, stream, setting })
-			}
-			return setLine(stream, settings, ms)
-		},
-		/** The lines that set `phone`'s just-started `streams` back the way they were asked, at once. */
-		replay: (phone: string, streams: readonly string[]) =>
+/** What is turned off goes first: the phone refuses face priority or background blur while the other is on. */
+const offFirst = (settings: readonly Setting[]) => R.sortBy(settings, ({ wire: value }) => value !== 'off')
+
+/** A camera runs face priority or background blur, not both (`Controls.java` refuses the second while the first is on). */
+const EXCLUDES: Partial<Record<string, ControlName>> = { face: 'blur', blur: 'face' }
+/** The setting that holding `setting` keeps off: its pair, while it is held on and `holds` says nothing of that one. */
+const keptOff = ({ key, wire: value }: Setting, holds: readonly Setting[]) =>
+	value === 'on' && holds.every((held) => held.key !== EXCLUDES[key]) ? EXCLUDES[key] : undefined
+const withKeptOff = (holds: readonly Setting[]): Setting[] => [
+	...holds,
+	...holds
+		.map((setting) => keptOff(setting, holds))
+		.filter(R.isDefined)
+		.map((key) => ({ key, typed: 'off', wire: 'off' })),
+]
+
+/** A clamped ask as the camera kept it; any other as it was. */
+const clampedTo = <T extends Setting>(setting: T, refusal: Refusal): T => {
+	if (!isAbout(refusal, setting)) return setting
+	const kept = String(Number(refusal.kept))
+	return { ...setting, wire: kept, typed: `${kept}${UNIT[refusal.key] ?? ''}` }
+}
+
+type Asked = { phone: string; stream: string; history: (Setting & { at: number })[] }
+/** `history` without the value refused, or with what the camera clamped it to in its place. */
+const withoutRefused = (history: Asked['history'], refusal: Refusal) =>
+	refusal.kept === undefined
+		? history.filter((setting) => !isAbout(refusal, setting))
+		: history.map((setting) => clampedTo(setting, refusal))
+
+const resetOf = (key: Setting['key']) => (isControl(key) ? (controlOf(key).reset ?? 'default') : 'default')
+const isReset = ({ key, wire: value }: Setting) => value === resetOf(key)
+
+type Ask = { stream: string; setting: Setting }
+/** Those of `asks`, oldest first, that change cameras at their defaults: a reset does only after another stream's ask, which may be a lens of the same camera. */
+const effective = (asks: readonly Ask[]) =>
+	asks.filter(
+		({ setting }, index) =>
+			!isReset(setting) ||
+			asks.slice(0, index).some((before) => before.setting.key === setting.key && !isReset(before.setting)),
+	)
+const linesOf = (asks: readonly Ask[]) => asks.map(({ stream, setting }) => setLine(stream, [setting], 0))
+
+/** Each camera feed's settings, kept so a camera that restarts (a drop, a turn, a lower rate) comes back set the same, under what `held` says a phone's rules hold for all its cameras, which wins while held. The streams it is given are camera streams. Owned by one session. */
+export const controlMemory = (held: (phone: string) => readonly Setting[] = () => []) => {
+	/** By phone, stream and setting: each value asked and not refused since its last reset, which comes first; latest last, so a refused one leaves the one before it. */
+	const asked = new Map<string, Asked>()
+	/** Orders asks across streams: where two lenses of one camera were set, the later ask wins again. */
+	let asks = 0
+	/** By phone and stream: the held settings its camera was last told, so a change sends only what differs. */
+	const told = new Map<string, readonly Setting[]>()
+	/** By phone, stream and setting, while a rule holds it: each value the camera refused or clamped, held or asked, by its `wire`. */
+	const answered = new Map<string, Map<string, Refusal>>()
+
+	/** The latest of each setting asked of `streams`, resets included, oldest ask first. */
+	const askedOf = (phone: string, streams: readonly string[]) =>
+		R.sortBy(
 			asked
 				.values()
 				.filter((entry) => entry.phone === phone && streams.includes(entry.stream))
-				.map(({ stream, setting }) => setLine(stream, [setting], 0))
+				.flatMap(({ stream, history }) => history.slice(-1).map((setting) => ({ stream, setting })))
 				.toArray(),
-		/** Drops what `phone`'s `streams` were asked that the camera refused, or keeps what it clamped to instead, unless asked otherwise since. */
-		forget: (phone: string, streams: readonly string[], refusal: Refusal) => {
-			for (const stream of streams) {
-				const id = at(phone, stream, refusal.key)
-				const entry = asked.get(id)
-				if (!entry) continue
-				if (refusal.kept === undefined) {
-					if (entry.setting.wire === refusal.wire) asked.delete(id)
-				} else if (same(entry.setting.wire, refusal.wire)) {
-					const kept = String(Number(refusal.kept))
-					asked.set(id, {
-						...entry,
-						setting: { ...entry.setting, wire: kept, typed: `${kept}${UNIT[refusal.key] ?? ''}` },
-					})
-				}
+			({ setting }) => setting.at,
+		)
+	/** `setting` as `stream`'s status shows it; undefined where the camera refused it. */
+	const shown = (phone: string, stream: string, { key, typed, wire: value }: Setting) => {
+		const answer = answered.get(at(phone, stream, key))?.get(value)
+		if (!answer) return typed
+		return answer.kept === undefined ? undefined : `${Number(answer.kept)}${UNIT[key] ?? ''}`
+	}
+	const resets = (keys: readonly Setting['key'][]) => keys.map((key) => ({ key, typed: 'default', wire: resetOf(key) }))
+	/** What was asked of each stream's `keys`, oldest ask first across them all. */
+	const askedLines = (phone: string, keys: ReadonlyMap<string, readonly string[]>) =>
+		linesOf(
+			effective(askedOf(phone, keys.keys().toArray()).filter((ask) => keys.get(ask.stream)?.includes(ask.setting.key))),
+		)
+	/** What is held on `stream`, less what its camera refused, which leaves what was asked in charge. */
+	const holdingOn = (phone: string, stream: string) =>
+		withKeptOff(held(phone).filter((setting) => shown(phone, stream, setting) !== undefined))
+	const unanswer = (phone: string, streams: readonly string[], keys: readonly string[]) => {
+		for (const stream of streams) for (const key of keys) answered.delete(at(phone, stream, key))
+	}
+	const forgetHeld = (phone: string, stream: string, refusal: Refusal, holding: Setting) => {
+		const id = at(phone, stream, refusal.key)
+		const answers = [holding, asked.get(id)?.history.at(-1)]
+			.filter(R.isDefined)
+			.filter((setting) => isAbout(refusal, setting))
+			.map((setting) => [setting.wire, refusal] as const)
+		answered.set(id, new Map([...(answered.get(id) ?? []), ...answers]))
+		const freed = isAbout(refusal, holding) ? keptOff(holding, held(phone)) : undefined
+		return freed ? askedLines(phone, new Map([stream, ...(refusal.beside ?? [])].map((lens) => [lens, [freed]]))) : []
+	}
+	const forgetAsked = (phone: string, stream: string, refusal: Refusal) => {
+		const id = at(phone, stream, refusal.key)
+		const entry = asked.get(id)
+		if (!entry) return []
+		const history = withoutRefused(entry.history, refusal)
+		const due = history.at(-1)
+		if (due) asked.set(id, { ...entry, history })
+		else asked.delete(id)
+		if (!due || due.at === entry.history.at(-1)?.at) return []
+		// The camera's latest, whichever of its lenses asked it.
+		const lenses = askedOf(phone, [stream, ...(refusal.beside ?? [])]).filter((ask) => ask.setting.key === refusal.key)
+		return linesOf(effective(lenses).slice(-1))
+	}
+	return {
+		/** Remembers camera `phone`'s `stream`'s `settings` and returns the line that sets them over `ms`; one a rule holds is remembered for when it ends, and the line keeps the held value. */
+		ask: (phone: string, stream: string, words: readonly Setting[], ms: number) => {
+			// The last word on a setting is the one that counts, so turning others off first can't change which that is.
+			const settings = new Map(words.map((setting) => [setting.key, setting])).values().toArray()
+			for (const setting of settings) {
+				const id = at(phone, stream, setting.key)
+				answered.get(id)?.delete(setting.wire)
+				const before = isReset(setting)
+					? []
+					: (asked.get(id)?.history.filter(({ wire: value }) => value !== setting.wire) ?? [])
+				asked.set(id, { phone, stream, history: [...before, { ...setting, at: asks++ }] })
 			}
+			const holding = holdingOn(phone, stream)
+			return setLine(
+				stream,
+				offFirst(settings.map((setting) => holding.find(({ key }) => key === setting.key) ?? setting)),
+				ms,
+			)
 		},
-		of: (phone: string, stream: string) =>
-			Object.fromEntries(
-				asked
-					.values()
-					.filter((entry) => entry.phone === phone && entry.stream === stream)
-					.map(({ setting }) => [setting.key, setting.typed]),
-			),
+		/** The lines that set `phone`'s just-started `streams` back the way they were asked, then as its rules hold, at once: what was asked stays where the camera refuses the held value. */
+		replay: (phone: string, streams: readonly string[]) => {
+			const holding = withKeptOff(held(phone))
+			for (const stream of streams) told.set(at(phone, stream), holding)
+			// A restarted camera answers anew: what the last one refused, this one may take.
+			unanswer(phone, streams, R.keys(CONTROLS))
+			return [
+				...linesOf(effective(askedOf(phone, streams))),
+				...(holding.length > 0 ? streams.map((stream) => setLine(stream, offFirst(holding), 0)) : []),
+			]
+		},
+		/**
+		 * The lines that bring `phone`'s running `streams` in line with what its rules now hold, at once.
+		 * - A setting let go is reset on every camera before what was asked of it is set again: lenses share a camera, so one lens's reset must not undo another's ask.
+		 * - A held value replaced by another is let go first, so a camera refusing the new one is left with what was asked.
+		 */
+		follow: (phone: string, streams: readonly string[]) => {
+			const now = withKeptOff(held(phone))
+			const changes = streams.map((stream) => {
+				const before = told.get(at(phone, stream)) ?? []
+				told.set(at(phone, stream), now)
+				const changed = now.filter(({ key, wire: value }) =>
+					before.every((was) => was.key !== key || was.wire !== value),
+				)
+				const released = before.filter(({ key }) => now.every((is) => is.key !== key)).map(({ key }) => key)
+				const replaced = changed.map(({ key }) => key).filter((key) => before.some((was) => was.key === key))
+				unanswer(phone, [stream], [...released, ...changed.map(({ key }) => key)])
+				return { stream, released, replaced, sent: offFirst([...resets(released), ...changed]) }
+			})
+			const lines = (of: (change: (typeof changes)[number]) => readonly Setting[]) =>
+				changes.filter((change) => of(change).length > 0).map((change) => setLine(change.stream, of(change), 0))
+			return [
+				...lines(({ replaced }) => resets(replaced)),
+				...askedLines(phone, new Map(changes.map(({ stream, replaced }) => [stream, replaced]))),
+				...lines(({ sent }) => sent),
+				...askedLines(phone, new Map(changes.map(({ stream, released }) => [stream, released]))),
+			]
+		},
+		/**
+		 * Drops what `phone`'s `stream` was asked that its camera refused, or keeps what it clamped to instead; returns the lines that set the camera as that leaves it.
+		 * - A refused latest ask gives way to the one before it, and the camera's latest ask or reset, by any of its lenses, is sent again: it may have lost that, as one restarted or released by a rule has.
+		 * - What was asked of a setting a rule holds stays as asked, to be tried again once none does; its refusal only shows in `of`.
+		 * - A held face priority or blur the camera refuses gives back what was asked of the other.
+		 */
+		forget: (phone: string, stream: string, refusal: Refusal) => {
+			// Not `holdingOn`: the kept-off one's refusal may come after the hold's own, and must not drop the ask.
+			const holding = withKeptOff(held(phone)).find(({ key }) => key === refusal.key)
+			return holding ? forgetHeld(phone, stream, refusal, holding) : forgetAsked(phone, stream, refusal)
+		},
+		/** The settings `phone`'s `stream` has, as typed: what was asked, under what is held. */
+		of: (phone: string, stream: string) => {
+			const settings = new Map<string, string>()
+			const holds = held(phone)
+			const own = askedOf(phone, [stream]).map((ask) => ask.setting)
+			for (const setting of [...own.filter((ask) => !isReset(ask)), ...holds]) {
+				const text = shown(phone, stream, setting)
+				if (text !== undefined) settings.set(setting.key, text)
+			}
+			// One kept off only to let its pair on is named where it was asked for.
+			for (const setting of holdingOn(phone, stream)) {
+				const off = keptOff(setting, holds)
+				if (off && settings.has(off)) settings.set(off, 'off')
+			}
+			return Object.fromEntries(settings)
+		},
 	}
 }

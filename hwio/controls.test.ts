@@ -59,9 +59,9 @@ describe('controlMemory', () => {
 		const memory = controlMemory()
 		memory.ask('7', 'ultrawide', parseSettings(['flicker=60', 'noise=hq']), 0)
 		memory.ask('7', 'tele', parseSettings(['flicker=50']), 0)
-		const refusal = refusedSetting('ignored flicker=60: camera 0 has no 60 Hz anti-banding')
-		expect(refusal).toEqual({ key: 'flicker', wire: '60' })
-		if (refusal) memory.forget('7', ['ultrawide', 'tele'], refusal)
+		const refused = refusedSetting('ignored flicker=60 for ultrawide,tele: camera 0 has no 60 Hz anti-banding')
+		expect(refused).toEqual({ stream: 'ultrawide', refusal: { key: 'flicker', wire: '60', beside: ['tele'] } })
+		if (refused) memory.forget('7', refused.stream, refused.refusal)
 		expect(memory.of('7', 'ultrawide')).toEqual({ noise: 'hq' })
 		expect(memory.of('7', 'tele')).toEqual({ flicker: '50' })
 		expect(refusedSetting('ignored "set wide": bad line')).toBeUndefined()
@@ -91,7 +91,10 @@ describe('raw request keys', () => {
 		expect(memory.replay('5a', ['wide'])).toEqual([])
 	})
 	test('refusals name dotted keys', () =>
-		expect(refusedSetting('ignored android.edge.mode=9: camera 0 …')).toEqual({ key: 'android.edge.mode', wire: '9' }))
+		expect(refusedSetting('ignored android.edge.mode=9 for back: camera 0 …')).toEqual({
+			stream: 'back',
+			refusal: { key: 'android.edge.mode', wire: '9' },
+		}))
 })
 
 describe('default and clamps', () => {
@@ -107,9 +110,9 @@ describe('default and clamps', () => {
 	test('remembers what the camera clamped to, not what was typed', () => {
 		const memory = controlMemory()
 		memory.ask('5a', 'wide', parseSettings(['ev=270.9371383361489']), 0)
-		const clamp = refusedSetting('camera 0 ev reaches -3-3 stops; 270.9 clamped to 3')
-		expect(clamp).toEqual({ key: 'ev', wire: '270.9', kept: '3' })
-		if (clamp) memory.forget('5a', ['wide'], clamp)
+		const clamp = refusedSetting('camera 0 ev reaches -3-3 stops; 270.9 clamped to 3 for wide')
+		expect(clamp).toEqual({ stream: 'wide', refusal: { key: 'ev', wire: '270.9', kept: '3' } })
+		if (clamp) memory.forget('5a', clamp.stream, clamp.refusal)
 		expect(memory.of('5a', 'wide')).toEqual({ ev: '3' })
 		expect(memory.replay('5a', ['wide'])).toEqual(['set wide 0 0,1 ev=3'])
 	})

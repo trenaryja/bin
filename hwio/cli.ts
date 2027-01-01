@@ -378,8 +378,8 @@ const set = async (
 	const words = [...R.keys(before?.settings ?? {}).map((key) => `${key}=default`), ...typed]
 	await Promise.try(() => parseSettings(words)).catch((error: unknown) => usageError(messageOf(error)))
 	if (!feed) return
-	const { feeds } =
-		words.length > 0 ? await adjustSession(values.port, feedSpec(feed), words, ms) : await controlSession(values.port)
+	const asked = { settings: words, ms, log: textLog }
+	const { feeds } = await (words.length > 0 ? adjustSession(values.port, feed, asked) : controlSession(values.port))
 	const own = feeds.find((candidate) => feedSpec(candidate.feed) === feedSpec(feed))
 	for (const [key, value] of R.entries(own?.settings ?? {})) console.log(`${key}=${value}`)
 }

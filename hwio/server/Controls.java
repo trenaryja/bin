@@ -99,6 +99,8 @@ final class Controls {
   private final String id;
   private final CameraCharacteristics c;
   private final int fps;
+  /** Who asked for the setting being set. */
+  private String streams;
 
   private final Ease zoom;
   private Ease ev, iso, shutter, focus, mired, pointX, pointY;
@@ -137,8 +139,9 @@ final class Controls {
     return zoom == null ? 1 : zoom.now;
   }
 
-  /** Sets {@code key} to {@code value}, reached over {@code ms} along {@code ease} where it's a number; the line logged. */
-  void set(String key, String value, long ms, float[] ease, int turns, Size frame) {
+  /** Sets {@code key} to {@code value}, reached over {@code ms} along {@code ease} where it's a number; one refused throws and changes nothing. {@code streams}: who asked ({@code HwioServer.Device.streamsFrom}), for a clamp's line to name. */
+  void set(String streams, String key, String value, long ms, float[] ease, int turns, Size frame) {
+    this.streams = streams;
     switch (key) {
       case "zoom": {
         if (zoom == null) throw refused("has no zoom");
@@ -235,8 +238,10 @@ final class Controls {
       }
       case "torch": {
         if (!value.equals("off") && !Boolean.TRUE.equals(c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE))) throw refused("has no torch");
+        // First, since it may refuse.
+        Integer level = value.equals("on") || value.equals("off") ? null : Integer.valueOf(torchLevel(Double.parseDouble(value)));
         torch = !value.equals("off");
-        torchLevel = value.equals("on") || value.equals("off") ? null : torchLevel(Double.parseDouble(value));
+        torchLevel = level;
         break;
       }
       case "stabilize": {
@@ -325,7 +330,6 @@ final class Controls {
   }
 
   private void whiteBalance(String value, long ms, float[] ease) {
-    awbLock = false;
     if (value.equals("auto") || value.equals("lock")) {
       if (value.equals("lock") && !Boolean.TRUE.equals(c.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE)))
         throw refused("can't lock white balance");
@@ -337,6 +341,7 @@ final class Controls {
     int preset = Arrays.asList(PRESETS).indexOf(value);
     if (preset >= 0) {
       awbMode = offered(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES, PRESET_MODES[preset], value + " white balance");
+      awbLock = false;
       mired = null;
       return;
     }
@@ -346,6 +351,7 @@ final class Controls {
       double target = 1e6 / clamp("wb", kelvin, range.getLower(), range.getUpper(), "K");
       // From auto, there's no temperature to ease from: it starts where it's going.
       mired = moving(mired, target, false, target, ms, ease);
+      awbLock = false;
       return;
     }
     // Without a color-temperature control, the preset nearest in mireds, the scale eyes see warmth on evenly.
@@ -358,6 +364,7 @@ final class Controls {
     System.err.printf("camera %s has no kelvin white balance (needs Android 16 and its camera's support); %sK takes the nearest preset, %s (%dK)%n",
         id, value, PRESETS[nearest], PRESET_KELVIN[nearest]);
     awbMode = PRESET_MODES[nearest];
+    awbLock = false;
     mired = null;
   }
 
@@ -459,7 +466,7 @@ final class Controls {
   private double clamp(String key, double value, double low, double high, String unit) {
     double kept = Math.max(low, Math.min(high, value));
     if (Math.abs(kept - value) > 1e-3 * Math.max(1, Math.abs(value)))
-      System.err.printf("camera %s %s reaches %.4g-%.4g%s; %.4g clamped to %.4g%n", id, key, low, high, unit, value, kept);
+      System.err.printf("camera %s %s reaches %.4g-%.4g%s; %.4g clamped to %.4g for %s%n", id, key, low, high, unit, value, kept, streams);
     return kept;
   }
 

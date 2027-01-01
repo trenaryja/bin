@@ -1,4 +1,5 @@
 import * as R from 'remeda'
+import { parseSettings } from './controls'
 import { feedSpec, type Feed, type PhotoArgs } from './core'
 import { Offer } from './devices'
 import { lines } from './lines'
@@ -48,8 +49,31 @@ export const sessionRunning = (port: number) =>
 export const orientSession = async (port: number, phone: string, orient: string) =>
 	SessionStatus.parse(await (await ask(port, '/orient', { body: { phone, orient } })).json())
 
-export const adjustSession = async (port: number, spec: string, settings: string[], ms: number) =>
-	SessionStatus.parse(await (await ask(port, '/settings', { body: { feed: spec, settings, ms } })).json())
+/** What `hwio set` says of each of `words` whose setting a rule holds on `feed`: who holds it, and when an ask for another value applies. Where the camera refused the held value, the other took effect, so nothing is said of it. */
+const heldNotes = ({ feeds, rules = [] }: SessionStatus, feed: Feed, words: readonly string[]) => {
+	const now = feeds.find((status) => feedSpec(status.feed) === feedSpec(feed))?.settings ?? {}
+	return parseSettings(words).flatMap(({ key, typed, wire }) => {
+		const holding = rules.findLast(({ device, options }) => device === feed.phone && Object.hasOwn(options, key))
+		if (!holding || now[key] === undefined) return []
+		const held = `${key}=${holding.options[key]}`
+		// The same value waits for nothing, and the camera may yet refuse it: only who holds it is known.
+		if (parseSettings([held]).some((setting) => setting.wire === wire)) return `rule ${holding.rule} holds ${held} too`
+		if (now[key] === typed) return []
+		return `rule ${holding.rule} holds ${held}: ${key}=${typed} applies once no rule holds ${key}`
+	})
+}
+
+/** Sets `feed`'s camera in the session at `port`, numbers eased over `ms`; each setting a rule holds instead goes to `log`. */
+export const adjustSession = async (
+	port: number,
+	feed: Feed,
+	{ settings, ms, log }: { settings: string[]; ms: number; log: Log },
+) => {
+	const body = { feed: feedSpec(feed), settings, ms }
+	const status = SessionStatus.parse(await (await ask(port, '/settings', { body })).json())
+	for (const note of heldNotes(status, feed, settings)) log(note, feed)
+	return status
+}
 
 /** A photo from a lens the session at `port` streams, which streams on; what the phone says of it goes to `log`. */
 export const photoFromSession = async (

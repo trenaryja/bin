@@ -23,7 +23,7 @@ What [vision.md](vision.md) describes and hwio doesn't do yet. An item leaves wh
   - Always on, on wall power. A Canon SL3 ends live view after 30 min whatever auto power off says (manual, p. 183).
   - To test: gphoto2's keep-awake ping; restarting live view by USB while HDMI has the picture; heat over hours.
 - **Rules**: a defined signal with a unit, or for one device alone.
-  - A rule that sets a camera setting; two hwio processes starting runs on one phone at once can still sweep each other's jars.
+  - Two hwio processes starting runs on one phone at once can still sweep each other's jars.
 - The quality grammar.
 
 ## Devices
@@ -99,7 +99,8 @@ What scrcpy does and hwio doesn't.
 - `calibrate` measures what a phone holds per camera combination, and its lag against a clock on the screen.
 - Frame times corrected for exposure and sensor readout: `aligned` landed four phones 29 ms apart (measured).
 - Size, fps and bitrate per lens, not per phone; what hwio learned is per group of lenses and needs a rework first.
-- Camera controls in config and presets: zoom, focus and the rest work only live, through `set`.
+- Camera controls in config and presets: only a rule holds them; a device's entry, the top level and a preset can't.
+  - A rule sets every camera of its device at once, not one lens, with no easing, and takes no raw request key.
 - `auto` above 1080p60 on phones that hold more; the phone's encoder budget as an option.
 - Presets for photography, baby monitor, quick check and video call.
 - OBS: scenes on a button from Raycast or a Stream Deck.

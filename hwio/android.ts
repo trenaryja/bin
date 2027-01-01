@@ -7,7 +7,7 @@ import { buffer } from 'node:stream/consumers'
 import * as R from 'remeda'
 import { adb$, adbEnv, adbRun, adbText, backWithin, resolvePhone } from './adb'
 import { CLOCK_EVERY_MS, clockPings } from './clock'
-import { type Refusal, refusedSetting } from './controls'
+import { answersSetting, type Refusal, refusedSetting } from './controls'
 import { fallbackStreams, groupOf, PhoneCameras, SERVER, type Stream } from './core'
 import { displayOf } from './display'
 import {
@@ -71,7 +71,7 @@ const launch = async (
 	log: Log,
 	signal: AbortSignal,
 	on: {
-		refused: (refusal: Refusal) => void
+		refused: (stream: Stream, refusal: Refusal) => void
 		display: (stream: string, off: boolean) => void
 		settled: (stream: string) => void
 		/** Why the run aborted (`abortCause`). */
@@ -115,10 +115,10 @@ const launch = async (
 	const stderr = (async () => {
 		for await (const line of lines(child.stderr)) {
 			// A setting the camera can't do is no error of the run: logged, and forgotten so status shows what it does.
-			const refusal = refusedSetting(line)
-			if (refusal) {
+			const refused = refusedSetting(line)
+			if (refused) {
 				log(line)
-				on.refused(refusal)
+				on.refused(refused.stream, refused.refusal)
 			} else if (line) onError(line)
 		}
 	})()
@@ -321,7 +321,7 @@ const phoneGroup = ({
 		// While it keeps failing, each distinct line is logged once, not once per retry.
 		let seen = new Set<string>()
 		const once: Log = (line) => {
-			if (!seen.has(line)) log(line)
+			if (!seen.has(line) || answersSetting(line)) log(line)
 			seen.add(line)
 		}
 		const command = (to: string) => serverCommand(to, scid, SERVER.streamArgs(scid, options(streams), streams))
@@ -337,7 +337,6 @@ const phoneGroup = ({
 				onStep('finding the phone')
 				const serial = await resolvePhone(phone, resolve, signal)
 				;[reached, lost] = [serial, false]
-				const running = streams
 				await readyServer(serial, {
 					id: scid,
 					streams,
@@ -349,7 +348,7 @@ const phoneGroup = ({
 					cleanup: clearBy,
 				})
 				const server = await launch(command(serial), once, signal, {
-					refused: (refusal) => onRefused(running, refusal),
+					refused: (stream, refusal) => onRefused([stream], refusal),
 					display: (stream, off) => onState([stream], { state: 'display', off }),
 					settled: (stream) => onState([stream], { state: 'settled' }),
 					aborted: () => abortCause(serial, scid, signal),

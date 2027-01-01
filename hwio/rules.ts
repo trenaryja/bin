@@ -105,7 +105,7 @@ export type Conditions = z.infer<typeof Conditions>
 export const RuleTiming = {
 	when: Conditions.meta({
 		description:
-			'what must be true, as { reading: test }: all of one object, any object of a list. A reading is the device\'s own by name (battery, light, thermal), another device\'s as "device:name", or time (HH:MM), weekday (sun…sat), device. A test is a value (false, 20, "fair"), a comparison ("<20", ">=severe"), a range with its ends ("20..25", "22:00..06:00"), or any after "!" for not. A reading that is missing is unknown: it never starts a rule and never ends one',
+			'what must be true, as { reading: test }: all of one object, any object of a list. A reading is the device\'s own by name (battery, light, thermal), another device\'s as "device:name", or time (HH:MM), weekday (sun…sat), device. A test is a value (false, 20, "fair"), a comparison ("<20", ">=serious"), a range with its ends ("20..25", "22:00..06:00"), or any after "!" for not. A reading that is missing is unknown: it never starts a rule and never ends one',
 	}),
 	for: z.number().nonnegative().optional().meta({ description: 'seconds `when` must stay true before the rule holds' }),
 	until: Conditions.optional().meta({
