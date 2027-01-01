@@ -55,8 +55,8 @@ What [vision.md](vision.md) describes and hwio doesn't do yet. An item leaves wh
 ## Webcam for calls
 
 - Any feed as a camera in Zoom, Teams or Meet, as easy as Continuity Camera: there by itself, the phone locked.
-- Linux: v4l2loopback. Windows 11: the system's own virtual camera call.
-- Mac: a virtual camera of our own takes Apple's $99 membership; without it, OBS's can be fed with OBS closed.
+- Through OBS's virtual camera on every system, which the owner installs as they do ffmpeg; to find out: feeding it with OBS closed.
+- A camera of our own would take Apple's $99 membership on a Mac, v4l2loopback on Linux, Windows 11's own call.
 - Extras as knobs: follow the face, blur the background, light the face, show the desk.
 - The mic as a microphone in the same apps.
 

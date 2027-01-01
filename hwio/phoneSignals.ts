@@ -1,5 +1,5 @@
 import { adb$ } from './adb'
-import { type Asker, type Found, numbered, slug, THERMAL_STATES, timedLater } from './signals'
+import { type Asker, type Found, numbered, type Rates, slug, THERMAL_STATES, timedLater } from './signals'
 import { THERMAL } from './status'
 
 /** Android's code for a battery taking charge (`BatteryManager.BATTERY_STATUS_CHARGING`). */
@@ -7,6 +7,14 @@ const CHARGING = 2
 const KB = 1024
 /** Each of Android's `THERMAL` words as the `THERMAL_STATES` word every device says, by Chromium's mapping (`MapToDeviceThermalState`). */
 const SHARED_THERMAL = [0, 1, 1, 2, 3, 3, 3].map((state) => THERMAL_STATES[state])
+
+/** The heads of what only the phone's own services tell: `battery` is not one, the sensors run telling the batteries of what is paired over Bluetooth. */
+const SERVICE_HEADS: ReadonlySet<string> = new Set(['charging', 'plugged', 'temperature', 'thermal', 'memory'])
+
+/** Whether `rates` ask anything the sensors run would tell: asked `SERVICE_HEADS` alone, a phone runs nothing for it (its one reading came in 0.3 s, not 1.0, measured). */
+export const sensorsAsked = ({ everyMs, named }: Rates) =>
+	everyMs !== undefined ||
+	named.some(([name, rate]) => rate !== undefined && !SERVICE_HEADS.has(name.split('.', 1)[0] ?? name))
 
 /** What `dumpsys thermalservice` says the phone's thermal HAL reads now. */
 const halOf = (dump: string) => dump.split('Current temperatures from HAL:', 2)[1]?.split(/^\S/m, 1)[0] ?? ''

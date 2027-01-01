@@ -14,8 +14,10 @@ import {
 	type Chosen,
 	type DeviceGroup,
 	type Driver,
+	endedWithin,
 	type GroupArgs,
 	type GroupState,
+	pause,
 	RETRY_MS,
 	STOP_GRACE_MS,
 } from './driver'
@@ -23,7 +25,7 @@ import { lines } from './lines'
 import type { Log } from './log'
 import { MEMORY_COMMAND, parseMemory } from './memory'
 import { parseSensor, sensorKinds } from './phoneSensors'
-import { phoneSignals } from './phoneSignals'
+import { phoneSignals, sensorsAsked } from './phoneSignals'
 import { asker, poll, type ReadingsArgs, type Signal } from './signals'
 import { parseHealth } from './status'
 import { toolPath } from './tools'
@@ -163,7 +165,7 @@ const launch = async (
 		open = false
 		clearInterval(pinging)
 		await child.stdin.end()
-		await Promise.race([child.exited, Bun.sleep(STOP_GRACE_MS)])
+		await endedWithin(child, STOP_GRACE_MS)
 		child.kill()
 	}
 	const onAbort = () => void stop()
@@ -372,8 +374,9 @@ const phoneGroup = ({
 				onState(streams, { state: 'retrying', error: reason(error), retryInMs: delay })
 			}
 			// A phone that can't be found is tried again as soon as adb lists it, once: listed yet not found, it waits like any failure.
-			const wait = lost && !hurried ? backWithin(reached, delay) : Bun.sleep(delay)
-			hurried = (await Promise.race([wait, aborted])) === true
+			const awaited = lost && !hurried
+			if (!awaited) await pause(delay, signal)
+			hurried = awaited && (await backWithin(reached, delay, signal))
 			delay = Math.min(delay * 2, RETRY_MS.max)
 		}
 		onState(streams, { state: 'stopped' })
@@ -464,7 +467,7 @@ const sensorsRun = async (serial: string, args: ReadingsArgs, runs: Set<string>)
 		stop: async () => {
 			clearInterval(pinging)
 			await child.stdin.end()
-			await Promise.race([child.exited, Bun.sleep(STOP_GRACE_MS)])
+			await endedWithin(child, STOP_GRACE_MS)
 			child.kill()
 			runs.delete(id)
 			await removeServer(serial, id)
@@ -482,12 +485,12 @@ export const phoneDriver = (phone: string, resolve: string, runs: Set<string>): 
 	health: phoneHealth,
 	async *readings(args) {
 		const serial = await resolvePhone(phone, resolve)
-		const sensors = await sensorsRun(serial, args, runs)
+		const sensors = sensorsAsked(args.rates) ? await sensorsRun(serial, args, runs) : undefined
 		try {
 			const told = phoneSignals(serial, asker(args.rates))
-			yield* poll(async () => [...(await told()), ...(await sensors.read())], args)
+			yield* poll(async () => [...(await told()), ...((await sensors?.read()) ?? [])], args)
 		} finally {
-			await sensors.stop()
+			await sensors?.stop()
 		}
 	},
 	hardware: async () => ({ cameras: await listCameras(await resolvePhone(phone, resolve), runs) }),

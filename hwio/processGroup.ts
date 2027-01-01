@@ -4,7 +4,7 @@ import { createServer, type Socket } from 'node:net'
 import * as R from 'remeda'
 import type { ClockOffset } from './clock'
 import type { Stream, StreamOptions } from './core'
-import { type Chosen, type DeviceGroup, type GroupArgs, RETRY_MS, STOP_GRACE_MS } from './driver'
+import { type Chosen, type DeviceGroup, type GroupArgs, pause, RETRY_MS, STOP_GRACE_MS } from './driver'
 import { joinOffset, tsPackets } from './mpegts'
 
 /** Gives one stream's packets out on a local port. What came since the last join point waits for the first reader, so it starts there instead of at the next keyframe. */
@@ -107,9 +107,6 @@ export const processGroup = (
 	const running = new Map<Stream, { asked: object; controller: AbortController; done: Promise<void> }>()
 
 	const keepStreaming = async (stream: Stream, asked: StreamOptions, signal: AbortSignal) => {
-		const aborted = new Promise<void>((resolve) => {
-			signal.addEventListener('abort', () => resolve(), { once: true })
-		})
 		const said = new Set<string>()
 		const logOnce: GroupArgs['log'] = (line, fields) => {
 			if (!said.has(line)) log(line, { stream, ...fields })
@@ -135,7 +132,7 @@ export const processGroup = (
 			} finally {
 				ports.delete(stream)
 			}
-			await Promise.race([Bun.sleep(delay), aborted])
+			await pause(delay, signal)
 			delay = Math.min(delay * 2, RETRY_MS.max)
 		}
 		onState([stream], { state: 'stopped' })

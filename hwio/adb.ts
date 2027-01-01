@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { connect } from 'node:net'
 import * as R from 'remeda'
 import { SERVER } from './core'
+import { pause } from './driver'
 
 /**
  * Where hwio's adb commands go: its own adb server, so another tool's `adb kill-server` on the shared one (tcp:5037) no
@@ -64,13 +65,13 @@ const adbStates = async () =>
 /** How often a phone gone from adb's list is looked for while its stream waits to retry: one look is 10 ms on this computer and nothing on the phone (measured). */
 const BACK_POLL_MS = 1000
 
-/** Waits `ms`, or less: until `serial` is in adb's list, which it says with true. A phone back 10 s after its link dropped streamed 12 s later, at its next retry; so, 3 s later (measured). */
-export const backWithin = async (serial: string | undefined, ms: number) => {
+/** Waits `ms`, or less: until `signal` aborts, or `serial` is in adb's list, which it says with true. A phone back 10 s after its link dropped streamed 12 s later, at its next retry; so, 3 s later (measured). */
+export const backWithin = async (serial: string | undefined, ms: number, signal: AbortSignal) => {
 	const end = Date.now() + ms
 	const listed = async () => (await adbStates()).some((phone) => phone.serial === serial && phone.state === 'device')
 	while (!(await listed())) {
-		if (Date.now() >= end) return false
-		await Bun.sleep(Math.min(BACK_POLL_MS, end - Date.now()))
+		if (signal.aborted || Date.now() >= end) return false
+		await pause(Math.min(BACK_POLL_MS, end - Date.now()), signal)
 	}
 	return true
 }

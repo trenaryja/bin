@@ -59,32 +59,52 @@ export const readTime = (reply: Uint8Array, request: Uint8Array, receivedMs: num
 	}
 }
 
-/** One server asked once. Its address is found first, so the search never counts as the question's trip there. */
-const ask = async (server: string) => {
+/** One asking of several servers: the surest answer so far, and each server still out, told when a surer one comes. */
+type Round = { best?: TimeCheck; out: Set<() => void> }
+
+/** One server asked once, its answer kept in `round` when the surest. Its address is found first, so the search never counts as the question's trip there. */
+const ask = async (server: string, round: Round) => {
 	const [host = server, port] = server.split(':', 2)
 	const found = await lookup(host, 4).catch(R.doNothing())
 	if (!found) return
-	return new Promise<TimeCheck | undefined>((resolve) => {
+	return new Promise<void>((resolve) => {
 		const socket = createSocket('udp4')
-		const request = timeRequest(systemMs())
-		const done = (check?: TimeCheck) => {
-			clearTimeout(waiting)
+		const sentMs = systemMs()
+		const request = timeRequest(sentMs)
+		const waiting: { timer?: Timer } = {}
+		const done = () => {
+			clearTimeout(waiting.timer)
+			round.out.delete(wait)
 			socket.close()
-			resolve(check)
+			resolve()
 		}
-		const waiting = setTimeout(done, ANSWER_MS)
-		socket.on('error', () => done())
+		// An answer's error is at least half its trip: a server still out after twice the surest answer's error can't better it (a silent time.nist.gov made one reading take 1140 ms, now 160, measured).
+		const wait = () => {
+			clearTimeout(waiting.timer)
+			const longestMs = Math.min(ANSWER_MS, 2 * (round.best?.errorMs ?? Infinity))
+			waiting.timer = setTimeout(done, longestMs - (systemMs() - sentMs))
+		}
+		round.out.add(wait)
+		wait()
+		socket.on('error', done)
 		socket.on('message', (reply) => {
 			const read = readTime(reply, request, systemMs())
-			if (read) done({ ...read, source: server })
+			if (!read) return
+			done()
+			if (read.errorMs >= (round.best?.errorMs ?? Infinity)) return
+			round.best = { ...read, source: server }
+			for (const other of round.out) other()
 		})
 		socket.send(request, Number(port ?? NTP_PORT), found.address)
 	})
 }
 
 /** What the surest of `servers` (`host[:port]`, NTP) says of this computer's clock; undefined when none is asked or none answers, which leaves that clock unchecked. */
-export const checkTime = async (servers: readonly string[]) =>
-	R.firstBy((await Promise.all(servers.map(ask))).filter(R.isDefined), (check) => check.errorMs)
+export const checkTime = async (servers: readonly string[]) => {
+	const round: Round = { out: new Set() }
+	await Promise.all(servers.map(async (server) => ask(server, round)))
+	return round.best
+}
 
 /** `--time`'s value as the servers it names. */
 export const timeServers = (option: string) => (option === 'none' ? [] : option.split(','))

@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from 'node:timers/promises'
+import * as R from 'remeda'
 import type { ClockOffset } from './clock'
 import type { Refusal } from './controls'
 import type { Hardware, SERVER, Stream, StreamOptions } from './core'
@@ -63,6 +65,18 @@ export type Driver = {
 
 /** How long a run gets to let go of its hardware before it is killed. */
 export const STOP_GRACE_MS = 2000
+
+/** `ms` from now, or once `signal` aborts. A `Bun.sleep` raced against the abort holds the process open to the sleep's end: a phone's one reading took 1.9 s longer to return (measured). */
+export const pause = async (ms: number, signal: AbortSignal) => {
+	await sleep(ms, undefined, { signal }).catch(R.doNothing())
+}
+
+/** Waits for `child` to end, `ms` at most. */
+export const endedWithin = async (child: { exited: Promise<unknown> }, ms: number) => {
+	const ended = new AbortController()
+	void child.exited.then(() => ended.abort())
+	await pause(ms, ended.signal)
+}
 
 /** Restart pacing for a stream that won't start or keeps dying: doubles from `first` up to `max`; the cap brings a device back within half a minute of returning, which a home-security feed needs, without retrying every couple of seconds for hours. */
 export const RETRY_MS = { first: 2000, max: 30_000 }

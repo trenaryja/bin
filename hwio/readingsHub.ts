@@ -1,5 +1,6 @@
 import * as R from 'remeda'
 import { RETRY_MAX_MS, RETRY_MS } from './caps'
+import { pause } from './driver'
 import { formatRates, passMsOf, type Rates, type Reading, thinner, uniteRates } from './signals'
 
 /**
@@ -142,20 +143,6 @@ export const readingsHub = (
 	}
 }
 export type ReadingsHub = ReturnType<typeof readingsHub>
-
-/** `ms` from now, or once `signal` aborts. */
-const pause = (ms: number, signal: AbortSignal) =>
-	new Promise((resolve) => {
-		const timer = setTimeout(resolve, ms)
-		signal.addEventListener(
-			'abort',
-			() => {
-				clearTimeout(timer)
-				resolve(undefined)
-			},
-			{ once: true },
-		)
-	})
 
 /** `device`'s readings through `readings` for the reader `who`, each pass to `heard`, until `signal` aborts; a read that fails tells `failed` with the wait before the next try, each twice the last, as a feed's. */
 export const keepReading = async (
