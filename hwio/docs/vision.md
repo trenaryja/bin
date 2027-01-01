@@ -125,6 +125,10 @@
   - A rule that starts or ends restarts only the pictures whose options it changes; sound keeps going.
   - `hwio rules` says which are true now and why; `ls` lists those that hold; `watch` tells each start and end.
 - A value computed from several signals (a ratio, a count across devices, the hottest of many) is a signal the owner defines once, in CEL, and tests like any other.
+  - `"signals": { "hot": "max(temperature.map(k, temperature[k]))", "low": "battery < 20 && !plugged" }`: a reading of every device, in its sensors feed too.
+  - A reading is a variable by its name; `devices["porch"].light` is another device's, and `devices` holds every one, to count across.
+  - `previous` is what it read the pass before, and its own value then: a rate from a counter, a threshold that differs going up and coming down.
+  - Only the readings a signal names are read, and only while something asks for the signal.
 - Several rules hold at once -> the later one wins, option by option. A flag typed by hand beats every rule.
 - A signal hwio lacks comes from the owner's own command, which prints JSON lines: sums, trends, the weather.
 - An action other than an option is a script's: `hwio watch --json` tells it each rule's start and end.

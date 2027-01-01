@@ -1,8 +1,8 @@
 import * as R from 'remeda'
 import { connectedPhones } from './adb'
+import { deviceReadings } from './computed'
 import { type ConfigFile, optionsOfRule } from './config'
 import type { Devices } from './devices'
-import { deviceReadings } from './readingsHub'
 import { formatJudged, judge, readingOf, readsOf, RuleTiming, type Value } from './rules'
 import { type Rates, SENSORS } from './signals'
 import { checkTime, formatTime, systemMs, timeServers } from './time'
@@ -29,7 +29,7 @@ export const time = async (servers: string, json: boolean) => {
 export const checkRules = async (
 	devices: readonly string[],
 	{ rules = [] }: Pick<ConfigFile, 'rules'>,
-	{ open, time: servers, json }: { open: Pick<Devices, 'driverOf'>; time: string; json: boolean },
+	{ open, time: servers, json }: { open: Parameters<typeof deviceReadings>[0]; time: string; json: boolean },
 ) => {
 	if (rules.length === 0) return void console.log('no rules: list them under "rules" in the config file')
 	const asked = new Map<string, Set<string>>()

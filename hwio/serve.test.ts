@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test'
 import * as R from 'remeda'
+import { deviceReadings } from './computed'
 import { AUTO, parseStreamOptions, UP_OPTIONS } from './core'
 import { openDevices } from './devices'
-import { deviceReadings } from './readingsHub'
 import { serveSession } from './serve'
 import { startSession } from './session'
 

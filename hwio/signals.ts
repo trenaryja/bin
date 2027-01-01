@@ -53,6 +53,16 @@ export const passMsOf = ({ everyMs, named }: Rates) => {
 	return Math.min(...asked)
 }
 
+/** What several readers ask of one device, as one: each name any of them names, at the fastest rate any of them asks of it. */
+export const uniteRates = (all: readonly Rates[]): Rates => {
+	const fastest = (asked: readonly (number | undefined)[]) => R.firstBy(asked.filter(R.isDefined), R.identity())
+	const names = R.unique(all.flatMap(({ named }) => named.map(([name]) => name))).toSorted()
+	return {
+		everyMs: fastest(all.map(({ everyMs }) => everyMs)),
+		named: names.map((name) => [name, fastest(all.map((rates) => rateOf(rates)(name)))] as const),
+	}
+}
+
 /**
  * For a reader that can spare its computer work: whether the readings under `heads` (as `rateOf` heads them) are `wanted` at all, and at each pass whether they are `due`, by the fastest rate asked of any (half a pass early, as `thinner`).
  * - `wants` says whether a reading of one name is asked at all: a reader that knows a name before it reads skips what isn't.

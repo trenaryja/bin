@@ -1,17 +1,6 @@
 import * as R from 'remeda'
-import type { Devices } from './devices'
-import { formatRates, passMsOf, rateOf, type Rates, type Reading, thinner } from './signals'
-import { trueClock } from './time'
-
-/** What several readers ask of one device, as one: each name any of them names, at the fastest rate any of them asks of it. */
-export const uniteRates = (all: readonly Rates[]): Rates => {
-	const fastest = (asked: readonly (number | undefined)[]) => R.firstBy(asked.filter(R.isDefined), R.identity())
-	const names = R.unique(all.flatMap(({ named }) => named.map(([name]) => name))).toSorted()
-	return {
-		everyMs: fastest(all.map(({ everyMs }) => everyMs)),
-		named: names.map((name) => [name, fastest(all.map((rates) => rateOf(rates)(name)))] as const),
-	}
-}
+import { RETRY_MAX_MS, RETRY_MS } from './caps'
+import { formatRates, passMsOf, type Rates, type Reading, thinner, uniteRates } from './signals'
 
 /**
  * Each device read once, however many read it: `open` runs at what its readers ask between them (`uniteRates`), and each hears what is due by its own rates.
@@ -154,19 +143,38 @@ export const readingsHub = (
 }
 export type ReadingsHub = ReturnType<typeof readingsHub>
 
-/** `readingsHub` over `devices`, dated by one true clock (`--time` as `time`), asked once a device is first read. */
-export const deviceReadings = ({ driverOf }: Pick<Devices, 'driverOf'>, time: string) => {
-	let clock: ReturnType<typeof trueClock> | undefined
-	const hub = readingsHub(async function* opened(device, { rates, once }, signal) {
-		clock ??= trueClock(time)
-		const args = { device, everyMs: passMsOf(rates), rates, once, clock: await clock, signal }
-		yield* driverOf(device).readings(args)
+/** `ms` from now, or once `signal` aborts. */
+const pause = (ms: number, signal: AbortSignal) =>
+	new Promise((resolve) => {
+		const timer = setTimeout(resolve, ms)
+		signal.addEventListener(
+			'abort',
+			() => {
+				clearTimeout(timer)
+				resolve(undefined)
+			},
+			{ once: true },
+		)
 	})
-	return {
-		...hub,
-		close: async () => {
-			hub.close()
-			;(await clock)?.close()
-		},
-	}
+
+/** `device`'s readings through `readings` for the reader `who`, each pass to `heard`, until `signal` aborts; a read that fails tells `failed` with the wait before the next try, each twice the last, as a feed's. */
+export const keepReading = async (
+	read: ReadingsHub['read'],
+	{ device, rates, who, signal }: { device: string; rates: Rates; who: string; signal: AbortSignal },
+	{ heard, failed }: { heard: (pass: Reading[]) => void; failed: (error: unknown, waitMs: number) => void },
+) => {
+	let wait = RETRY_MS / 2
+	const stopped = () => signal.aborted
+	while (!signal.aborted)
+		try {
+			for await (const pass of read(device, rates, { once: false, signal, who })) {
+				wait = RETRY_MS / 2
+				heard(pass)
+			}
+		} catch (error) {
+			if (stopped()) return
+			wait = Math.min(wait * 2, RETRY_MAX_MS)
+			failed(error, wait)
+			await pause(wait, signal)
+		}
 }

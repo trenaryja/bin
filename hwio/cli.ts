@@ -6,6 +6,7 @@ import * as R from 'remeda'
 import { adb$, fleetNames, phoneNames, releaseAdb } from './adb'
 import { checkRules, everyDevice, time } from './checks'
 import { complete, SHELLS, ZSH_COMPLETION } from './completion'
+import { deviceReadings } from './computed'
 import { COMPUTER } from './computerName'
 import {
 	checkFlags,
@@ -49,7 +50,6 @@ import { runMenu } from './menu'
 import { obsRequest, offerFeeds } from './obs'
 import { becomeApp } from './ownApp'
 import { catFeed, catReadings, snapFeed, stopSignal, watchEvents } from './pipes'
-import { deviceReadings } from './readingsHub'
 import { serveSession } from './serve'
 import { startSession } from './session'
 import { SENSORS } from './signals'
@@ -258,7 +258,7 @@ const up = async (
 	askAsHwio(log)
 	await Promise.try(() => parseStreamOptions(options, AUTO)).catch((error: unknown) => usageError(messageOf(error)))
 	await warnNoBurst(feeds, devices, log)
-	const readings = deviceReadings(devices, options.time)
+	const readings = deviceReadings(devices, options.time, (line, phone) => log(line, { level: 'warning', phone }))
 	const held = heldRules({ rules, readings, log })
 	const session = startSession({
 		devices,

@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { join, sep } from 'node:path'
 import * as R from 'remeda'
 import { z } from 'zod'
+import { Signals } from './computed'
 import { COMPUTER } from './computerName'
 import {
 	AUTO,
@@ -141,6 +142,7 @@ export const ConfigFile = z
 			.meta({
 				description: `named bundles of ${PRESET_OPTIONS.join(', ')}; \`preset\` takes one by name, over the built-ins ${R.keys(BUILT_IN_PRESETS).join(', ')} (a name here replaces the built-in)`,
 			}),
+		signals: Signals.optional(),
 		rules: z
 			.array(z.strictObject({ ...RuleTiming, ...R.mapValues(R.pick(UP_OPTIONS, PHONE_OPTIONS), optional) }))
 			.optional()
@@ -267,7 +269,7 @@ export const resolveOptions = (
 	device = '',
 	held: readonly Partial<PhoneOptions>[] = [],
 ): UpOptions => {
-	const top = R.omit(config, ['$schema', 'failover', 'devices', 'presets', 'rules'])
+	const top = R.omit(config, ['$schema', 'failover', 'devices', 'presets', 'signals', 'rules'])
 	const own = R.omit(config.devices?.[device] ?? {}, ['command'])
 	return {
 		...DEFAULTS,

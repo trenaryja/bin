@@ -1,8 +1,10 @@
 import { messageOf } from '@trenaryja/config'
+import * as R from 'remeda'
 import { z } from 'zod'
 import { phoneNames } from './adb'
 import { phoneDriver } from './android'
 import { commandDriver } from './commandDevice'
+import { computedSignals } from './computed'
 import { computerDriver } from './computer'
 import { COMPUTER } from './computerName'
 import { computersIn, type ConfigFile, isPhoneIn } from './config'
@@ -13,7 +15,7 @@ export const Offer = z.object({ device: z.string(), streams: z.array(z.string())
 export type Offer = z.infer<typeof Offer>
 
 /** Every device `config` lets hwio reach: this computer, those it gives a `command`, and any other name, a phone over adb that `resolve` finds. */
-export const openDevices = (config: Pick<ConfigFile, 'devices'>, resolve: string) => {
+export const openDevices = (config: Pick<ConfigFile, 'devices' | 'signals'>, resolve: string) => {
 	const isPhone = isPhoneIn(config)
 	const computers = computersIn(config)
 	const runs = new Set<string>()
@@ -25,6 +27,9 @@ export const openDevices = (config: Pick<ConfigFile, 'devices'>, resolve: string
 	return {
 		isPhone,
 		computers,
+		/** Every device the file names, and this computer: what a signal's `devices` holds. */
+		known: R.unique([COMPUTER, ...R.keys(config.devices ?? {})]),
+		signals: computedSignals(config.signals),
 		driverOf,
 		/** What `device`, a `model` if known, has to stream, or why it can't say. */
 		statusOf: (device: string, model = ''): Promise<DeviceStatus> =>
