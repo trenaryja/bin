@@ -21,3 +21,15 @@ test("the serving technology's power and level, numbered by its SIM, and nothing
 		{ name: 'cell.level-2', value: 4 },
 	])
 })
+
+test("the battery's health, its full charge against its design's, and its charge cycles", () => {
+	const dump = [
+		'/sys/class/power_supply/battery/charge_full:5020000',
+		'/sys/class/power_supply/battery/charge_full_design:5282500',
+		'/sys/class/power_supply/battery/cycle_count:258',
+	].join('\n')
+	expect(parseSignals(dump)).toEqual([
+		{ name: 'battery.health', value: (5_020_000 / 5_282_500) * 100, unit: '%' },
+		{ name: 'battery.cycles', value: 258 },
+	])
+})

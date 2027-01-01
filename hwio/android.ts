@@ -21,7 +21,7 @@ import type { Log } from './log'
 import { MEMORY_COMMAND, parseMemory } from './memory'
 import { parseSensor, sensorKinds } from './phoneSensors'
 import { assertFree, ensureServer, ownRun, removeServer, runId, serverCommand } from './phoneServer'
-import { phoneSignals, sensorsAsked } from './phoneSignals'
+import { phoneSignals, sensorRates, sensorsAsked } from './phoneSignals'
 import { asker, poll, type ReadingsArgs, type Signal } from './signals'
 import { parseHealth } from './status'
 import { photoFrom } from './still'
@@ -337,7 +337,7 @@ const phoneGroup = ({
 /** The phone's sensors (`Sensors.java`) until `stop`: `read` gives what was heard since the last, each dated by its own time on the phone's clock, mapped onto this computer's; with `once`, the server's one pass. */
 const sensorsRun = async (serial: string, args: ReadingsArgs, runs: Set<string>) => {
 	const run = await ownRun(serial, runs)
-	const child = Bun.spawn(run.command(SERVER.sensorsArgs(args, sensorKinds(args.rates))), {
+	const child = Bun.spawn(run.command(SERVER.sensorsArgs(args, sensorKinds(sensorRates(args.rates)))), {
 		stdin: 'pipe',
 		stdout: 'pipe',
 		stderr: 'pipe',

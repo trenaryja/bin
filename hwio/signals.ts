@@ -68,16 +68,13 @@ export const uniteRates = (all: readonly Rates[]): Rates => {
 
 /**
  * For a reader that can spare its computer work: whether the readings under `heads` (as `rateOf` heads them) are `wanted` at all, and at each pass whether they are `due`, by the fastest rate asked of any (half a pass early, as `thinner`).
+ * - `only` is a part of those names alone, not of what they head.
  * - `wants` says whether a reading of one name is asked at all: a reader that knows a name before it reads skips what isn't.
  */
 export const asker = (rates: Rates) => {
 	const rate = rateOf(rates)
 	const slackMs = passMsOf(rates) / 2
-	const part = (...heads: string[]) => {
-		const asked = heads.flatMap((head) => [
-			rate(head),
-			...rates.named.filter(([name]) => name.startsWith(`${head}.`)).map(([name]) => rate(name)),
-		])
+	const paced = (asked: readonly (number | undefined)[]) => {
 		const everyMs = Math.min(...asked.filter(R.isDefined))
 		const next = { dueMs: 0 }
 		const due = () => {
@@ -88,7 +85,17 @@ export const asker = (rates: Rates) => {
 		}
 		return { wanted: everyMs !== Infinity, due }
 	}
-	return Object.assign(part, { wants: (name: string) => rate(name) !== undefined })
+	const part = (...heads: string[]) =>
+		paced(
+			heads.flatMap((head) => [
+				rate(head),
+				...rates.named.filter(([name]) => name.startsWith(`${head}.`)).map(([name]) => rate(name)),
+			]),
+		)
+	return Object.assign(part, {
+		only: (...names: string[]) => paced(names.map(rate)),
+		wants: (name: string) => rate(name) !== undefined,
+	})
 }
 export type Asker = ReturnType<typeof asker>
 

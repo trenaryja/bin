@@ -11,6 +11,8 @@ const SHARED_THERMAL = [0, 1, 1, 2, 3, 3, 3].map((state) => THERMAL_STATES[state
 /** Android's values for a radio reading it doesn't have: `CellInfo.UNAVAILABLE` and `WifiInfo.INVALID_RSSI`. */
 const UNAVAILABLE = 2_147_483_647
 const NO_RSSI = -127
+/** The kernel's files of the phone's own battery (Documentation/ABI/testing/sysfs-class-power), which `dumpsys battery` tells neither the health nor the cycles of. */
+const BATTERY_FILES = '/sys/class/power_supply/battery'
 /** Each technology of Android's `SignalStrength` and the fields its `getDbm` answers from (the lower where both have one: CDMA's rule, and WCDMA's RSCP is a part of its RSSI), in the order tried where the `primary` one has none. */
 const CELL_POWER: Record<string, readonly string[]> = {
 	Lte: ['rsrp'],
@@ -21,7 +23,7 @@ const CELL_POWER: Record<string, readonly string[]> = {
 	Cdma: ['cdmaDbm', 'evdoDbm'],
 }
 
-/** The heads of what only the phone's own services tell: `battery` is not one, the sensors run telling the batteries of what is paired over Bluetooth. */
+/** The names, and heads of names, of what the phone tells without the sensors run: `battery` is not one, that run telling the batteries of what is paired over Bluetooth. */
 const SERVICE_HEADS: ReadonlySet<string> = new Set([
 	'charging',
 	'plugged',
@@ -30,12 +32,26 @@ const SERVICE_HEADS: ReadonlySet<string> = new Set([
 	'memory',
 	'wifi',
 	'cell',
+	'battery.health',
+	'battery.cycles',
+	'battery.voltage',
 ])
 
-/** Whether `rates` ask anything the sensors run would tell: asked `SERVICE_HEADS` alone, a phone runs nothing for it (its one reading came in 0.3 s, not 1.0, measured). */
-export const sensorsAsked = ({ everyMs, named }: Rates) =>
-	everyMs !== undefined ||
-	named.some(([name, rate]) => rate !== undefined && !SERVICE_HEADS.has(name.split('.', 1)[0] ?? name))
+/** `rates` less the names of `SERVICE_HEADS`: what the sensors run is asked by, so none of them sets the rate of a kind there (`battery.cycles`: the Bluetooth batteries'). */
+export const sensorRates = ({ everyMs, named }: Rates): Rates => ({
+	everyMs,
+	named: named.filter(([name]) => !SERVICE_HEADS.has(name) && !SERVICE_HEADS.has(name.split('.', 1)[0] ?? name)),
+})
+
+/** Whether `rates` ask anything the sensors run would tell: asked of `SERVICE_HEADS` alone, a phone runs nothing for it (its one reading came in 0.3 s, not 1.0, measured). */
+export const sensorsAsked = (rates: Rates) => {
+	const { everyMs, named } = sensorRates(rates)
+	return everyMs !== undefined || named.some(([, rate]) => rate !== undefined)
+}
+
+/** A shell command printing each of `BATTERY_FILES`' `files` that can be read as `path:value`, and nothing of one that can't. */
+const batteryFiles = (...files: string[]) =>
+	`grep -H . ${files.map((file) => `${BATTERY_FILES}/${file}`).join(' ')} 2>/dev/null || true`
 
 /** What `dumpsys thermalservice` says the phone's thermal HAL reads now. */
 const halOf = (dump: string) => dump.split('Current temperatures from HAL:', 2)[1]?.split(/^\S/m, 1)[0] ?? ''
@@ -73,9 +89,12 @@ const cellOf = (line: string): Found[] => {
 	return []
 }
 
-/** Any of `dumpsys battery`, `dumpsys thermalservice`, /proc/meminfo's two lines, `cmd wifi status` and `dumpsys telephony.registry` -> what they tell of the phone's signals: battery, every temperature its thermal HAL names, how hard heat presses (`THERMAL_STATES`, and in Android's words), memory, Wi-Fi and each SIM's cell. */
+/** Any of `dumpsys battery`, `batteryFiles`' lines, `dumpsys thermalservice`, /proc/meminfo's two lines, `cmd wifi status` and `dumpsys telephony.registry` -> what they tell of the phone's signals: battery, every temperature its thermal HAL names, how hard heat presses (`THERMAL_STATES`, and in Android's words), memory, Wi-Fi and each SIM's cell. */
 export const parseSignals = (dump: string): Found[] => {
 	const field = (name: string) => Number(new RegExp(String.raw`^\s*${name}:\s+(\S+)`, 'm').exec(dump)?.[1])
+	const file = (name: string) => Number(new RegExp(String.raw`^${BATTERY_FILES}/${name}:(\d+)`, 'm').exec(dump)?.[1])
+	// Both in uAh: what a full charge holds now, and what it held when made.
+	const [full, made] = [file('charge_full'), file('charge_full_design')]
 	const temperatures = halOf(dump)
 		.matchAll(/mValue=([\d.-]+),.*?mName=([^,}]+)/g)
 		.map(([, value, name = '']) => ({ name: `temperature.${slug(name)}`, value: Number(value), unit: 'Cel' }))
@@ -90,6 +109,8 @@ export const parseSignals = (dump: string): Found[] => {
 					{ name: 'charging', value: field('status') === CHARGING },
 					{ name: 'plugged', value: /^\s*\w+ powered: true/m.test(dump) },
 				]),
+		{ name: 'battery.health', value: made > 0 ? (full / made) * 100 : NaN, unit: '%' },
+		{ name: 'battery.cycles', value: file('cycle_count') },
 		{ name: 'battery.voltage', value: field('voltage') / 1000, unit: 'V' },
 		...temperatures,
 		// The battery service's own, in tenths, where the HAL names none.
@@ -115,11 +136,15 @@ export const parseSignals = (dump: string): Found[] => {
 
 /** `serial`'s signals that are due, in one adb shell of only the commands that tell them, none where none is: dated to the middle of the trip there and back. */
 export const phoneSignals = (serial: string, ask: Asker) => {
-	const [levels, spare] = [ask('battery', 'charging', 'plugged').due, ask('temperature').due]
+	// `only`: `battery` heads names `dumpsys battery` doesn't tell, whose rates are not its.
+	const levels = ask.only('battery', 'charging', 'plugged', 'battery.voltage').due
+	const spare = ask('temperature').due
 	// The battery service has the battery's temperature too: asked for it until the thermal HAL is seen to name it.
 	const hal = { named: false }
 	const parts = [
 		{ command: 'dumpsys battery', due: () => [levels(), !hal.named && spare()].some(Boolean) },
+		{ command: batteryFiles('charge_full', 'charge_full_design'), due: ask('battery.health').due },
+		{ command: batteryFiles('cycle_count'), due: ask('battery.cycles').due },
 		{ command: 'dumpsys thermalservice', due: ask('temperature', 'thermal').due },
 		{ command: 'grep -E "^(MemAvailable|MemTotal):" /proc/meminfo', due: ask('memory').due },
 		// `|| true`: a grep that finds nothing (Wi-Fi not connected) would fail the shell when it runs last.
