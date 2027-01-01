@@ -1,17 +1,23 @@
 import * as R from 'remeda'
-import { feedSpec, type Feed } from './core'
+import { feedSpec, type Feed, type PhotoArgs } from './core'
 import { Offer } from './devices'
 import { lines } from './lines'
+import type { Log } from './log'
 import { ReadingsEnd } from './signals'
 import { SessionEvent, SessionStatus } from './status'
+import { PHOTO_NOTES } from './still'
 
 /** The address of a `hwio up` on this computer. */
 const base = (port: number) => `http://127.0.0.1:${port}`
 
 const refused = (error: unknown) => R.isObjectType(error) && 'code' in error && error.code === 'ECONNREFUSED'
 
-/** `path` on the session at `port` (`routesOf` in `serve.ts`): its response, or an error naming the cause. */
-const ask = async (port: number, path: string, { body, signal }: { body?: unknown; signal?: AbortSignal } = {}) => {
+/** `path` on the session at `port` (`routesOf` in `serve.ts`): its response, or an error naming the cause; `heard` gets the headers of either. */
+const ask = async (
+	port: number,
+	path: string,
+	{ body, signal, heard }: { body?: unknown; signal?: AbortSignal; heard?: (headers: Headers) => void } = {},
+) => {
 	const response = await fetch(`${base(port)}${path}`, {
 		method: body === undefined ? 'GET' : 'POST',
 		body: body === undefined ? undefined : JSON.stringify(body),
@@ -21,6 +27,7 @@ const ask = async (port: number, path: string, { body, signal }: { body?: unknow
 			throw new Error(`no \`hwio up\` running on port ${port} — start one (\`hwio up\`), or name its --port`)
 		throw new Error(`port ${port} dropped ${path.split('?', 1)[0]}: ${String(error)}`, { cause: error })
 	})
+	heard?.(response.headers)
 	if (!response.ok) throw new Error(await response.text())
 	return response
 }
@@ -43,6 +50,20 @@ export const orientSession = async (port: number, phone: string, orient: string)
 
 export const adjustSession = async (port: number, spec: string, settings: string[], ms: number) =>
 	SessionStatus.parse(await (await ask(port, '/settings', { body: { feed: spec, settings, ms } })).json())
+
+/** A photo from a lens the session at `port` streams, which streams on; what the phone says of it goes to `log`. */
+export const photoFromSession = async (
+	port: number,
+	phone: string,
+	{ stream, ...asked }: PhotoArgs,
+	{ log, signal }: { log: Log; signal: AbortSignal },
+) => {
+	const heard = (headers: Headers) => {
+		for (const note of PHOTO_NOTES.read(headers.get(PHOTO_NOTES.header))) log(note)
+	}
+	const answer = await ask(port, '/photo', { body: { feed: feedSpec({ phone, stream }), ...asked }, signal, heard })
+	return answer.bytes()
+}
 
 export const offersOf = async (port: number) => Offer.array().parse(await (await ask(port, '/devices')).json())
 

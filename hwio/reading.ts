@@ -122,6 +122,7 @@ export const readVerbs = ({
 	reconcile: () => Promise<void>
 }) => {
 	const lingering = new Set<Timer>()
+	let over = false
 	const count = (read: readonly Feed[], delta: number) =>
 		enqueue('opening or closing a reader', async () => {
 			for (const feed of read)
@@ -131,6 +132,7 @@ export const readVerbs = ({
 			await reconcile()
 		})
 	const leave = (read: readonly Feed[]) => {
+		if (over) return
 		const timer = setTimeout(() => {
 			lingering.delete(timer)
 			void count(read, -1)
@@ -168,8 +170,18 @@ export const readVerbs = ({
 				if (!passive) leave([feed])
 			}
 		},
+		/** Runs `work` as a reader of `feed`, which streams until it ends. */
+		readWhile: async <T>(feed: Feed, work: () => Promise<T>) => {
+			try {
+				await count([feed], 1)
+				return await work()
+			} finally {
+				leave([feed])
+			}
+		},
 		/** Lets no departed reader's `lingerMs` outlive the session. */
 		forget: () => {
+			over = true
 			for (const timer of lingering) clearTimeout(timer)
 		},
 	}

@@ -6,7 +6,14 @@ import { CLOCK } from './clock'
 import { deviceReadings } from './computed'
 import { computerClock } from './computer'
 import { COMPUTER } from './computerName'
-import { controlSession, readingsFromSession, sessionEventsFrom, sessionRunning, streamFromSession } from './control'
+import {
+	controlSession,
+	photoFromSession,
+	readingsFromSession,
+	sessionEventsFrom,
+	sessionRunning,
+	streamFromSession,
+} from './control'
 import {
 	AUTO,
 	type Feed,
@@ -28,7 +35,7 @@ import { tsDemuxer } from './mpegts'
 import { startSession } from './session'
 import { parseRates, passMsOf, SENSORS } from './signals'
 import { formatEvent, type SessionStatus } from './status'
-import { assertUnheld, photoOf } from './still'
+import { heldBy, photoOf } from './still'
 import { toolPath } from './tools'
 
 const statusIn = ({ feeds }: SessionStatus, feed: Feed) =>
@@ -351,7 +358,7 @@ export const snapFeed = async (
 	})
 }
 
-/** `hwio snap --photo`: the phone camera's own full-sensor photo on stdout, from a run of its own (`photoOf`). Turned by `orient`, a flag typed, else as the running session has the phone (`hwio orient`), else by its options. */
+/** `hwio snap --photo`: the phone camera's own full-sensor photo on stdout, from the running session where it streams that lens, else from a run of its own (`photoOf`). Turned by `orient`, a flag typed, else as the running session has the phone (`hwio orient`), else by its options. */
 export const snapPhoto = async (
 	feed: Feed,
 	{ format, timeout, orient }: { format: string; timeout: string; orient?: string },
@@ -362,10 +369,11 @@ export const snapPhoto = async (
 	const session = (await sessionRunning(port)) ? await controlSession(port) : undefined
 	const turned = orient ?? session?.orient[feed.phone] ?? options.orient
 	const { args, take } = photoOf(feed, devices.driverOf(feed.phone), { format, orient: turned, patienceMs })
-	if (session) assertUnheld(feed, session, port)
+	const streamed = session && heldBy(feed, session, port)
 	const late = (step: string) => `no photo from ${feedSpec(feed)} within ${timeoutS} s, still ${step}: raise --timeout`
-	await printTaken({ timeoutS, first: 'finding the phone', late }, ({ deadline, onStep }) =>
-		take({ ...args, log, signal: deadline, onStep }),
+	const first = streamed ? 'waiting for it from the running `hwio up`' : 'finding the phone'
+	await printTaken({ timeoutS, first, late }, ({ deadline: signal, onStep }) =>
+		streamed ? photoFromSession(port, feed.phone, args, { log, signal }) : take({ ...args, log, signal, onStep }),
 	)
 }
 

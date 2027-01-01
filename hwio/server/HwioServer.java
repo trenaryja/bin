@@ -59,13 +59,18 @@ import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Streams this phone's cameras or lenses as MPEG-TS (H.264 or HEVC, {@link #mime}) on abstract sockets {@code hwio_<scid>_<stream>}, its screen likewise ({@link Screen}), and its mic and playback audio as AAC ({@link Audio}, {@link PlaybackAudio}); {@code HwioServer list} prints its cameras as one JSON line, {@code HwioServer photo} takes one photo ({@link Still}).
+ * Streams this phone's cameras or lenses as MPEG-TS (H.264 or HEVC, {@link #mime}) on abstract sockets {@code hwio_<scid>_<stream>}, its screen likewise ({@link Screen}), and its mic and playback audio as AAC ({@link Audio}, {@link PlaybackAudio}); {@code HwioServer list} prints its cameras as one JSON line, {@code HwioServer photo} takes one photo, as does stdin {@code photo} from a camera it streams ({@link Still}).
  * - All streams are stamped on the phone's boot clock, so streams of one phone line up wherever they are muxed; stdin {@code clock <id>} reads it ({@link #clock}).
  * - Several cameras stream only from one process, opened together before any starts: two processes evict each other, and the Pixel 5a refuses a second open once the first streams (both measured).
  * - A client may drop and reconnect at any time; the cameras keep running and each new client starts at a fresh keyframe.
@@ -407,7 +412,7 @@ public final class HwioServer {
   private static final Map<String, String> GLASS = new HashMap<>();
 
   /** Where stdin's lines go once the cameras stream; until then they're ignored. */
-  private static volatile java.util.function.Consumer<String> control = line -> {};
+  private static volatile Consumer<String> control = line -> {};
 
   /** stdin carries clock pings ({@link #clock}) and control lines ({@link #command}), and closes when the adb shell that started this ends; without a tty, nothing else would stop it. */
   private static void watchStdin() {
@@ -437,12 +442,17 @@ public final class HwioServer {
    * One control line from stdin:
    * - {@code set <stream> <ms> <ease> <key>=<value>...} sets the camera {@code stream} comes from ({@link Controls}), numbers reached over {@code ms} from wherever they are now. {@code ease} is the easing's progress sampled at evenly spaced times from 0 to 1, comma-separated (CSS {@code linear()} stops; may overshoot 0 and 1).
    * - {@code late <stream>}: {@code stream}'s frames reach the viewer queued past what its link carries, somewhere downstream of this phone's writer (adb, Wi-Fi), so its bitrate halves as if its own queue overflowed ({@link LinkRate#behind}).
+   * - {@code photo <id> <stream> <jpg|dng> <orient> <patience ms>}: one photo from the camera or lens {@code stream} is of, which streams on ({@link Still#live}).
    */
   private static void command(String line, List<Output> outputs) {
     String[] words = line.split("\\s+");
     try {
+      if (words[0].equals(Still.NAME) && words.length == 6) {
+        photo(words, outputs);
+        return;
+      }
       boolean late = words[0].equals("late") && words.length == 2;
-      if (!late && (!words[0].equals("set") || words.length < 5)) throw new IllegalArgumentException("expected set <stream> <ms> <ease> <key>=<value>... or late <stream>");
+      if (!late && (!words[0].equals("set") || words.length < 5)) throw new IllegalArgumentException("expected set <stream> <ms> <ease> <key>=<value>..., late <stream> or photo <id> <stream> <jpg|dng> <orient> <patience ms>");
       Output output = null;
       for (Output candidate : outputs) if (candidate.name.equals(words[1])) output = candidate;
       if (output == null || late && output.encoder == null) throw new IllegalArgumentException("no " + words[1] + " stream running");
@@ -458,6 +468,20 @@ public final class HwioServer {
     } catch (Exception e) {
       System.err.println("ignored \"" + line + "\": " + e.getMessage());
     }
+  }
+
+  /** Takes the photos asked of streaming cameras, one at a time. Its thread starts at the first. */
+  private static final ExecutorService PHOTOS = Executors.newSingleThreadExecutor(task -> new Thread(task, "photo"));
+
+  private static void photo(String[] words, List<Output> outputs) {
+    long patienceMs = Long.parseLong(words[5]);
+    for (Output output : outputs)
+      if (output.name.equals(words[2])) {
+        Still.Reply reply = new Still.Reply(words[1], output.socketName + "-photo-" + words[1], Still.deadline(patienceMs));
+        PHOTOS.execute(() -> Still.live(output.device, output.lens, words[3], words[4], patienceMs, output.device.handler, reply));
+        return;
+      }
+    throw new IllegalArgumentException("no " + words[2] + " stream running");
   }
 
   /** scrcpy's shims give the shell user a working CameraManager and AudioRecord on every Android version scrcpy supports. */
@@ -745,8 +769,8 @@ public final class HwioServer {
     public void onAccuracyChanged(Sensor sensor, int accuracy) {}
   }
 
-  /** One opened camera id: one capture session at one frame rate, feeding each of its outputs (itself, or its lenses). */
-  private static final class Device {
+  /** One opened camera id: one capture session at one frame rate, feeding each of its outputs (itself, or its lenses), and, while a photo is taken, another that reaches the photo too. */
+  private static final class Device implements Still.Source {
     final String id;
     final CameraCharacteristics characteristics;
     final List<Output> outputs = new ArrayList<>();
@@ -871,6 +895,8 @@ public final class HwioServer {
             if (error == ERROR_CAMERA_IN_USE && device == null) awaitFree(manager, handler, opened, names);
             // checkConcurrent already refused what the phone can't open together, so too many cameras open means another process still holds one: often the server this one replaced, still letting go (measured on the Pixel 5a).
             else if (error == ERROR_MAX_CAMERAS_IN_USE) fail(1, names + " camera busy: another process still holds a camera; retrying");
+            // A photo's doing says nothing of the streams, which start again as they were.
+            else if (error == ERROR_CAMERA_DEVICE && photographing) fail(1, names + " camera failed taking a photo while streaming (device error); starting it again");
             // A device error is what a size the pipeline can't carry straight to the encoder gives (the Pixel 5a's full 4032x3024 sensor, measured; it restarts the camera service): stepping down costs little, since hwio climbs back once a set holds.
             else if (error == ERROR_CAMERA_DEVICE) fail(EXIT_OVERLOADED, names + " camera failed at this size and rate (device error)");
             else fail(1, names + " camera error " + error);
@@ -901,7 +927,20 @@ public final class HwioServer {
       }, handler);
     }
 
+    /** What runs the streams; null while one session gives way to another, when settings wait for the next to take them. */
     private CameraCaptureSession session;
+    /** How many sessions were asked for: only the last counts ({@link #configure}). */
+    private int sessions;
+    /** The streams' own session, which a photo's gives back to: its outputs, kept so the camera service sees the same ones, and its {@code SessionConfiguration} type. */
+    private final List<OutputConfiguration> streams = new ArrayList<>();
+    private int streamsType;
+    /** Takes each frame's result while a photo's session runs, or null. */
+    private Consumer<TotalCaptureResult> watcher;
+    /** From a photo's session being asked for until the streams' own gives a frame again. */
+    private boolean photographing;
+    /** What the steps of every photo and size since the streams last ran alone took, in order, and when the last of them ended ({@link #stepped}). */
+    private final List<String> steps = new ArrayList<>();
+    private long steppedAt;
     private CaptureRequest.Builder request;
     private Handler handler;
     /** The picture settings every request carries; set once the session is configured. */
@@ -917,7 +956,8 @@ public final class HwioServer {
       public void onCaptureCompleted(CameraCaptureSession session, CaptureRequest request, TotalCaptureResult result) {
         String physical = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID);
         String now = physical == null ? null : GLASS.getOrDefault(physical, "physical camera " + physical);
-        if (throughDefault && now != null && !now.equals(outputs.get(0).lens.name))
+        // A photo's session may pick its glass as it likes: its photo names the lens itself.
+        if (throughDefault && !photographing && now != null && !now.equals(outputs.get(0).lens.name))
           fail(EXIT_UNSUPPORTED, "camera " + id + " moved " + outputs.get(0).lens.name + "'s high-speed stream onto " + now + " glass; ask its ordinary rates, or " + facingOf(characteristics) + " for whichever glass the camera picks");
         if (now != null && !now.equals(glass)) {
           if (glass != null) System.err.printf("camera %s now on %s glass at %.2fx%n", id, now, controls.zoomNow());
@@ -928,6 +968,13 @@ public final class HwioServer {
           for (Output output : outputs) System.out.println(output.name + " settled");
         }
         if (controls.observe(result) | controls.step()) send();
+        if (watcher != null && session == Device.this.session) watcher.accept(result);
+        // By the field, not `session`: a high-speed session's results name the plain one inside it.
+        if (photographing && watcher == null && Device.this.session != null) {
+          photographing = false;
+          stepped("their first frame");
+          System.err.println("camera " + id + " photo while streaming: " + String.join(", ", steps));
+        }
       }
     };
 
@@ -948,6 +995,7 @@ public final class HwioServer {
     }
 
     private void send() {
+      if (session == null) return;
       controls.apply(request);
       try {
         repeat();
@@ -964,7 +1012,7 @@ public final class HwioServer {
     }
 
     void stream(Handler handler, CountDownLatch streaming) throws Exception {
-      List<OutputConfiguration> configurations = new ArrayList<>();
+      this.handler = handler;
       List<Surface> surfaces = new ArrayList<>();
       Range<Integer> fpsRange = rates.get(rate);
       boolean fast = highSpeed.contains(fpsRange);
@@ -976,35 +1024,154 @@ public final class HwioServer {
         if (output.direct()) configuration.setTimestampBase(OutputConfiguration.TIMESTAMP_BASE_REALTIME);
         if (output.lens.physical != null && !throughDefault) configuration.setPhysicalCameraId(output.lens.physical);
         if (dynamicRange != DynamicRange.STANDARD) configuration.setDynamicRangeProfile(dynamicRange.profile);
-        configurations.add(configuration);
+        streams.add(configuration);
       }
       if (fast) System.err.println("camera " + id + " in its high-speed mode at " + fpsRange.getUpper() + " fps: the camera keeps exposure, focus and white balance automatic there, ignoring manual settings");
-      device.createCaptureSession(new SessionConfiguration(fast ? SessionConfiguration.SESSION_HIGH_SPEED : SessionConfiguration.SESSION_REGULAR, configurations,
-          handler::post, new CameraCaptureSession.StateCallback() {
-            @Override
-            public void onConfigured(CameraCaptureSession session) {
-              try {
-                // A live view, not a recording: frames as soon as they're ready over a steady rate.
-                CaptureRequest.Builder request = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-                for (Surface surface : surfaces) request.addTarget(surface);
-                request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange);
-                controls = new Controls(id, characteristics, fps(), rawZoom(), request.build());
-                controls.apply(request);
-                Device.this.session = session;
-                Device.this.request = request;
-                Device.this.handler = handler;
-                repeat();
-                streaming.countDown();
-              } catch (Exception e) {
-                fail(1, "camera " + id + " request failed: " + e);
-              }
-            }
+      streamsType = fast ? SessionConfiguration.SESSION_HIGH_SPEED : SessionConfiguration.SESSION_REGULAR;
+      configure(streamsType, streams, null, session -> {
+        if (session == null) fail(EXIT_OVERLOADED, "camera " + id + " wouldn't configure these streams together at this size and rate");
+        try {
+          // A live view, not a recording: frames as soon as they're ready over a steady rate.
+          request = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+          for (Surface surface : surfaces) request.addTarget(surface);
+          request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange);
+          controls = new Controls(id, characteristics, fps(), rawZoom(), request.build());
+          run(session, fpsRange);
+          streaming.countDown();
+        } catch (Exception e) {
+          fail(1, "camera " + id + " request failed: " + e);
+        }
+      });
+    }
 
-            @Override
-            public void onConfigureFailed(CameraCaptureSession session) {
-              fail(EXIT_OVERLOADED, "camera " + id + " wouldn't configure these streams together at this size and rate");
+    /**
+     * Puts a session of {@code outputs} in place of any before it; {@code then} gets it, or null when the camera won't run them together. One replaced before it was ready is dropped.
+     * - {@code first}: its first request, or null. Without it Android's camera service configures the session by the last template asked for, and may again at a first request whose session keys differ ({@code Camera3Device::updateSessionParameters}).
+     */
+    private void configure(int type, List<OutputConfiguration> outputs, CaptureRequest first, Consumer<CameraCaptureSession> then) throws CameraAccessException {
+      session = null;
+      int mine = ++sessions;
+      SessionConfiguration wanted = configuration(type, outputs, configured -> {
+        if (mine == sessions) then.accept(configured);
+      });
+      if (first != null) wanted.setSessionParameters(first);
+      device.createCaptureSession(wanted);
+    }
+
+    private SessionConfiguration configuration(int type, List<OutputConfiguration> outputs, Consumer<CameraCaptureSession> then) {
+      return new SessionConfiguration(type, outputs, handler::post, new CameraCaptureSession.StateCallback() {
+        @Override
+        public void onConfigured(CameraCaptureSession session) {
+          then.accept(session);
+        }
+
+        @Override
+        public void onConfigureFailed(CameraCaptureSession session) {
+          then.accept(null);
+        }
+      });
+    }
+
+    /** {@link #request} at {@code fpsRange}, with the settings as they are by now. */
+    private CaptureRequest requestAt(Range<Integer> fpsRange) {
+      request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange);
+      controls.apply(request);
+      return request.build();
+    }
+
+    /** Ends a photo's step, which began as the one before it ended. */
+    private void stepped(String step) {
+      long now = System.nanoTime();
+      steps.add(step + " " + TimeUnit.NANOSECONDS.toMillis(now - steppedAt) + " ms");
+      steppedAt = now;
+    }
+
+    /** Streams from {@code session} at {@code fpsRange}. */
+    private void run(CameraCaptureSession session, Range<Integer> fpsRange) throws CameraAccessException {
+      requestAt(fpsRange);
+      this.session = session;
+      repeat();
+    }
+
+    /** The streams with {@code photo} beside them, at their rate, or at the camera's best ordinary one where theirs takes its high-speed mode, which carries no photo. A camera that can say it won't is asked first, so its streams run on untouched. */
+    @Override
+    public CameraCaptureSession session(OutputConfiguration photo, Consumer<TotalCaptureResult> frames, long deadline) throws Exception {
+      List<OutputConfiguration> all = new ArrayList<>(streams);
+      all.add(photo);
+      try {
+        if (!device.isSessionConfigurationSupported(configuration(SessionConfiguration.SESSION_REGULAR, all, unused -> {}))) return null;
+      } catch (UnsupportedOperationException untold) {
+        // This camera can't say: trying is how to know.
+      }
+      Range<Integer> best = rates.get(rate);
+      for (Range<Integer> range : rates) if (highSpeed.contains(best) && !highSpeed.contains(range)) best = range;
+      Range<Integer> fpsRange = best;
+      CompletableFuture<CameraCaptureSession> running = new CompletableFuture<>();
+      handler.post(() -> {
+        if (photographing) stepped(watcher == null ? "until another was asked for" : "a size that gave no photo");
+        else {
+          steps.clear();
+          steppedAt = System.nanoTime();
+        }
+        photographing = true;
+        watcher = frames;
+        try {
+          configure(SessionConfiguration.SESSION_REGULAR, all, requestAt(fpsRange), session -> {
+            stepped("its session");
+            try {
+              if (session != null) run(session, fpsRange);
+              running.complete(session);
+            } catch (Exception e) {
+              running.completeExceptionally(e);
             }
-          }));
+          });
+        } catch (Exception e) {
+          running.completeExceptionally(e);
+        }
+      });
+      return Still.within(running, deadline);
+    }
+
+    /** Framed and exposed as the streams are, and with every one of their session keys: one that differs may have the camera service stop and configure the session again for the photo, and once more for the next frame. */
+    @Override
+    public CaptureRequest.Builder still(long deadline) throws Exception {
+      FutureTask<CaptureRequest.Builder> made = new FutureTask<>(() -> {
+        CaptureRequest.Builder still = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+        controls.apply(still);
+        List<CaptureRequest.Key<?>> keys = characteristics.getAvailableSessionKeys();
+        if (keys != null) for (CaptureRequest.Key<?> key : keys) copy(key, request, still);
+        stepped("exposure and focus");
+        return still;
+      });
+      handler.post(made);
+      return Still.within(made, deadline);
+    }
+
+    private static <T> void copy(CaptureRequest.Key<T> key, CaptureRequest.Builder from, CaptureRequest.Builder to) {
+      to.set(key, from.get(key));
+    }
+
+    /** Gives the streams their own session back, if a photo's took its place. */
+    @Override
+    public void resume() {
+      handler.post(() -> {
+        if (watcher == null) return;
+        watcher = null;
+        stepped("the picture");
+        try {
+          configure(streamsType, streams, requestAt(rates.get(rate)), session -> {
+            stepped("the streams' session");
+            try {
+              if (session == null) throw new IllegalStateException("the camera wouldn't configure them again");
+              run(session, rates.get(rate));
+            } catch (Exception e) {
+              fail(1, "camera " + id + " didn't go back to its streams after a photo (" + e + "); starting it again");
+            }
+          });
+        } catch (Exception e) {
+          fail(1, "camera " + id + " didn't go back to its streams after a photo (" + e + "); starting it again");
+        }
+      });
     }
   }
 

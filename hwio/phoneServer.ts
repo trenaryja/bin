@@ -83,6 +83,19 @@ export const assertFree = async (
 	}
 }
 
+/** The code the phone's shell exits with once SIGABRT ended the server, 128 + 6, printing a bare "Aborted". */
+export const ABORTED = 134
+
+/** Why native code on the phone at `serial` ended run `id`'s server with SIGABRT, from the phone's crash log: no Java handler sees it. */
+export const abortCause = async (serial: string, id: string, signal?: AbortSignal) => {
+	const crashLog = ['adb', '-s', serial, 'logcat', '-b', 'crash', '-d']
+	const printed = await adbText([...crashLog, '-v', 'raw'], signal).catch(() => '')
+	const report = printed.split(/^\*{3}(?: \*{3})+$/m).findLast((text) => text.includes(`${SERVER.main} ${id} `))
+	// Several lines where Java's runtime aborts: what was wrong, then the calls it came from.
+	const cause = /^Abort message: '([\s\S]*?)'\r?$/m.exec(report ?? '')?.[1]?.replaceAll(/\s+/g, ' ')
+	return `hwio's server on the phone aborted: ${cause ?? `its crash log doesn't say why (\`${crashLog.join(' ')}\`)`}`
+}
+
 export const serverCommand = (serial: string, id: string, args: string[]) => [
 	'adb',
 	'-s',

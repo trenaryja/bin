@@ -50,6 +50,8 @@ export type DeviceGroup = {
 	answers?: (withinMs: number) => Promise<boolean>
 	/** The local port carrying `stream` as MPEG-TS, while it streams. */
 	port: (stream: Stream) => number | undefined
+	/** One photo from a camera the live run streams, which streams on; a device that takes none leaves it out. */
+	photo?: (args: PhotoArgs & { log: Log; signal: AbortSignal }) => Promise<Uint8Array>
 	/** Runs `streams` from now on, none to stop; resolves once every run it ends has let go of its hardware. */
 	set: (streams: readonly Stream[]) => Promise<void>
 	close: () => Promise<void>

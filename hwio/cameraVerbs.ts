@@ -1,9 +1,11 @@
 import { type controlMemory, parseSettings } from './controls'
-import { type Feed, feedName, feedSpec, groupOf, type IsPhone, type Orient, type Stream } from './core'
+import { type Feed, feedName, feedSpec, groupOf, type IsPhone, type Orient, type PhotoArgs, type Stream } from './core'
 import type { DeviceGroup } from './driver'
+import type { Log } from './log'
+import type { readVerbs } from './reading'
 import { settled } from './reconcile'
 import { groupKey } from './recover'
-import type { FeedStatus, SessionStatus } from './status'
+import type { FeedState, FeedStatus, SessionStatus } from './status'
 
 /** The verbs that change a session's cameras while they stream. */
 export const cameraVerbs = ({
@@ -12,6 +14,8 @@ export const cameraVerbs = ({
 	listeners,
 	orients,
 	settings,
+	photos,
+	readWhile,
 	isPhone,
 	enqueue,
 	changed,
@@ -23,6 +27,9 @@ export const cameraVerbs = ({
 	listeners: Set<() => void>
 	orients: Map<string, Orient>
 	settings: ReturnType<typeof controlMemory>
+	/** The feeds a photo is being taken of, one entry for each asked. */
+	photos: Set<Feed>
+	readWhile: ReturnType<typeof readVerbs>['readWhile']
 	isPhone: IsPhone
 	enqueue: (what: string, run: () => Promise<void>) => Promise<void>
 	changed: () => void
@@ -56,5 +63,29 @@ export const cameraVerbs = ({
 		if (words.length > 0) groups.get(groupKey(feed.phone, 'camera'))?.runner.control(line)
 		changed()
 		return status()
+	},
+	/** One full-sensor photo from `feed`'s lens, which streams on, held as by a reader until the photo is over; one still starting is waited for. */
+	photo: async ({ phone, stream }: Feed, asked: Omit<PhotoArgs, 'stream'> & { log: Log; signal: AbortSignal }) => {
+		const feed = { phone, stream }
+		const assertState = (...taken: FeedState[]) => {
+			const { state = 'off', error } = feeds.get(feedName(feed)) ?? {}
+			if (groupOf(stream) !== 'camera' || !taken.includes(state))
+				throw new Error(
+					`no photo from ${feedSpec(feed)}: it is ${state} here${error ? ` (${error})` : ''}, and a photo comes from a camera or lens that streams`,
+				)
+		}
+		// Before it is read, which would start a lens that is off.
+		assertState('starting', 'live')
+		return readWhile(feed, async () => {
+			await settled(feeds, listeners, [feedName(feed)])
+			assertState('live')
+			const take = groups.get(groupKey(phone, groupOf(stream)))?.runner.photo
+			if (!take)
+				throw new Error(
+					`no photo from ${feedSpec(feed)}: a computer's camera gives none, \`hwio snap ${feedSpec(feed)}\` a frame of its video`,
+				)
+			photos.add(feed)
+			return take({ ...asked, stream }).finally(() => photos.delete(feed))
+		})
 	},
 })

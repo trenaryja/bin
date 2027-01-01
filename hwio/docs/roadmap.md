@@ -80,7 +80,7 @@ What scrcpy does and hwio doesn't.
 
 ## Camera
 
-- Stills: Ultra HDR, and a photo while that phone's cameras stream (`snap --photo` needs them free).
+- Stills: Ultra HDR, and a photo from a lens the session doesn't stream while it streams others of that phone.
 - Video above 12 MP: Android lists those sizes separately.
 - Slow shutter: exposure stops at the frame rate; hwio should lower the rate and say so.
 - Codecs: AV1 and VP9 where the phone encodes them, if a container both ends read can carry them.

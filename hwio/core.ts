@@ -222,7 +222,7 @@ export const SNAP_OPTIONS = {
 	photo: {
 		type: 'boolean',
 		default: false,
-		help: "a phone camera's own full-sensor photo, not a frame of its video: taken once exposure and focus settle, half of --timeout at most; none of the phone's cameras may be streaming",
+		help: "a phone camera's own full-sensor photo, not a frame of its video: taken once exposure and focus settle, half of --timeout at most. A lens the running `hwio up` streams gives it there and streams on, its picture perhaps pausing meanwhile; another lens of that phone needs its cameras off",
 	},
 	format: {
 		type: 'string',
@@ -332,13 +332,17 @@ export const parseStreamOptions = (
 /** A phone server's options: the parsed `hwio up` options, and `held`, no user option but the encoders the phone's other groups already run, filled in at each start. */
 export type StreamOptions = ReturnType<typeof parseStreamOptions> & { held?: readonly Held[] }
 
-/** What a photo is taken with (`SERVER.photoArgs`). */
+/** What a photo is taken with (`SERVER.photoArgs`, `SERVER.photoLine`). */
 export type PhotoArgs = {
 	stream: Stream
 	format: (typeof SNAP_FORMATS.photo)[number]
 	orient: Orient
 	patienceMs: number
 }
+
+const socketOf = (scid: string, stream: Stream) => `hwio_${scid}_${stream}`
+
+const photoWords = ({ stream, format, orient, patienceMs }: PhotoArgs) => [stream, format, orient, String(patienceMs)]
 
 const BESIDE = 'refused-beside'
 
@@ -384,7 +388,7 @@ export const SERVER = {
 		return tag === BESIDE && rest.length === 0 && streams.length > 0 && streams.every(isStream) ? streams : undefined
 	},
 	clock: CLOCK,
-	socket: (scid: string, stream: Stream) => `hwio_${scid}_${stream}`,
+	socket: socketOf,
 	/** The MPEG-TS PID each stream's muxer writes (`TsMuxer.video()` / `TsMuxer.audio()`). */
 	pid: (stream: Stream) => (isAudio(stream) ? 0x1_01 : 0x1_00),
 	/** The server's arguments: `<scid>`, each of `SERVER_OPTIONS` as `<key>=<value>`, `held=<stream>:<W>x<H>@<fps>[:starting],…` while the phone's other groups take encoders (`Held`), then the streams. */
@@ -412,7 +416,16 @@ export const SERVER = {
 	},
 	listArgs: ['list'],
 	/** A run that takes one photo (`Still.java`), its file alone on stdout, waiting up to `patienceMs` for exposure and focus to settle. */
-	photoArgs: (asked: PhotoArgs) => ['photo', asked.stream, asked.format, asked.orient, String(asked.patienceMs)],
+	photoArgs: (asked: PhotoArgs) => ['photo', ...photoWords(asked)],
+	/** The stdin line that asks a running server for photo `id` from a camera it streams, which streams on (`Still.live`); it gives up at twice `patienceMs`. */
+	photoLine: (id: number, asked: PhotoArgs) => ['photo', id, ...photoWords(asked)].join(' '),
+	/** A `photo <id> <is>[ <text>]` line, how photo `id` goes: `ready`, its file waits on `photoSocket`; `note`, what to know of it; then `done`, sent whole, `text` its bytes, or `failed`, `text` why. Anything else -> undefined. */
+	photoSaid: (line: string) => {
+		const match = /^photo (\d+) (?:(ready)|(note|failed|done) (.+))$/.exec(line)
+		return match && { id: Number(match[1]), is: match[2] ?? match[3], text: match[4] ?? '' }
+	},
+	/** Where photo `id` of `stream` waits to be read, once. */
+	photoSocket: (scid: string, stream: Stream, id: number) => `${socketOf(scid, stream)}-photo-${id}`,
 	/** A run that prints the phone's sensors (`Sensors.java`), a pass every `everyMs`, or `once`: those of each `kinds` at its own rate, the rest at `restMs`; no rate, not run. */
 	sensorsArgs: ({ everyMs, once, rates }: ReadingsArgs, kinds: ReadonlyMap<string, number | undefined>) => [
 		'sensors',

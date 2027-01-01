@@ -279,6 +279,21 @@ const optionTaker = ({
 	}
 }
 
+/** `reading` with the feeds a photo is being taken of (`photos`), whose phones' feeds have no rate in its `links` meanwhile: one the photo pauses or slows is no stall or shortfall, and a restart for it would end the photo. */
+const besidePhotos = <T extends { links: { rate: (name: string) => number | undefined } }>(
+	reading: T,
+	feeds: ReadonlyMap<string, FeedStatus>,
+) => {
+	const photos = new Set<Feed>()
+	const { rate } = reading.links
+	const beside = (name: string) => photos.values().some(({ phone }) => phone === feeds.get(name)?.feed.phone)
+	return {
+		...reading,
+		photos,
+		links: { ...reading.links, rate: (name: string) => (beside(name) ? undefined : rate(name)) },
+	}
+}
+
 /** A live set of feeds, each streaming while it is on or read, toggled at any time while the rest keep going: each device's group restarts only when its own streams change. `options` gives a device's server options at each start of its server. */
 export const startSession = ({
 	devices: { driverOf, isPhone },
@@ -318,13 +333,14 @@ export const startSession = ({
 		for (const listener of listeners) listener()
 	}
 	const { enqueue, idle } = serialQueue(log)
-	const { hub, latencies, links, hold } = feedReading({
+	const reading = feedReading({
 		feeds,
 		groups,
 		syncOf: (phone) => options(phone).sync,
 		frameMs: frameMs(AUTO.fps),
 		log,
 	})
+	const { hub, latencies, links, hold, photos } = besidePhotos(reading, feeds)
 	const phones = () => streamingPhones(groups.values())
 	const health = watchHealth({ read: readings?.read, isPhone, streaming: phones, log, changed })
 	listeners.add(health.follow)
@@ -386,7 +402,8 @@ export const startSession = ({
 	})
 	if (rules)
 		listeners.add(() => rules.follow(R.unique(Array.from(feeds.values(), ({ feed }) => feed.phone)), taking.refresh))
-	const { forget, ...readers } = readVerbs({ feeds, isPhone, hold, follow, chains, lingerMs, enqueue, reconcile })
+	const shared = { feeds, isPhone, enqueue, reconcile }
+	const { forget, readWhile, ...readers } = readVerbs({ ...shared, hold, follow, chains, lingerMs })
 	return {
 		/** Turns `targets` on or off (`toggle` flips each); off with none named turns every feed off. One turned on that failed starts again. Resolves once each feed turned on is live or failing, or after `SETTLE_MS`. */
 		set: async (targets: Feed[], to: boolean | 'toggle') => {
@@ -405,7 +422,7 @@ export const startSession = ({
 			return status()
 		},
 		...readers,
-		...cameraVerbs({ feeds, groups, listeners, orients, settings, isPhone, enqueue, changed, reconcile, status }),
+		...cameraVerbs({ ...shared, groups, listeners, orients, settings, photos, readWhile, changed, status }),
 		status,
 		watch: (listener: () => void) => {
 			listeners.add(listener)

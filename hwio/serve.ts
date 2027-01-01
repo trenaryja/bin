@@ -4,7 +4,7 @@ import * as R from 'remeda'
 import { z } from 'zod'
 import { COMPUTER } from './computerName'
 import { sessionRunning } from './control'
-import { deviceOf, type Feed, feedSpec, groupOf, isAudio, parseFeed, parseOrient, SOUND } from './core'
+import { deviceOf, type Feed, feedSpec, groupOf, isAudio, parseFeed, parseOrient, SNAP_FORMATS, SOUND } from './core'
 import type { Devices } from './devices'
 import { BACKLOG_MS, recentBytes } from './hub'
 import type { Log } from './log'
@@ -12,11 +12,22 @@ import type { ReadingsHub } from './readingsHub'
 import type { Session } from './session'
 import { EVERY_OPTION, parseRates, type Reading } from './signals'
 import { describeFeed, sessionEvents, type SessionStatus } from './status'
+import { PHOTO_NOTES } from './still'
 import { feedPage, viewMessage, WALL_PAGE } from './viewer'
 
 const Change = z.object({ feeds: z.array(z.string()), to: z.union([z.boolean(), z.literal('toggle')]) })
 const Turn = z.object({ phone: z.string(), orient: z.string() })
+const Photo = z.object({
+	feed: z.string(),
+	format: z.enum(SNAP_FORMATS.photo),
+	orient: z.string(),
+	patienceMs: z.int().positive(),
+})
+const PHOTO_TYPES = { jpg: 'image/jpeg', dng: 'image/x-adobe-dng' } as const
 const Adjust = z.object({ feed: z.string(), settings: z.array(z.string()), ms: z.number().nonnegative() })
+
+const refusal = (error: unknown, headers?: Record<string, string>) =>
+	new Response(error instanceof z.ZodError ? z.prettifyError(error) : messageOf(error), { status: 400, headers })
 
 const eventStream = (session: Session) => {
 	let unwatch: () => void = R.doNothing()
@@ -157,6 +168,25 @@ const routesOf = (
 			return Response.json(session.adjust(parseFeed(feed, devices.isPhone), settings, ms))
 		},
 	},
+	'POST /photo': {
+		help: '{ feed, format: "jpg" | "dng", orient, patienceMs }: a full-sensor photo from a camera that streams (`hwio snap --photo`), which streams on; exposure and focus get `patienceMs` to settle, half of the longest it takes',
+		answer: async (request) => {
+			const { feed, orient, ...asked } = Photo.parse(await request.json())
+			const notes: string[] = []
+			const noted = () => ({ [PHOTO_NOTES.header]: PHOTO_NOTES.write(notes) })
+			try {
+				const photo = await session.photo(parseFeed(feed, devices.isPhone), {
+					...asked,
+					orient: parseOrient(orient),
+					log: (note) => void notes.push(note),
+					signal: request.signal,
+				})
+				return new Response(photo, { headers: { 'content-type': PHOTO_TYPES[asked.format], ...noted() } })
+			} catch (error) {
+				return refusal(error, noted())
+			}
+		},
+	},
 	'GET /events': {
 		help: 'everything now, then each change, a line of JSON each (`hwio watch --json`)',
 		answer: () => streamed(eventStream(session), 'application/x-ndjson'),
@@ -226,10 +256,7 @@ export const serveSession = async ({ port, ...served }: Served & { port: number 
 			idleTimeout: 0,
 			fetch: (request, server) =>
 				isOurs(request, server.port)
-					? answer(request, server).catch(
-							(error: unknown) =>
-								new Response(error instanceof z.ZodError ? z.prettifyError(error) : messageOf(error), { status: 400 }),
-						)
+					? answer(request, server).catch((error: unknown) => refusal(error))
 					: new Response('another site asked — open the address hwio prints itself', { status: 403 }),
 			websocket: {
 				open: (viewer) => show(served.session, viewer),

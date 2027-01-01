@@ -1,5 +1,9 @@
 import { messageOf } from '@trenaryja/config'
 import { $ } from 'bun'
+import events from 'node:events'
+import { connect } from 'node:net'
+import { addAbortSignal } from 'node:stream'
+import { buffer } from 'node:stream/consumers'
 import * as R from 'remeda'
 import { adb$, adbEnv, adbRun, adbText, backWithin, resolvePhone } from './adb'
 import { CLOCK_EVERY_MS, clockPings } from './clock'
@@ -20,11 +24,20 @@ import {
 } from './driver'
 import { lines } from './lines'
 import type { Log } from './log'
-import { assertFree, ensureServer, ownRun, removeServer, runId, serverCommand } from './phoneServer'
+import {
+	abortCause,
+	ABORTED,
+	assertFree,
+	ensureServer,
+	ownRun,
+	removeServer,
+	runId,
+	serverCommand,
+} from './phoneServer'
 import { phoneSignals, sensorsAsked } from './phoneSignals'
 import { sensorsRun } from './sensorsRun'
 import { asker, poll } from './signals'
-import { photoFrom } from './still'
+import { livePhotos, photoFrom } from './still'
 
 /** An error's message; a failed shell command's is what it printed to stderr (Bun's own says only "Failed with exit code 1"). */
 const reason = (error: unknown) =>
@@ -61,6 +74,8 @@ const launch = async (
 		refused: (refusal: Refusal) => void
 		display: (stream: string, off: boolean) => void
 		settled: (stream: string) => void
+		/** Why the run aborted (`abortCause`). */
+		aborted: () => Promise<string>
 	},
 ) => {
 	// An abort that landed during the awaits before this never reaches a listener added after it: the server would run with nothing left to stop it, and the next run would wait on it forever (seen: `hwio on` hung behind a quick off/on).
@@ -74,6 +89,7 @@ const launch = async (
 		void child.stdin.flush()
 	}
 	const clock = clockPings({ send, now: () => performance.now() })
+	const photos = livePhotos(send)
 	const pinging = setInterval(clock.round, CLOCK_EVERY_MS)
 	void child.exited.finally(() => {
 		open = false
@@ -106,6 +122,11 @@ const launch = async (
 			} else if (line) onError(line)
 		}
 	})()
+	/** The run's exit code, once all it said is in `errors`, an abort's cause last. */
+	const over = Promise.all([child.exited, stderr]).then(async ([code]) => {
+		if (code === ABORTED) errors.push(await on.aborted())
+		return code
+	})
 	const chosen = new Map<Stream, Chosen>()
 	let beside: Stream[] | undefined
 	// Read for the whole run: clock replies come after ready.
@@ -113,7 +134,7 @@ const launch = async (
 	void (async () => {
 		for await (const line of lines(child.stdout))
 			if (line === SERVER.ready) ready.resolve(true)
-			else if (!clock.heard(line)) {
+			else if (!clock.heard(line) && !photos.heard(line)) {
 				const display = displayOf(line)
 				if (display) on.display(display.stream, display.off)
 				const settled = SERVER.settled(line)
@@ -130,7 +151,7 @@ const launch = async (
 		.then(() => ready.resolve(false))
 		.catch(ready.reject)
 	if (!(await ready.promise)) {
-		const [code] = await Promise.all([child.exited, stderr])
+		const code = await over
 		signal.removeEventListener('abort', onAbort)
 		if (signal.aborted) throw new Error('stopped')
 		throw new ServerExit(errors.at(-1) ?? `phone server exited ${code}`, code, beside, chosen)
@@ -140,9 +161,10 @@ const launch = async (
 		errors.splice(0, errors.length, line)
 		log(line)
 	}
-	const exited = child.exited.finally(() => signal.removeEventListener('abort', onAbort))
+	const exited = over.finally(() => signal.removeEventListener('abort', onAbort))
+	void exited.then((code) => photos.ended(code ? errors.at(-1) : undefined))
 	clock.round()
-	return { chosen, exited, send, clock, lastError: () => errors.at(-1), beside: () => beside }
+	return { chosen, exited, send, clock, photos, lastError: () => errors.at(-1), beside: () => beside }
 }
 
 /** Resolves once `previous` has, saying so when it takes past two stop graces. */
@@ -217,6 +239,19 @@ const readyServer = async (
 	onStep("starting hwio's server on the phone")
 }
 
+/** What waits on the abstract socket `name` of the phone at `serial`, read to its end over a port forwarded for it alone. Once `signal` aborts it connects and leaves, which tells the phone to wait no longer. */
+const readSocket = async (serial: string, name: string, signal: AbortSignal) => {
+	const grace = graceAfter(signal)
+	const port = (await adbText(['adb', '-s', serial, 'forward', 'tcp:0', `localabstract:${name}`], grace)).trim()
+	try {
+		const socket = connect(Number(port), '127.0.0.1')
+		await events.once(socket, 'connect')
+		return await buffer(addAbortSignal(signal, socket))
+	} finally {
+		await adbRun(['adb', '-s', serial, 'forward', '--remove', `tcp:${port}`], grace).catch(R.doNothing())
+	}
+}
+
 /** Takes what run `id` left off the phones it was pushed to: its jars, then the forwards to its streams. */
 const clearRuns = async ({
 	id,
@@ -270,10 +305,8 @@ const phoneGroup = ({
 	const onStep = within?.onStep ?? R.doNothing()
 	const ports = new Map<Stream, number>()
 	const live = new Set<Stream>()
-	/** The live run's control line (`launch`'s `send`), while one is live. */
-	let send: ((line: string) => void) | undefined
-	/** The live run's clock on this Mac's (`clockOffset`), while one is live. */
-	let clock: ReturnType<typeof clockPings> | undefined
+	/** The live run and the phone it is on, while one is live. */
+	let up: (Pick<Awaited<ReturnType<typeof launch>>, 'send' | 'clock' | 'photos'> & { serial: string }) | undefined
 	/** Serials the jars went to (a phone back on a new ip:port is a new serial): where `close` cleans up. */
 	const pushed = new Set<string>()
 	let current: { controller: AbortController; done: Promise<void> } | undefined
@@ -319,19 +352,18 @@ const phoneGroup = ({
 					refused: (refusal) => onRefused(running, refusal),
 					display: (stream, off) => onState([stream], { state: 'display', off }),
 					settled: (stream) => onState([stream], { state: 'settled' }),
+					aborted: () => abortCause(serial, scid, signal),
 				})
 				onStep("waiting for a frame from hwio's server on the phone")
 				for (const stream of streams) live.add(stream)
-				send = server.send
-				clock = server.clock
+				up = { ...server, serial }
 				lastLive = streams
 				onState(streams, { state: 'live', serial, chosen: server.chosen })
 				seen = new Set()
 				delay = RETRY_MS.first
 				const code = await Promise.race([server.exited, aborted])
 				for (const stream of streams) live.delete(stream)
-				send = undefined
-				clock = undefined
+				up = undefined
 				if (code === undefined) {
 					await server.exited
 					break
@@ -375,11 +407,17 @@ const phoneGroup = ({
 	return {
 		id: scid,
 		control: (line: string) => {
-			send?.(line)
-			return send !== undefined
+			up?.send(line)
+			return up !== undefined
 		},
-		clock: () => clock?.offset(),
-		answers: (withinMs: number) => clock?.answers(withinMs) ?? Promise.resolve(false),
+		clock: () => up?.clock.offset(),
+		answers: (withinMs: number) => up?.clock.answers(withinMs) ?? Promise.resolve(false),
+		photo: async ({ log: note, signal, ...asked }) => {
+			if (!up) throw new Error(`no photo: ${phone}'s cameras are not streaming`)
+			const { serial, photos } = up
+			const collect = (id: number) => readSocket(serial, SERVER.photoSocket(scid, asked.stream, id), signal)
+			return photos.take(asked, { collect, log: note, signal })
+		},
 		port: (stream: Stream) => (live.has(stream) ? ports.get(stream) : undefined),
 		// The last run stops first, so two never fight over a camera.
 		set: (streams: readonly Stream[]) => {
