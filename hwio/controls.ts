@@ -221,9 +221,50 @@ export const refusedSetting = (line: string): { stream: string; refusal: Refusal
 	return { stream, refusal: { key, wire: value, ...(kept && { kept }), ...(beside.length > 0 && { beside }) } }
 }
 
-/** Whether `line` answers a setting asked of a phone's camera (taken, refused or clamped): each answer is news, however often it was said before. */
-export const answersSetting = (line: string) =>
-	/^camera \S+ [\w.-]+=\S+(?: over \d+ ms)?$/u.test(line) || refusedSetting(line) !== undefined
+/**
+ * What a line of the phone's stderr answers of the `set` lines it was given; undefined for any other line.
+ * - One setting, taken or refused: `setting`, as the line asked it (`<key>=<wire>`).
+ * - A clamp names none: the answer to its setting follows it.
+ * - A whole line it could not run (`ignored "<line>": <why>`): that `line`.
+ */
+const answerOf = (said: string): { setting?: string; line?: string } | undefined => {
+	const refusal = refusedSetting(said)?.refusal
+	if (refusal) return refusal.kept === undefined ? { setting: `${refusal.key}=${refusal.wire}` } : {}
+	return (
+		/^camera \S+ (?<setting>[\w.-]+=\S+)(?: over \d+ ms)?$/u.exec(said) ?? /^ignored "(?<line>set [^"]*)": /u.exec(said)
+	)?.groups
+}
+
+/** Whether `line` answers a setting asked of a phone's camera: each answer is news, however often it was said before. */
+export const answersSetting = (line: string) => answerOf(line) !== undefined
+
+/**
+ * The `set` lines one live run is given with `send`, and the phone's answers to them: each line of its stderr is told to `heard`. What `send` returns resolves once every setting of its line was answered, and never for a line whose answers don't come.
+ * - An answer names no stream, so it goes to the oldest line waiting on that setting: the phone answers its lines in order. Every line goes through here, a rule's too, and one given up on still takes its own answer.
+ */
+export const settingAnswers = (send: (line: string) => void) => {
+	const waiting: { line: string; left: string[]; answered: PromiseWithResolvers<void> }[] = []
+	return {
+		send: (line: string) => {
+			const left = line.split(' ').filter((word) => word.includes('='))
+			const answered: PromiseWithResolvers<void> = Promise.withResolvers()
+			if (left.length > 0) waiting.push({ line, left, answered })
+			else answered.resolve()
+			send(line)
+			return answered.promise
+		},
+		heard: (said: string) => {
+			const { setting = '', line: ignored } = answerOf(said) ?? {}
+			const index = waiting.findIndex(({ line, left }) => left.includes(setting) || line === ignored)
+			const due = waiting[index]
+			if (!due) return
+			due.left = due.line === ignored ? [] : due.left.filter((word) => word !== setting)
+			if (due.left.length === 0) due.answered.resolve()
+			// Any line before it was passed over: its answers are not to come.
+			waiting.splice(0, due.left.length === 0 ? index + 1 : index)
+		},
+	}
+}
 
 /** `wire` is what was asked; `kept`, when the camera clamped it rather than refused, what it applied; `beside`, the other streams that camera feeds. */
 export type Refusal = { key: string; wire: string; kept?: string; beside?: readonly string[] }

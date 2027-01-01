@@ -35,6 +35,7 @@ import { floorWarner, missesWhileLive } from './steer'
 import { COOL_HOLD_MS, screenCap } from './thermal'
 
 import { watchHealth } from './watch'
+import { ANSWER_MS } from './watchFeeds'
 
 /** What each feed's camera holds below its phone's floors (`missesWhileLive`), by phone and stream. */
 const floorMisser =
@@ -245,7 +246,7 @@ const groupUpdater =
 		health.live(phone)
 		if (groupOf(streams[0] ?? MIC) !== 'camera') return
 		recovery.ran(phone)
-		for (const line of settings.replay(phone, streams)) group?.runner.control(line)
+		for (const line of settings.replay(phone, streams)) void group?.runner.control(line)
 	}
 
 /** What takes up a device's options and camera settings that change while it streams (a rule starting or ending): `starts` notes what each group starts with, `refresh` sets its cameras as the rules now hold them and restarts the pictures that started under other options. Steering and sync take hold as they are, and sound keeps going. */
@@ -274,7 +275,7 @@ const optionTaker = ({
 		/** Forgets what `phone`'s cameras refused of `stream`, and sets it as that leaves it. */
 		refused: (phone: string, stream: Stream, refusal: Refusal) => {
 			const cameras = groups.get(groupKey(phone, 'camera'))
-			for (const line of settings.forget(phone, stream, refusal)) cameras?.runner.control(line)
+			for (const line of settings.forget(phone, stream, refusal)) void cameras?.runner.control(line)
 			changed()
 		},
 		refresh: (device: string) => {
@@ -285,7 +286,7 @@ const optionTaker = ({
 				const live = (cameras?.streams ?? []).filter(
 					(stream) => feeds.get(feedName({ phone: device, stream }))?.state === 'live',
 				)
-				for (const line of settings.follow(device, live)) cameras?.runner.control(line)
+				for (const line of settings.follow(device, live)) void cameras?.runner.control(line)
 			}
 			followed()
 			void enqueue('taking up changed options', async () => {
@@ -324,6 +325,7 @@ export const startSession = ({
 	options,
 	chains = new Map(),
 	lingerMs = 0,
+	answerMs = ANSWER_MS,
 	remembered = rememberedFile(),
 	readings,
 	rules,
@@ -335,6 +337,8 @@ export const startSession = ({
 	chains?: ReadonlyMap<string, readonly Feed[]>
 	/** How long a feed outlives its last reader (`--linger`). */
 	lingerMs?: number
+	/** How long `adjust` waits for a camera's answer before its status says none came (`unansweredMs`); a slow link may need longer. */
+	answerMs?: number
 	/** Where phones' learned caps and relay paths persist: none, the user's cache. */
 	remembered?: Remembered
 	/** The hub the session's `sensors` feeds are read through, listed in its status, and its streaming phones' health and the readings its feeds carry are read through; none, and no health is read (a `snap`). */
@@ -443,7 +447,7 @@ export const startSession = ({
 			return status()
 		},
 		...readers,
-		...cameraVerbs({ ...shared, groups, listeners, orients, settings, photos, readWhile, changed, status }),
+		...cameraVerbs({ ...shared, groups, listeners, orients, settings, photos, answerMs, readWhile, changed, status }),
 		status,
 		watch: (listener: () => void) => {
 			listeners.add(listener)

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { controlMemory, parseSettings, refusedSetting, setLine } from './controls'
+import { controlMemory, parseSettings, refusedSetting, setLine, settingAnswers } from './controls'
 
 const wire = (...words: string[]) => parseSettings(words).map(({ key, wire: value }) => `${key}=${value}`)
 
@@ -106,6 +106,22 @@ describe('default and clamps', () => {
 		memory.ask('5a', 'wide', parseSettings(['ev=1', 'zoom=2x']), 0)
 		memory.ask('5a', 'wide', parseSettings(['ev=default', 'zoom=default']), 0)
 		expect(memory.of('5a', 'wide')).toEqual({})
+	})
+	test("keeps a 60 fps camera's clamp through the line that then confirms the value asked", async () => {
+		const memory = controlMemory()
+		const answers = settingAnswers(() => {})
+		const asked = memory.ask('5a', 'back', parseSettings(['shutter=1']), 0)
+		const answered = answers.send(asked)
+		for (const line of [
+			'camera 0 shutter reaches 2.635e-05-0.01667 s at 60 fps; 1 clamped to 0.01667 for back',
+			'camera 0 shutter=1',
+		]) {
+			const clamp = refusedSetting(line)
+			if (clamp) memory.forget('5a', clamp.stream, clamp.refusal)
+			answers.heard(line)
+		}
+		await answered
+		expect(memory.of('5a', 'back')).toEqual({ shutter: '0.01667s' })
 	})
 	test('remembers what the camera clamped to, not what was typed', () => {
 		const memory = controlMemory()

@@ -86,6 +86,9 @@ export const assertFree = async (
 /** The code the phone's shell exits with once SIGABRT ended the server, 128 + 6, printing a bare "Aborted". */
 export const ABORTED = 134
 
+/** Whether `line` is that "Aborted", which names nothing: `abortCause` does. */
+export const isBareAbort = (line: string) => line.trim() === 'Aborted'
+
 /** What run `id`'s last report in a phone's crash log, as `logcat -v raw` prints it, says it aborted for. */
 const abortMessage = (crashLog: string, id: string) => {
 	// A stream's run has its id first; one that does one thing, after its verb.
@@ -132,7 +135,8 @@ export const ownRun = async (serial: string, runs: Set<string>, { signal, cleanu
 	})
 	return {
 		command: (args: (id: string) => string[]) => serverCommand(serial, id, args(id)),
-		aborted: () => abortCause(serial, id, signal),
+		// Asked within the cleanup's time: a run told to stop may abort as it does.
+		aborted: () => abortCause(serial, id, cleanup ?? signal),
 		end,
 	}
 }

@@ -9,15 +9,16 @@ import {
 	SERVER,
 	SNAP_FORMATS,
 	SNAP_OPTIONS,
+	type Stream,
 	type UpOptions,
 } from './core'
-import { type Driver, stopChild, type Within } from './driver'
+import { type Driver, type GroupState, stopChild, type Within } from './driver'
 import { lines } from './lines'
 import type { Log } from './log'
 import { oneOf } from './oneOf'
 import { ABORTED } from './phoneServer'
 import { SENSORS } from './signals'
-import type { SessionStatus } from './status'
+import { type Freed, letGo, type SessionStatus } from './status'
 
 /** What `snap --photo` asks `driver` for, and the method that takes it; throws why `feed` has no photo to give, before anything opens. */
 export const photoOf = (
@@ -55,6 +56,37 @@ export const heldBy = (feed: Feed, { feeds }: SessionStatus, port: number) => {
 
 /** The step a one-shot is at while its camera `isBusy`. */
 export const BUSY_STEP = 'waiting for another app to let go of the camera'
+/**
+ * Times each wait for another app to let go of a camera, by the lines of the phone's stderr (`SERVER.busy`); undefined for any other line.
+ * - `said`: the line as it is to be logged, a wait's end (`freed`) with how long it was.
+ * - `stateOf`: where the waits so far leave a stream of the run, by its own camera's, else by the last still on, else the last over: a run's cameras start together.
+ */
+export const busyWaits = () => {
+	type Wait = { said: string; sinceMs: number; freed?: Freed }
+	const waits = new Map<string, Wait>()
+	const stateOf = (stream: Stream): GroupState => {
+		const all = waits.values().toArray()
+		const own = waits.entries().find(([camera]) => camera.split('+').includes(stream))?.[1]
+		const wait = own ?? all.findLast(({ freed }) => !freed) ?? all.at(-1)
+		return !wait || wait.freed
+			? { state: 'starting', freed: wait?.freed }
+			: { state: 'retrying', error: wait.said, retryInMs: 0 }
+	}
+	return (line: string) => {
+		const busy = SERVER.busy(line)
+		if (busy === undefined) return
+		const [camera = ''] = line.split(' ', 1)
+		const nowMs = performance.now()
+		const sinceMs = busy ? nowMs : (waits.get(camera)?.sinceMs ?? nowMs)
+		const freed = busy ? undefined : { camera, afterMs: Math.round(nowMs - sinceMs) }
+		const said = freed ? letGo(freed) : line
+		// Deleted first, so the latest news is last.
+		waits.delete(camera)
+		waits.set(camera, { said, sinceMs, freed })
+		return { said, freed, stateOf }
+	}
+}
+
 const PHOTO_STEP = "waiting for the photo from hwio's server on the phone"
 
 /** What a phone said of a photo, sent beside the file or the error as an HTTP header, which carries only ASCII. */
@@ -113,7 +145,7 @@ export const livePhotos = (send: (line: string) => void) => {
 	}
 }
 
-/** The photo the server run `command` (`SERVER.photoArgs`) takes; what the phone says meanwhile goes to `log`, and its last line is the error of a run that gives none, or `aborted` (`abortCause`). A wait for another app to let go of the camera is logged as it starts. */
+/** The photo the server run `command` (`SERVER.photoArgs`) takes; what the phone says meanwhile goes to `log`, and its last line is the error of a run that gives none, or `aborted` (`abortCause`). A wait for another app to let go of the camera is logged as it starts and as it ends. */
 export const photoFrom = async (
 	command: string[],
 	{
@@ -129,12 +161,14 @@ export const photoFrom = async (
 	// The server on the phone lets go of the camera as it ends.
 	signal.addEventListener('abort', () => void stopChild(child), { once: true })
 	const said: string[] = []
+	const waitOf = busyWaits()
 	const listening = (async () => {
 		for await (const line of lines(child.stderr)) {
-			const busy = SERVER.busy(line)
-			if (busy !== undefined) onStep?.(busy ? BUSY_STEP : PHOTO_STEP)
-			if (busy) log(line)
-			else if (line && busy === undefined) said.push(line)
+			const wait = waitOf(line)
+			if (wait) {
+				onStep?.(wait.freed ? PHOTO_STEP : BUSY_STEP)
+				log(wait.said)
+			} else if (line) said.push(line)
 		}
 	})()
 	const [photo, code] = await Promise.all([new Response(child.stdout).bytes(), child.exited, listening])

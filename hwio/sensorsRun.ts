@@ -5,11 +5,11 @@ import { SERVER } from './core'
 import { type Driver, graceAfter } from './driver'
 import { lines } from './lines'
 import { asksLocation, parseSensor, sensorKinds } from './phoneSensors'
-import { ABORTED, ownRun } from './phoneServer'
+import { ABORTED, isBareAbort, ownRun } from './phoneServer'
 import { sensorRates } from './phoneSignals'
 import type { Signal, TellSource } from './signals'
 
-/** The phone's sensors (`Sensors.java`) until `stop`, each reading dated by its own time on the phone's clock, mapped onto this computer's: `passes` gives them as they are heard, calling `tell` once the server answers and once its first pass has been taken (`SERVER.sensorsTold`); `read`, with `once`, the server's one pass. Each distinct line it complains of (a refused location or Bluetooth) goes to `args.warn` as it comes. `lift`: whether it may lift the phone's limit on location, which it does only where location is asked for by name. */
+/** The phone's sensors (`Sensors.java`) until `stop`, each reading dated by its own time on the phone's clock, mapped onto this computer's: `passes` gives them as they are heard, calling `tell` once the server answers and once its first pass has been taken (`SERVER.sensorsTold`); `read`, with `once`, the server's one pass. Each distinct line it complains of (a refused location or Bluetooth) goes to `args.warn` as it comes, and why it aborted where that came as it was told to stop. `lift`: whether it may lift the phone's limit on location, which it does only where location is asked for by name. */
 export const sensorsRun = async (
 	serial: string,
 	args: Parameters<Driver['readings']>[0],
@@ -35,9 +35,10 @@ export const sensorsRun = async (
 	let more = Promise.withResolvers<boolean>()
 	let over = false
 	let told = false
+	let stopping: Promise<void> | undefined
 	const complained = (async () => {
 		for await (const line of lines(child.stderr)) {
-			if (!line || complaints.has(line)) continue
+			if (!line || isBareAbort(line) || complaints.has(line)) continue
 			complaints.add(line)
 			args.warn?.(line)
 		}
@@ -50,7 +51,12 @@ export const sensorsRun = async (
 			more.resolve(true)
 		}
 		const [code] = await Promise.all([child.exited, complained])
-		if (code === ABORTED) throw new Error(`sensors failed: ${await run.aborted()}`)
+		if (code === ABORTED) {
+			const why = `sensors failed: ${await run.aborted()}`
+			// Told to stop: no one waits for the error.
+			if (stopping) args.warn?.(why)
+			throw new Error(why)
+		}
 		if (code) throw new Error(`sensors failed: ${[...complaints].join('\n') || `exit ${code}`}`)
 	})()
 	// Thrown by `read` or `passes`, not as a rejection nothing handles.
@@ -60,12 +66,12 @@ export const sensorsRun = async (
 			over = true
 			more.resolve(true)
 		})
-	let stopping: Promise<void> | undefined
 	/** Closing stdin ends the server on the phone. Once, however often asked. */
 	const stop = () =>
 		(stopping ??= (async () => {
 			await server.stop()
-			await run.end()
+			// Its abort's cause is told before this resolves.
+			await Promise.all([run.end(), ended.catch(() => {})])
 		})())
 	// A server that stopped answering is let go of as `signal` aborts, its jars' removal begun beside it.
 	const onAbort = () => {

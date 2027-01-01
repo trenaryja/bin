@@ -176,10 +176,10 @@ const routesOf = (
 		},
 	},
 	'POST /settings': {
-		help: '{ feed, settings: ["zoom=2x", …], ms }: sets a camera (`hwio set`), numbers eased over `ms`, then the status',
+		help: '{ feed, settings: ["zoom=2x", …], ms }: sets a camera (`hwio set`), numbers eased over `ms`, then the status, with `unansweredMs` where the camera had not answered after that long',
 		answer: async (request) => {
 			const { feed, settings, ms } = Adjust.parse(await request.json())
-			return Response.json(session.adjust(parseFeed(feed, devices.isPhone), settings, ms))
+			return Response.json(await session.adjust(parseFeed(feed, devices.isPhone), settings, ms))
 		},
 	},
 	'POST /photo': {

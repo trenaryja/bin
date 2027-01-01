@@ -1,11 +1,11 @@
 import { type controlMemory, parseSettings } from './controls'
 import { type Feed, feedName, feedSpec, groupOf, type IsPhone, type Orient, type PhotoArgs, type Stream } from './core'
-import type { DeviceGroup } from './driver'
+import { type DeviceGroup, pause } from './driver'
 import type { Log } from './log'
 import type { readVerbs } from './reading'
 import { settled } from './reconcile'
 import { groupKey } from './recover'
-import { type FeedState, type FeedStatus, isBusy, type SessionStatus } from './status'
+import { type AdjustedStatus, type FeedState, type FeedStatus, isBusy, type SessionStatus } from './status'
 
 /** Resolves once `over` holds, judged at each change `listeners` hears, or `signal` aborts. */
 const until = (listeners: Set<() => void>, over: () => boolean, signal: AbortSignal) =>
@@ -21,6 +21,14 @@ const until = (listeners: Set<() => void>, over: () => boolean, signal: AbortSig
 		check()
 	})
 
+/** Whether `answer` comes within `ms`. */
+const comesWithin = async (answer: Promise<void>, ms: number) => {
+	const came = new AbortController()
+	void answer.then(() => came.abort())
+	await pause(ms, came.signal)
+	return came.signal.aborted
+}
+
 /** The verbs that change a session's cameras while they stream. */
 export const cameraVerbs = ({
 	feeds,
@@ -29,6 +37,7 @@ export const cameraVerbs = ({
 	orients,
 	settings,
 	photos,
+	answerMs,
 	readWhile,
 	isPhone,
 	enqueue,
@@ -43,6 +52,8 @@ export const cameraVerbs = ({
 	settings: ReturnType<typeof controlMemory>
 	/** The feeds a photo is being taken of, one entry for each asked. */
 	photos: Set<Feed>
+	/** How long `adjust` waits for the camera's answer. */
+	answerMs: number
 	readWhile: ReturnType<typeof readVerbs>['readWhile']
 	isPhone: IsPhone
 	enqueue: (what: string, run: () => Promise<void>) => Promise<void>
@@ -68,15 +79,17 @@ export const cameraVerbs = ({
 		)
 		return status()
 	},
-	/** Sets `feed`'s camera (`CONTROLS`), numbers eased over `ms`; kept across restarts, and every lens stream of that camera follows. */
-	adjust: (feed: Feed, words: readonly string[], ms: number) => {
+	/** Sets `feed`'s camera (`CONTROLS`), numbers eased over `ms`; kept across restarts, and every lens stream of that camera follows. The status is as the camera's answer left it, or says none came within `answerMs`. */
+	adjust: async (feed: Feed, words: readonly string[], ms: number): Promise<AdjustedStatus> => {
 		if (groupOf(feed.stream) !== 'camera')
 			throw new Error(`${feedSpec(feed)} has no camera settings: \`hwio set\` takes a camera or lens feed`)
 		if (!feeds.has(feedName(feed))) throw new Error(`${feedSpec(feed)} isn't in this session — \`hwio on\` it first`)
 		const line = settings.ask(feed.phone, feed.stream, parseSettings(words), ms)
-		if (words.length > 0) groups.get(groupKey(feed.phone, 'camera'))?.runner.control(line)
+		const runner = groups.get(groupKey(feed.phone, 'camera'))?.runner
+		const answer = words.length > 0 && runner?.control(line)
 		changed()
-		return status()
+		const isUnanswered = answer && !(await comesWithin(answer, answerMs))
+		return { ...status(), ...(isUnanswered && { unansweredMs: answerMs }) }
 	},
 	/** One full-sensor photo from `feed`'s lens, which streams on, held as by a reader until the photo is over; one still starting is waited for, and so, for twice `patienceMs` at most, is one whose camera another app has. */
 	photo: async ({ phone, stream }: Feed, asked: Omit<PhotoArgs, 'stream'> & { log: Log; signal: AbortSignal }) => {

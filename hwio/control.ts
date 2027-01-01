@@ -5,7 +5,7 @@ import { Offer } from './devices'
 import { lines } from './lines'
 import type { Log } from './log'
 import { asksAny, parseRates, ReadingsEnd } from './signals'
-import { SessionEvent, SessionStatus } from './status'
+import { AdjustedStatus, SessionEvent, SessionStatus } from './status'
 import { PHOTO_NOTES } from './still'
 
 /** The address of a `hwio up` on this computer. */
@@ -70,15 +70,20 @@ const heldNotes = ({ feeds, rules = [] }: SessionStatus, feed: Feed, words: read
 	})
 }
 
-/** Sets `feed`'s camera in the session at `port`, numbers eased over `ms`; each setting a rule holds instead goes to `log`. */
+/** Sets `feed`'s camera in the session at `port`, numbers eased over `ms`; each setting a rule holds instead, and a camera that has not answered, goes to `log`. */
 export const adjustSession = async (
 	port: number,
 	feed: Feed,
 	{ settings, ms, log }: { settings: string[]; ms: number; log: Log },
 ) => {
 	const body = { feed: feedSpec(feed), settings, ms }
-	const status = SessionStatus.parse(await (await ask(port, '/settings', { body })).json())
+	const status = AdjustedStatus.parse(await (await ask(port, '/settings', { body })).json())
 	for (const note of heldNotes(status, feed, settings)) log(note, feed)
+	if (status.unansweredMs !== undefined)
+		log(
+			`the camera has not answered within ${status.unansweredMs / 1000} s: it may yet refuse or clamp what was set, and \`hwio ls\` shows what it keeps`,
+			{ ...feed, level: 'warning' },
+		)
 	return status
 }
 

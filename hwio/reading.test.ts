@@ -62,7 +62,7 @@ test.skipIf(!Bun.which('ffmpeg'))(
 		const driver: Pick<Driver, 'group' | 'readings'> = {
 			group: ({ onState }) => ({
 				id: 'porch',
-				control: () => true,
+				control: () => false,
 				// Its frames are on the monotonic clock, 131 s behind the boot clock a camera claims.
 				clock: () => {
 					const monotonicOffsetMs = startMs - firstMs

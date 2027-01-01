@@ -5,6 +5,7 @@ import type { Refusal } from './controls'
 import type { Hardware, PhotoArgs, SERVER, Stream, StreamOptions } from './core'
 import type { Log } from './log'
 import type { Reading, ReadingsArgs } from './signals'
+import type { Freed } from './status'
 
 /** What a picture chose as it went live (`SERVER.chosen`), and the route a phone's frames took to the encoder (`SERVER.path`). */
 export type Chosen = Omit<NonNullable<ReturnType<typeof SERVER.chosen>>, 'stream'> &
@@ -12,7 +13,8 @@ export type Chosen = Omit<NonNullable<ReturnType<typeof SERVER.chosen>>, 'stream
 
 /** Where a group stands: each change goes to `onState` for every stream it concerns. */
 export type GroupState =
-	| { state: 'starting' | 'stopped' }
+	| { state: 'stopped' }
+	| { state: 'starting'; freed?: Freed }
 	| { state: 'live'; serial: string; chosen: ReadonlyMap<Stream, Chosen> }
 	| { state: 'display'; off: boolean }
 	/** A camera's exposure settled, possibly before its group is live. */
@@ -42,8 +44,8 @@ export type Within = { deadline: AbortSignal; onStep: (step: string) => void; on
 /** One device's streams that start and stop together (`groupOf`), re-targetable while they run. */
 export type DeviceGroup = {
 	id: string
-	/** Sends the live run a control line (`setLine`); false when nothing took it. */
-	control: (line: string) => boolean
+	/** Sends the live run a control line (`setLine`): false when nothing took it, else what resolves once its camera answered each setting of it, and never when it doesn't. */
+	control: (line: string) => Promise<void> | false
 	/** The device's clock on this computer's; undefined while unknown, which leaves its feeds untimed. */
 	clock: () => ClockOffset | undefined
 	/** Whether the device's live run answers within `withinMs`; a device with no link to lose leaves it out. */

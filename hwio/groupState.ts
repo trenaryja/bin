@@ -24,6 +24,8 @@ export const applyGroupState = (
 		if (state.state === 'stopped' && status.state === 'failed') continue
 		status.state = state.state === 'stopped' ? (wanted(status) ? 'starting' : 'off') : state.state
 		status.error = state.state === 'retrying' || state.state === 'failed' ? state.error : undefined
+		if (state.state === 'starting') status.freed = state.freed
+		else if (state.state !== 'live') status.freed = undefined
 		status.beside = state.state === 'failed' ? state.beside : undefined
 		const camera = state.state === 'live' ? state.chosen.get(status.feed.stream) : undefined
 		if (camera) chosen.set(feedName(status.feed), camera)

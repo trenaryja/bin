@@ -16,6 +16,10 @@ import {
 import type { Log } from './log'
 import { type Reading, SENSORS, THERMAL_STATES } from './signals'
 
+/** Another app let go of a camera waited for, after `afterMs`; `camera` is its streams as the phone names them (`back`, or `wide+tele` for lenses of one). */
+const Freed = z.object({ camera: z.string(), afterMs: z.number() })
+export type Freed = z.infer<typeof Freed>
+
 /** Where a feed stands in a session. `retrying` keeps trying with backoff until it's turned off: a phone asleep, rebooting or off Wi-Fi comes back by itself. `failed` is a request the phone can never meet (a lens it lacks, cameras it can't stream together); turning the feed off and on tries again. `learned` is what the session found best for the feed's set and applies itself (a relay path), until its entry in the learned file is removed. */
 export const FeedStatus = z.object({
 	feed: z.object({ phone: z.string(), stream: z.string().regex(STREAM) }),
@@ -24,6 +28,8 @@ export const FeedStatus = z.object({
 	state: z.enum(['off', 'starting', 'live', 'retrying', 'failed']),
 	/** Why the last start failed, while retrying or failed. */
 	error: z.string().optional(),
+	/** What the camera's last start waited for, its own camera or one it starts with: from the moment that was let go, until the feed stops. */
+	freed: Freed.optional(),
 	/** The streams a failed start was refused beside, the phone's other groups' encoders (`SERVER.refusedBeside`): it starts again once they stop or settle smaller. */
 	beside: z.array(z.string().regex(STREAM)).optional(),
 	/** A camera's size and frame rate, as it last went live. */
@@ -60,6 +66,10 @@ export type FeedState = FeedStatus['state']
 /** Whether a feed waits for another app to let go of its camera (`SERVER.busy`). */
 export const isBusy = ({ state, error = '' }: Partial<Pick<FeedStatus, 'state' | 'error'>> = {}) =>
 	state === 'retrying' && SERVER.busy(error) === true
+
+/** What is said as another app lets go of a camera waited for. */
+export const letGo = ({ camera, afterMs }: Freed) =>
+	`${camera} camera let go by the other app after ${(afterMs / 1000).toFixed(1)} s`
 
 /** Brings `phone`'s `streams` back from failed: each marked starting with its failure cleared, `why` logged, `changed` told, then `restart` run (a stall's retry, a refusal's come-back). */
 export const startAgain = (
@@ -116,6 +126,13 @@ export const SessionStatus = z.object({
 })
 export type SessionStatus = z.infer<typeof SessionStatus>
 
+/** The status after `hwio set`. */
+export const AdjustedStatus = SessionStatus.extend({
+	/** How long the camera's answer was waited for, where it did not come: the settings shown are as asked, and it may yet refuse or clamp them. */
+	unansweredMs: z.number().optional(),
+})
+export type AdjustedStatus = z.infer<typeof AdjustedStatus>
+
 /** A phone's health from its sensors feed's readings by name; undefined until each is read, as on an Android without a thermal status (9 and older). `charging` is any power source present (`plugged`), not the battery taking charge (`charging` in the feed): a full battery on its charger needs no warning. */
 export const healthOf = (readings: ReadonlyMap<string, Reading['value']>): PhoneHealth | undefined => {
 	const battery = readings.get('battery')
@@ -156,6 +173,7 @@ export const describeHealth = ({ battery, charging, temperatureC, thermal }: Pho
 
 export const describeFeed = ({
 	state,
+	freed,
 	error = 'unknown error',
 	chosen,
 	arriving,
@@ -174,6 +192,7 @@ export const describeFeed = ({
 		.join('')}${below.map((miss) => ` ⚠ ${miss}`).join('')}${learned.map((item) => ` · learned ${item}`).join('')}`
 	if (state === 'live' && chosen)
 		return `live ${chosen.width}x${chosen.height} ${chosen.fps}fps${chosen.path === 'relay' ? ' via relay' : chosen.path === 'direct' ? ' direct' : ''}${arriving === undefined ? '' : ` (${arriving.toFixed(1)} arriving)`}${extra}`
+	if (state === 'starting' && freed) return `starting: ${letGo(freed)}${extra}`
 	return `${state === 'retrying' || state === 'failed' ? `${state}: ${error}` : state}${extra}`
 }
 

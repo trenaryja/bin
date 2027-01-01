@@ -63,7 +63,7 @@ export const feedReading = ({
 			if (queued(name, { ptsUs, atMs, first })) return
 			latencies.heard(name, ptsUs, atMs, runner?.clock())
 			const age = status && !isAudio(status.feed.stream) ? latencies.age(name, ptsUs, atMs, runner?.clock()) : undefined
-			if (age !== undefined && late.heard(name, age, atMs)) runner?.control(`late ${status?.feed.stream}`)
+			if (age !== undefined && late.heard(name, age, atMs)) void runner?.control(`late ${status?.feed.stream}`)
 		},
 	)
 	const aligned = (status: FeedStatus) =>

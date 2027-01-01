@@ -7,7 +7,7 @@ import { buffer } from 'node:stream/consumers'
 import * as R from 'remeda'
 import { adb$, adbEnv, adbRun, adbText, backWithin, resolvePhone } from './adb'
 import { clockedChild } from './clock'
-import { answersSetting, type Refusal, refusedSetting } from './controls'
+import { answersSetting, type Refusal, refusedSetting, settingAnswers } from './controls'
 import { fallbackStreams, groupOf, PhoneCameras, SERVER, type Stream } from './core'
 import { displayOf } from './display'
 import {
@@ -29,12 +29,13 @@ import {
 	ABORTED,
 	assertFree,
 	ensureServer,
+	isBareAbort,
 	ownRun,
 	removeServer,
 	runId,
 	serverCommand,
 } from './phoneServer'
-import { livePhotos, photoFrom } from './still'
+import { busyWaits, livePhotos, photoFrom } from './still'
 
 /** An error's message; a failed shell command's is what it printed to stderr (Bun's own says only "Failed with exit code 1"). */
 const reason = (error: unknown) =>
@@ -71,8 +72,8 @@ const launch = async (
 		refused: (stream: Stream, refusal: Refusal) => void
 		display: (stream: string, off: boolean) => void
 		settled: (stream: string) => void
-		/** Another app has a camera of the run's, which waits; or it has let go, and the run starts. */
-		busy: (state: GroupState) => void
+		/** Another app has a camera of the run's, which waits, or has let go of it: where that leaves each stream. */
+		busy: (stateOf: (stream: Stream) => GroupState) => void
 		/** Why the run aborted (`abortCause`). */
 		aborted: () => Promise<string>
 	},
@@ -83,6 +84,8 @@ const launch = async (
 	// `stop` closes stdin first: that ends the server on the phone, where killing adb alone could leave it holding the cameras.
 	const { send, clock, stop } = clockedChild(child)
 	const photos = livePhotos(send)
+	const answers = settingAnswers(send)
+	const waitOf = busyWaits()
 	const onAbort = () => void stop()
 	signal.addEventListener('abort', onAbort, { once: true })
 	// Until ready, stderr's last line is the error to throw.
@@ -96,17 +99,25 @@ const launch = async (
 		for await (const line of lines(child.stderr)) {
 			// A setting the camera can't do is no error of the run: logged, and forgotten so status shows what it does.
 			const refused = refusedSetting(line)
-			const busy = SERVER.busy(line)
-			if (busy !== undefined) on.busy(busy ? { state: 'retrying', error: line, retryInMs: 0 } : { state: 'starting' })
-			if (refused) {
+			const wait = waitOf(line)
+			if (wait) {
+				on.busy(wait.stateOf)
+				log(wait.said)
+			} else if (refused) {
 				log(line)
 				on.refused(refused.stream, refused.refusal)
-			} else if (line && busy !== false) onError(line)
+			} else if (line && !isBareAbort(line)) onError(line)
+			answers.heard(line)
 		}
 	})()
 	/** The run's exit code, once all it said is in `errors`, an abort's cause last. */
 	const over = Promise.all([child.exited, stderr]).then(async ([code]) => {
-		if (code === ABORTED) errors.push(await on.aborted())
+		if (code === ABORTED) {
+			const why = await on.aborted()
+			errors.push(why)
+			// One that fails is logged by who started it; one told to stop has no one else to say it.
+			if (signal.aborted) log(why)
+		}
 		return code
 	})
 	const chosen = new Map<Stream, Chosen>()
@@ -146,7 +157,17 @@ const launch = async (
 	const exited = over.finally(() => signal.removeEventListener('abort', onAbort))
 	void exited.then((code) => photos.ended(code ? errors.at(-1) : undefined))
 	clock.round()
-	return { chosen, exited, send, clock, photos, lastError: () => errors.at(-1), beside: () => beside }
+	return { chosen, exited, clock, photos, answers, lastError: () => errors.at(-1), beside: () => beside }
+}
+
+/** `log` for a run that keeps failing: each distinct line `once`, not once per retry, until `renew`; an answer to a setting and a wait for another app are news each time. */
+const logOnce = (log: Log) => {
+	const seen = new Set<string>()
+	const once: Log = (line) => {
+		if (!seen.has(line) || answersSetting(line) || SERVER.busy(line) !== undefined) log(line)
+		seen.add(line)
+	}
+	return { once, renew: () => seen.clear() }
 }
 
 /** Resolves once `previous` has, saying so when it takes past two stop graces. */
@@ -288,7 +309,7 @@ const phoneGroup = ({
 	const ports = new Map<Stream, number>()
 	const live = new Set<Stream>()
 	/** The live run and the phone it is on, while one is live. */
-	let up: (Pick<Awaited<ReturnType<typeof launch>>, 'send' | 'clock' | 'photos'> & { serial: string }) | undefined
+	let up: (Pick<Awaited<ReturnType<typeof launch>>, 'clock' | 'photos' | 'answers'> & { serial: string }) | undefined
 	/** Serials the jars went to (a phone back on a new ip:port is a new serial): where `close` cleans up. */
 	const pushed = new Set<string>()
 	let current: { controller: AbortController; done: Promise<void> } | undefined
@@ -300,12 +321,7 @@ const phoneGroup = ({
 			signal.addEventListener('abort', () => done(), { once: true })
 		})
 		const stopped = () => signal.aborted
-		// While it keeps failing, each distinct line is logged once, not once per retry.
-		let seen = new Set<string>()
-		const once: Log = (line) => {
-			if (!seen.has(line) || answersSetting(line)) log(line)
-			seen.add(line)
-		}
+		const { once, renew } = logOnce(log)
 		const command = (to: string) => serverCommand(to, scid, SERVER.streamArgs(scid, options(streams), streams))
 		const clearBy = cleanup ?? graceAfter(signal)
 		let delay = RETRY_MS.first
@@ -329,19 +345,22 @@ const phoneGroup = ({
 					pushed,
 					cleanup: clearBy,
 				})
+				const running = streams
 				const server = await launch(command(serial), once, signal, {
 					refused: onRefused,
 					display: (stream, off) => onState([stream], { state: 'display', off }),
 					settled: (stream) => onState([stream], { state: 'settled' }),
-					busy: onState.bind(undefined, streams),
-					aborted: () => abortCause(serial, scid, signal),
+					busy: (stateOf) => {
+						for (const stream of running) onState([stream], stateOf(stream))
+					},
+					aborted: () => abortCause(serial, scid, clearBy),
 				})
 				onStep("waiting for a frame from hwio's server on the phone")
 				for (const stream of streams) live.add(stream)
 				up = { ...server, serial }
 				lastLive = streams
 				onState(streams, { state: 'live', serial, chosen: server.chosen })
-				seen = new Set()
+				renew()
 				delay = RETRY_MS.first
 				const code = await Promise.race([server.exited, aborted])
 				for (const stream of streams) live.delete(stream)
@@ -388,10 +407,7 @@ const phoneGroup = ({
 
 	return {
 		id: scid,
-		control: (line: string) => {
-			up?.send(line)
-			return up !== undefined
-		},
+		control: (line) => up?.answers.send(line) ?? false,
 		clock: () => up?.clock.offset(),
 		answers: (withinMs: number) => up?.clock.answers(withinMs) ?? Promise.resolve(false),
 		photo: async ({ log: note, signal, ...asked }) => {

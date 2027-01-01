@@ -37,7 +37,7 @@ import { tsDemuxer } from './mpegts'
 import { oneOf } from './oneOf'
 import { startSession } from './session'
 import { asksAny, parseRates, passMsOf, READINGS_OPTION, SENSORS } from './signals'
-import { type FeedStatus, formatEvent, isBusy, type SessionStatus } from './status'
+import { type FeedStatus, formatEvent, isBusy, letGo, type SessionStatus } from './status'
 import { BUSY_STEP, heldBy, photoOf } from './still'
 import { toolPath } from './tools'
 
@@ -326,7 +326,7 @@ const heldTo = (devices: Devices, within: Within): Devices => ({
 	},
 })
 
-/** Follows a feed's status for whether another app has its camera, returned: while one does, that is the step told to `onStep`, in place of `first`, and the feed's own word for it goes once to `log`. */
+/** Follows a feed's status for whether another app has its camera, returned: while one does, that is the step told to `onStep`, in place of `first`, and `log` gets the feed's own word for it, then how long it was once that app lets go. */
 const busyTeller = (first: string, { onStep, log }: { onStep: Within['onStep']; log?: Log }) => {
 	let busy = false
 	return (status?: FeedStatus) => {
@@ -334,6 +334,7 @@ const busyTeller = (first: string, { onStep, log }: { onStep: Within['onStep']; 
 		busy = isBusy(status)
 		if (busy !== was) onStep(busy ? BUSY_STEP : first)
 		if (busy && !was && status?.error) log?.(status.error)
+		if (was && !busy && status?.freed) log?.(letGo(status.freed))
 		return busy
 	}
 }
