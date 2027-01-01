@@ -13,7 +13,7 @@ export const EVERY_OPTION = {
 	default: '1',
 	pattern: /^(?:\d+(?:\.\d+)?|off)(?:,[a-z0-9.-]+=(?:\d+(?:\.\d+)?|off))*$/,
 	expected: 'seconds (0 or more) or off, then any name=seconds or name=off',
-	help: "seconds between two readings of a device's sensors feed; 0 = as fast as the device answers. Readings that should differ follow by name, with their own seconds or off: 1,accelerometer=0,light=5,gyroscope=off. A name covers what it heads (temperature: every temperature.…), the longest that fits wins, and off first leaves only the named. A device reads only what is asked for, each kind at its own rate. at 1 a MacBook's 120 readings cost 1 to 2% of one core, its light alone (off,light=1) under 0.5% (measured, M4)",
+	help: "seconds between two readings of a device's sensors feed; 0 = as fast as the device answers. Readings that should differ follow by name, with their own seconds or off: 1,accelerometer=0,light=5,gyroscope=off. A name covers what it heads (temperature: every temperature.…) and its numbered ones (cell.signal: cell.signal-2), the longest that fits wins, and off first leaves only the named. A device reads only what is asked for, each kind at its own rate. at 1 a MacBook's 120 readings cost 1 to 2% of one core, its light alone (off,light=1) under 0.5% (measured, M4)",
 } as const satisfies OptionShape
 
 /** `--every` as asked: the rate of what isn't named, and of each name; no rate is off. */
@@ -34,12 +34,15 @@ export const parseRates = (every: string): Rates => {
 export const formatRates = ({ everyMs, named }: Rates) =>
 	[wordOf(everyMs), ...named.map(([name, ms]) => `${name}=${wordOf(ms)}`)].join(',')
 
-/** The rate asked of a reading by name: the longest name that is it or heads it (`accelerometer` heads `accelerometer.x`), else the rate of the unnamed. */
+/** The number `numbered` ends a second name with, and any after it. */
+const NUMBER = /-(?:[2-9]|[1-9]\d+)$/
+
+/** The rate asked of a reading by name: the longest name that is it, heads it (`accelerometer` heads `accelerometer.x`) or is what it was numbered from (`cell.signal` of `cell.signal-2`), else the rate of the unnamed. */
 export const rateOf =
 	({ everyMs, named }: Rates) =>
 	(name: string) => {
 		const rule = R.firstBy(
-			named.filter(([head]) => name === head || name.startsWith(`${head}.`)),
+			named.filter(([head]) => name === head || name.startsWith(`${head}.`) || name.replace(NUMBER, '') === head),
 			[([head]) => head.length, 'desc'],
 		)
 		return rule ? rule[1] : everyMs

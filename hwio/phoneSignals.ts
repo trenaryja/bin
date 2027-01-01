@@ -8,8 +8,29 @@ const KB = 1024
 /** Each of Android's `THERMAL` words as the `THERMAL_STATES` word every device says, by Chromium's mapping (`MapToDeviceThermalState`). */
 const SHARED_THERMAL = [0, 1, 1, 2, 3, 3, 3].map((state) => THERMAL_STATES[state])
 
+/** Android's values for a radio reading it doesn't have: `CellInfo.UNAVAILABLE` and `WifiInfo.INVALID_RSSI`. */
+const UNAVAILABLE = 2_147_483_647
+const NO_RSSI = -127
+/** Each technology of Android's `SignalStrength` and the fields its `getDbm` answers from (the lower where both have one: CDMA's rule, and WCDMA's RSCP is a part of its RSSI), in the order tried where the `primary` one has none. */
+const CELL_POWER: Record<string, readonly string[]> = {
+	Lte: ['rsrp'],
+	Nr: ['ssRsrp'],
+	Tdscdma: ['rscp'],
+	Wcdma: ['rscp', 'ss'],
+	Gsm: ['rssi'],
+	Cdma: ['cdmaDbm', 'evdoDbm'],
+}
+
 /** The heads of what only the phone's own services tell: `battery` is not one, the sensors run telling the batteries of what is paired over Bluetooth. */
-const SERVICE_HEADS: ReadonlySet<string> = new Set(['charging', 'plugged', 'temperature', 'thermal', 'memory'])
+const SERVICE_HEADS: ReadonlySet<string> = new Set([
+	'charging',
+	'plugged',
+	'temperature',
+	'thermal',
+	'memory',
+	'wifi',
+	'cell',
+])
 
 /** Whether `rates` ask anything the sensors run would tell: asked `SERVICE_HEADS` alone, a phone runs nothing for it (its one reading came in 0.3 s, not 1.0, measured). */
 export const sensorsAsked = ({ everyMs, named }: Rates) =>
@@ -19,7 +40,40 @@ export const sensorsAsked = ({ everyMs, named }: Rates) =>
 /** What `dumpsys thermalservice` says the phone's thermal HAL reads now. */
 const halOf = (dump: string) => dump.split('Current temperatures from HAL:', 2)[1]?.split(/^\S/m, 1)[0] ?? ''
 
-/** Any of `dumpsys battery`, `dumpsys thermalservice` and /proc/meminfo's two lines -> what they tell of the phone's signals: battery, every temperature its thermal HAL names, how hard heat presses (`THERMAL_STATES`, and in Android's words), memory. */
+/** `cmd wifi status`'s `WifiInfo` line -> the link's signal and Tx speed, never its names or addresses. */
+const wifiOf = (dump: string): Found[] => {
+	// `Link speed` between them marks the connection's own: each link of a multi-link (MLO) one follows on the line with its own RSSI and Tx speed. Greedy `.*`: the network's name comes first and may hold anything.
+	const line = /^\s*WifiInfo:.*, RSSI: (-?\d+), Link speed: -?\d+Mbps, Tx Link speed: (-?\d+)Mbps/m.exec(dump)
+	const [signal, rate] = [Number(line?.[1]), Number(line?.[2])]
+	return [
+		...(signal > NO_RSSI ? [{ name: 'wifi.signal', value: signal, unit: 'dB[mW]' }] : []),
+		...(rate > 0 ? [{ name: 'wifi.rate', value: rate, unit: 'Mbit/s' }] : []),
+	]
+}
+
+/** One SIM's `mSignalStrength=` line of `dumpsys telephony.registry` -> the reference power and level of the technology serving it; nothing where none has a power. */
+const cellOf = (line: string): Found[] => {
+	const technologies = new Map(
+		line
+			.matchAll(/CellSignalStrength(\w+):(.*?)(?=CellSignalStrength|$)/g)
+			.map(([, technology = '', fields = '']) => [technology, fields]),
+	)
+	const primary = /primary=CellSignalStrength(\w+)/.exec(line)?.[1] ?? ''
+	for (const technology of [primary, ...Object.keys(CELL_POWER)]) {
+		const field = (name: string) =>
+			Number(new RegExp(String.raw`\b${name} ?= ?(-?\d+)`).exec(technologies.get(technology) ?? '')?.[1] ?? UNAVAILABLE)
+		const power = Math.min(...(CELL_POWER[technology] ?? []).map(field))
+		// GSM alone calls its level `mLevel`.
+		if (power < UNAVAILABLE)
+			return [
+				{ name: 'cell.signal', value: power, unit: 'dB[mW]' },
+				{ name: 'cell.level', value: field('(?:level|mLevel)') },
+			]
+	}
+	return []
+}
+
+/** Any of `dumpsys battery`, `dumpsys thermalservice`, /proc/meminfo's two lines, `cmd wifi status` and `dumpsys telephony.registry` -> what they tell of the phone's signals: battery, every temperature its thermal HAL names, how hard heat presses (`THERMAL_STATES`, and in Android's words), memory, Wi-Fi and each SIM's cell. */
 export const parseSignals = (dump: string): Found[] => {
 	const field = (name: string) => Number(new RegExp(String.raw`^\s*${name}:\s+(\S+)`, 'm').exec(dump)?.[1])
 	const temperatures = halOf(dump)
@@ -50,6 +104,11 @@ export const parseSignals = (dump: string): Found[] => {
 			: []),
 		{ name: 'memory.free', value: field('MemAvailable') * KB, unit: 'By' },
 		{ name: 'memory.total', value: field('MemTotal') * KB, unit: 'By' },
+		...wifiOf(dump),
+		// A SIM is numbered by its line, not as `numbered` counts those with a value: it keeps its number while another has none.
+		...(dump.match(/^\s*mSignalStrength=.*$/gm) ?? []).flatMap((line, sim) =>
+			cellOf(line).map((cell) => (sim === 0 ? cell : { ...cell, name: `${cell.name}-${sim + 1}` })),
+		),
 	]
 	return numbered(found.filter(({ value }) => !Number.isNaN(value)))
 }
@@ -63,6 +122,9 @@ export const phoneSignals = (serial: string, ask: Asker) => {
 		{ command: 'dumpsys battery', due: () => [levels(), !hal.named && spare()].some(Boolean) },
 		{ command: 'dumpsys thermalservice', due: ask('temperature', 'thermal').due },
 		{ command: 'grep -E "^(MemAvailable|MemTotal):" /proc/meminfo', due: ask('memory').due },
+		// `|| true`: a grep that finds nothing (Wi-Fi not connected) would fail the shell when it runs last.
+		{ command: 'cmd wifi status | grep -F WifiInfo: || true', due: ask('wifi').due },
+		{ command: 'dumpsys telephony.registry | grep -F mSignalStrength= || true', due: ask('cell').due },
 	]
 	return () =>
 		timedLater(async () => {
