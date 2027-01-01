@@ -48,6 +48,7 @@ import javax.crypto.spec.SecretKeySpec;
  * - Every {@code every} ms, what came since the last pass is printed: a steady sensor's events each its own rate apart, any other's newest; at 0 every event is, as fast as the sensor gives them. {@code once} exits after the first pass.
  * - A paired Bluetooth device's battery is a line too, of type {@code bluetooth.battery}: {@link #batteries}.
  * - Where the phone is, is a line too, of type {@code android.location}: {@link #locate}. With {@code lift} it comes at its rate, not Android's for the background: {@link Throttle}.
+ * - A looping run prints {@code told} (`SERVER.sensorsTold` in core.ts) once, after its first pass and its first asking of the paired batteries, whichever ends last: what it runs has had its chance to speak. At 0, which has no passes, that pass is the first {@link #rearmMs}.
  * - A one-shot sensor (significant motion) is armed again a pass after it fires.
  * - A sensor reports no slower than its own slowest rate, and as fast as any other app has it running; Android holds a pass's events and hands them over together.
  * - Measured on a Pixel 10 Pro XL's 40 sensors, across this process, Android's sensor service and its system server: 5% of one core at 1000 ms, 130% at 0; the accelerometer alone at 0, 45%; light and pressure alone at 1000 ms, or batteries alone, under 3%.
@@ -70,6 +71,8 @@ final class Sensors implements SensorEventListener {
   private final Map<String, byte[][]> keys = new java.util.concurrent.ConcurrentHashMap<>();
   /** The earbuds last heard, by the address of the pair whose key knows them, "" for the strongest of the rest: {@code {<levels>\t<states>, <rssi>, <ns>}}. */
   private final Map<String, String[]> earbuds = new HashMap<>();
+  /** What {@code told} still waits for: the first pass and the first {@link #batteries}, each on its own thread. */
+  private final java.util.concurrent.atomic.AtomicInteger untold = new java.util.concurrent.atomic.AtomicInteger(2);
 
   private Sensors(SensorManager manager, boolean each, long rearmMs) {
     this.manager = manager;
@@ -104,7 +107,10 @@ final class Sensors implements SensorEventListener {
     HandlerThread thread = new HandlerThread("batteries");
     thread.start();
     Handler batteries = new Handler(thread.getLooper());
-    batteries.post(() -> sensors.batteries(bluetooth));
+    batteries.post(() -> {
+      sensors.batteries(bluetooth);
+      sensors.told();
+    });
     if (batteryMs > 0)
       batteries.postDelayed(new Runnable() {
         @Override
@@ -127,7 +133,15 @@ final class Sensors implements SensorEventListener {
           handler.postDelayed(this, everyMs);
         }
       }, everyMs);
+    // Posted after the pass above and due no sooner, so it follows that pass's lines.
+    handler.postDelayed(sensors::told, sensors.rearmMs);
     Looper.loop();
+  }
+
+  private void told() {
+    if (untold.decrementAndGet() > 0) return;
+    System.out.println("told");
+    System.out.flush();
   }
 
   /**

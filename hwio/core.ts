@@ -156,7 +156,6 @@ export const UP_OPTIONS = {
 		help: 'path from camera to encoder. on: through a GPU pass, which turns frames upright (a Pixel 4 XL camera service grows ~245 kB/s per stream on it); off: straight into the encoder wherever no turn is needed (Pixel 4 XL: two lenses hold 30 fps, 2.5 at 60); auto: straight only for a lone, unturned stream',
 		choices: RELAYS,
 	},
-
 	sync: {
 		default: 'aligned',
 		help: "aligned: every feed a page shows plays at one shared delay (the slowest feed's p95 latency plus a frame), so feeds from different devices land within a frame of each other; fastest: each frame shows as soon as it is decoded, lowest latency. A player reading `hwio cat` or `hwio url` keeps its own buffer instead",
@@ -437,6 +436,8 @@ export const SERVER = {
 		lift ? 'lift' : 'keep',
 		...Array.from(kinds, ([kind, ms]) => `${kind}=${msOrOff(ms)}`),
 	],
+	/** The line a looping sensors run prints once, after its first pass and its first asking of the paired batteries. */
+	sensorsTold: 'told',
 }
 
 /** What `HwioServer list` prints: the phone's cameras, the id sets it can stream at once (`getConcurrentCameraIds`), and its lenses by stream name, each with its 35 mm-equivalent focal length and its zoom against its side's default. */

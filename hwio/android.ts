@@ -24,6 +24,7 @@ import {
 } from './driver'
 import { lines } from './lines'
 import type { Log } from './log'
+import { phoneReadings } from './phoneReadings'
 import {
 	abortCause,
 	ABORTED,
@@ -34,9 +35,6 @@ import {
 	runId,
 	serverCommand,
 } from './phoneServer'
-import { phoneSignals, sensorsAsked } from './phoneSignals'
-import { sensorsRun } from './sensorsRun'
-import { asker, poll } from './signals'
 import { livePhotos, photoFrom } from './still'
 
 /** An error's message; a failed shell command's is what it printed to stderr (Bun's own says only "Failed with exit code 1"). */
@@ -446,23 +444,7 @@ export const phoneDriver = (phone: string, resolve: string, runs: Set<string>): 
 		runs.add(group.id)
 		return { ...group, close: () => group.close().finally(() => runs.delete(group.id)) }
 	},
-	async *readings(args) {
-		const { onStep } = args
-		onStep?.('finding the phone')
-		const serial = await resolvePhone(phone, resolve, args.signal)
-		const sensors = sensorsAsked(args.rates) ? await sensorsRun(serial, args, runs) : undefined
-		try {
-			const told = phoneSignals(serial, asker(args.rates), args.signal)
-			yield* poll(async () => {
-				onStep?.("asking the phone's services")
-				const services = await told()
-				onStep?.("waiting for the readings from hwio's server on the phone")
-				return [...services, ...((await sensors?.read()) ?? [])]
-			}, args)
-		} finally {
-			await sensors?.stop()
-		}
-	},
+	readings: (args) => phoneReadings(args, { phone, resolve, runs }),
 	hardware: async () => ({ cameras: await listCameras(await resolvePhone(phone, resolve), runs) }),
 	photo: async (args) => {
 		const { signal, onStep } = args

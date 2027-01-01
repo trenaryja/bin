@@ -1,6 +1,6 @@
 import * as R from 'remeda'
 import { adbText } from './adb'
-import { type Asker, type Found, numbered, type Rates, slug, timedLater } from './signals'
+import { type Asker, bare, type Found, numbered, rateOf, type Rates, slug, timedLater } from './signals'
 import { SHARED_THERMAL, THERMAL } from './status'
 
 /** Android's code for a battery taking charge (`BatteryManager.BATTERY_STATUS_CHARGING`). */
@@ -44,6 +44,21 @@ export const sensorRates = ({ everyMs, named }: Rates): Rates => ({
 	everyMs,
 	named: named.filter(([name]) => !SERVICE_HEADS.has(name) && !SERVICE_HEADS.has(name.split('.', 1)[0] ?? name)),
 })
+
+/** Whether the services tell `asked`, a reading or what heads some: `battery` heads the paired devices' too, which they don't tell. */
+export const toldByServices = (asked: string) => {
+	const head = asked.split('.', 1)[0] ?? asked
+	return head === 'battery' ? asked === head || SERVICE_HEADS.has(asked) : SERVICE_HEADS.has(head)
+}
+
+/** `rates` less the names the services tell nothing of: what they are asked and paced by, so a sensor asked faster leaves their pace, and the unnamed's rate only where it is some service's. */
+export const serviceRates = ({ everyMs, named }: Rates): Rates => {
+	const ofServices = named.filter(([name]) => toldByServices(bare(name)))
+	// At a rate no name can have, so a service that reads at it is one no name covers.
+	const unnamed = rateOf({ everyMs: NaN, named: ofServices })
+	const paces = [...SERVICE_HEADS].some((head) => Number.isNaN(unnamed(head)))
+	return { everyMs: paces ? everyMs : undefined, named: ofServices }
+}
 
 /** Whether `rates` ask anything the sensors run would tell: asked of `SERVICE_HEADS` alone, a phone runs nothing for it (its one reading came in 0.3 s, not 1.0, measured). */
 export const sensorsAsked = (rates: Rates) => {

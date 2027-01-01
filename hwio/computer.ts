@@ -7,7 +7,7 @@ import { ffmpegArgs, PACKED } from './ffmpeg'
 import { linux } from './linux'
 import { mac } from './mac'
 import { processGroup, streamFrom, type StreamRun } from './processGroup'
-import { type Asker, asker, poll, type Signal, systemSignals } from './signals'
+import { type Asker, asker, polled, type Signal, sourcesOf, systemSignals } from './signals'
 import { toolPath } from './tools'
 import { windows } from './windows'
 
@@ -223,8 +223,9 @@ export const computerDriver: Driver = {
 	readings: async function* readings(args) {
 		const ask = asker(args.rates)
 		const [read, system] = [platform().signals?.(ask), systemSignals(ask)]
+		const [tell = R.doNothing()] = sourcesOf(1, args.sources)
 		try {
-			yield* poll(async () => [...((await read?.()) ?? []), ...system()], args)
+			yield* polled(async () => [...((await read?.()) ?? []), ...system()], args, tell)
 		} finally {
 			read?.close?.()
 		}

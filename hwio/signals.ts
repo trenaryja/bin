@@ -315,7 +315,19 @@ export const Reading = z.object({
 })
 export type Reading = z.infer<typeof Reading>
 
-/** How a device's readings are asked for: a pass every `everyMs` (the fastest of `rates`) until `signal` aborts, or `once`; dated by `clock` once it has `asked`, told to `warn`. Readers that can spare the device work by `rates` do; `thinner` holds the rest to them. */
+/** One source of a device's read, as it stands: a phone has two, its services, asked at their own rates, and its sensors, heard as they speak. */
+export type ReadSource = {
+	/** It has answered. */
+	up: boolean
+	/** Each reading asked of it has had the chance to come that `once` gives it. */
+	reported: boolean
+	/** Only of one whose passes keep a pace, beside one whose don't: whether it tells `name`, as of the latest pass `name` was due in; until it is `up`, whether it may. */
+	paces?: (name: string) => boolean
+	/** It is another device, read for the signals: a `once` waits for it, a run due to replace another doesn't. */
+	other?: true
+}
+
+/** How a device's readings are asked for, until `signal` aborts or, with `once`, in one pass: `rates` of each name, the fastest `everyMs`. A source that is asked gives a pass each `everyMs` of its own names; one that speaks by itself (a phone's sensors) gives one as it is heard. Dated by `clock` once it has `asked`, told to `warn`. Readers that can spare the device work by `rates` do; `thinner` holds the rest to them. */
 export type ReadingsArgs = {
 	device: string
 	everyMs: number
@@ -323,6 +335,8 @@ export type ReadingsArgs = {
 	once: boolean
 	clock: TrueClock
 	signal: AbortSignal
+	/** Hears of every source of the read each time what is known of one changes; a read that can't say when it has told all never calls it. */
+	sources?: (sources: readonly ReadSource[]) => void
 	/** Hears what the device's read complains of while it goes on. */
 	warn?: (line: string) => void
 }
@@ -337,17 +351,97 @@ export const readingsOf = (device: string, signals: readonly Signal[], clock: Tr
 		...(unit && { unit }),
 	}))
 
+/** The longest a timer waits: one asked for longer fires at once (its ms are a 32-bit integer). */
+const TIMER_MAX_MS = 2 ** 31 - 1
+
+/** Waits until `dueMs` on `performance.now()`'s clock, a turn of the event loop at least, or until `signal` aborts. */
+const pauseUntil = async (dueMs: number, signal: AbortSignal) => {
+	do await pause(R.clamp(dueMs - performance.now(), { min: 0, max: TIMER_MAX_MS }), signal)
+	while (!signal.aborted && performance.now() < dueMs)
+}
+
 /** Each pass of `read` as readings, read while `clock` is still asking and dated once it has; the passes `everyMs` apart from start to start, back to back when one takes longer. */
 export async function* poll(
 	read: () => Signal[] | Promise<Signal[]>,
 	{ device, everyMs, once, clock, signal }: ReadingsArgs,
 ) {
 	while (!signal.aborted) {
-		const startMs = performance.now()
+		const dueMs = performance.now() + everyMs
 		const [signals] = await Promise.all([read(), clock.asked])
 		yield readingsOf(device, signals, clock)
 		if (once) return
-		await pause(Math.max(0, everyMs - (performance.now() - startMs)), signal)
+		await pauseUntil(dueMs, signal)
+	}
+}
+
+/** What is known of each of a read's `count` sources, all of it told to `heard` now and at each change: how each source tells its own. */
+export const sourcesOf = (count: number, heard: ReadingsArgs['sources']) => {
+	let known = R.times(count, (): ReadSource => ({ up: false, reported: false }))
+	heard?.(known)
+	return R.times(count, (own) => (now: Partial<ReadSource>) => {
+		known = known.map((source, i) => (i === own ? { ...source, ...now } : source))
+		heard?.(known)
+	})
+}
+export type TellSource = ReturnType<typeof sourcesOf>[number]
+
+/** `poll` as one source of a read, all it asks told by its first pass. `may`, for one that `paces`: whether a name can be its own. */
+export async function* polled(
+	read: () => Signal[] | Promise<Signal[]>,
+	args: ReadingsArgs,
+	tell: TellSource,
+	may?: (name: string) => boolean,
+) {
+	const rate = rateOf(args.rates)
+	const slackMs = args.everyMs / 2
+	/** Each name it tells, and when the pass that last told it started. */
+	const names = new Map<string, number>()
+	const pass = { startMs: 0, first: true }
+	if (may) tell({ paces: may })
+	const start = () => {
+		pass.startMs = performance.now()
+		return read()
+	}
+	for await (const readings of poll(start, args)) {
+		if (may) {
+			// Gone once a pass it was due in (`asker`) lacks it: one asked less often is in few of them.
+			for (const [name, atMs] of names) if (pass.startMs - atMs >= (rate(name) ?? 0) - slackMs) names.delete(name)
+			for (const { name } of readings) names.set(name, pass.startMs)
+		}
+		if (pass.first) tell({ up: true, ...(may && { paces: (name: string) => names.has(name) }) })
+		yield readings
+		if (pass.first) tell({ reported: true })
+		pass.first = false
+	}
+}
+
+/** Each pass of each of `sources` as it comes, none waiting on another; ends once all have, throws as soon as one does. */
+export async function* merged<T>(sources: readonly AsyncIterator<T>[]) {
+	const came: { source: AsyncIterator<T>; step: Promise<IteratorResult<T>> }[] = []
+	const idle: { wake: () => void } = { wake: R.doNothing() }
+	// Not `Promise.race`: each race adds a handler to a slow source's step, kept until that settles.
+	const ask = (source: AsyncIterator<T>) => {
+		const step = source.next()
+		const arrive = () => {
+			came.push({ source, step })
+			idle.wake()
+		}
+		void step.then(arrive).catch(arrive)
+	}
+	for (const source of sources) ask(source)
+	for (let open = sources.length; open > 0;) {
+		const first = came.shift()
+		if (first) {
+			const result = await first.step
+			if (result.done) open--
+			else {
+				yield result.value
+				ask(first.source)
+			}
+		} else
+			await new Promise<void>((resolve) => {
+				idle.wake = resolve
+			})
 	}
 }
 
