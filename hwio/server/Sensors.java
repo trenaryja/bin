@@ -13,6 +13,10 @@ import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.hardware.TriggerEvent;
 import android.hardware.TriggerEventListener;
+import android.location.Location;
+import android.location.LocationManager;
+import android.location.LocationRequest;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -30,9 +34,10 @@ import javax.crypto.spec.SecretKeySpec;
  * {@code HwioServer sensors <every ms> <once|loop> <rest ms|off> [<kind>=<ms|off>…]}: every sensor the phone has, a line an event on stdout, {@code <type>\t<name>\t<1|0>\t<ns>\t<value>,…}.
  * - {@code type} is Android's ({@code android.sensor.light}), {@code name} the part's own, 1 marks the sensor Android gives by default for its type, {@code values} are {@code SensorEvent.values} as they come.
  * - {@code ns} is the event's own time on the boot clock, which {@link HwioServer#clock} lets hwio map onto its own.
- * - A sensor runs at its kind's rate ({@code light=5000}; {@code battery} for what is paired), else at the rest's; off, it isn't run.
+ * - A sensor runs at its kind's rate ({@code light=5000}; {@code battery} for what is paired, {@code location} for where the phone is), else at the rest's; off, it isn't run.
  * - Every {@code every} ms, what came since the last pass is printed: a steady sensor's events each its own rate apart, any other's newest; at 0 every event is, as fast as the sensor gives them. {@code once} exits after the first pass.
  * - A paired Bluetooth device's battery is a line too, of type {@code bluetooth.battery}: {@link #batteries}.
+ * - Where the phone is, is a line too, of type {@code android.location}: {@link #locate}.
  * - A one-shot sensor (significant motion) is armed again a pass after it fires.
  * - A sensor reports no slower than its own slowest rate, and as fast as any other app has it running; Android holds a pass's events and hands them over together.
  * - Measured on a Pixel 10 Pro XL's 40 sensors, across this process, Android's sensor service and its system server: 5% of one core at 1000 ms, 130% at 0; the accelerometer alone at 0, 45%; light and pressure alone at 1000 ms, or batteries alone, under 3%.
@@ -49,7 +54,7 @@ final class Sensors implements SensorEventListener {
   private final Map<Sensor, Long> times = new java.util.concurrent.ConcurrentHashMap<>();
   /** Each sensor that reports at a steady rate: {@code {the least ns between two of its events kept, the ns its next is due}}. */
   private final Map<Sensor, long[]> steady = new HashMap<>();
-  /** The steady sensors' events kept since the last pass, a line each. */
+  /** The steady sensors' events and the phone's fixes kept since the last pass, a line each. */
   private final StringBuilder kept = new StringBuilder();
   /** Each connected pair of Apple's earbuds' keys by its address, {@code {identity, battery}}, held for this run only and never written or said; none where it gave none. */
   private final Map<String, byte[][]> keys = new java.util.concurrent.ConcurrentHashMap<>();
@@ -77,6 +82,8 @@ final class Sensors implements SensorEventListener {
       if (sensor.getReportingMode() == Sensor.REPORTING_MODE_ONE_SHOT) sensors.arm(sensor);
       else sensors.ask(sensor, Long.parseLong(rate), everyMs);
     }
+    String location = kinds.getOrDefault("location", rest);
+    if (!location.equals("off")) sensors.locate(context, Long.parseLong(location));
     String battery = kinds.getOrDefault("battery", rest);
     BluetoothAdapter bluetooth = battery.equals("off") ? null : sensors.listen();
     // Asking Android of each paired device takes 60 ms (measured, 17 paired): on a thread of its own a fast pass isn't held up by it.
@@ -251,6 +258,45 @@ final class Sensors implements SensorEventListener {
     } catch (ReflectiveOperationException | RuntimeException e) {
       System.err.println("bluetooth: " + e);
     }
+  }
+
+  /**
+   * Asks Android for a fix of where the phone is every {@code rateMs}, 0 for as fast as its provider gives them: a line each, {@code <latitude>,<longitude>,<accuracy>,<altitude>,<altitude accuracy>,<heading>,<speed>}, NaN for what the fix lacks.
+   * - Switched off on the phone, location gives no fix until it is switched on.
+   * - Android's service refuses a package that isn't the caller's, and the manager would name the system's: it is given the shell's context, as scrcpy's {@code FakeContext} gives the clipboard's.
+   * - Android asks its provider only every 30 min for an app it counts as in the background. The least time between two fixes is set apart from that, so the ones another app asks for still come.
+   * - Before Android 12 no quality can be asked, and the fused provider asked without one leaves GPS out.
+   */
+  private void locate(Context context, long rateMs) {
+    try {
+      LocationManager locations = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
+      boolean asksQuality = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S;
+      List<String> providers = locations == null ? List.of() : locations.getAllProviders();
+      String provider = asksQuality && providers.contains(LocationManager.FUSED_PROVIDER) ? LocationManager.FUSED_PROVIDER : LocationManager.GPS_PROVIDER;
+      if (!providers.contains(provider)) return;
+      java.lang.reflect.Field caller = LocationManager.class.getDeclaredField("mContext");
+      caller.setAccessible(true);
+      caller.set(locations, context);
+      if (asksQuality)
+        locations.requestLocationUpdates(provider, new LocationRequest.Builder(rateMs).setMinUpdateIntervalMillis(rateMs).setQuality(LocationRequest.QUALITY_HIGH_ACCURACY).build(), handler::post, this::located);
+      else locations.requestLocationUpdates(provider, rateMs, 0, this::located, handler.getLooper());
+    } catch (ReflectiveOperationException | RuntimeException e) {
+      System.err.println("location: " + e);
+    }
+  }
+
+  private void located(Location fix) {
+    kept.append("android.location\t").append(fix.getProvider()).append("\t1\t").append(fix.getElapsedRealtimeNanos())
+        .append('\t').append(fix.getLatitude()).append(',').append(fix.getLongitude())
+        .append(',').append(fix.hasAccuracy() ? fix.getAccuracy() : Float.NaN)
+        .append(',').append(fix.hasAltitude() ? fix.getAltitude() : Double.NaN)
+        .append(',').append(fix.hasVerticalAccuracy() ? fix.getVerticalAccuracyMeters() : Float.NaN)
+        .append(',').append(fix.hasBearing() ? fix.getBearing() : Float.NaN)
+        .append(',').append(fix.hasSpeed() ? fix.getSpeed() : Float.NaN).append('\n');
+    if (!each) return;
+    System.out.print(kept);
+    System.out.flush();
+    kept.setLength(0);
   }
 
   /** A one-shot sensor is armed again a pass after it fires: armed at once, a still Pixel 10 Pro XL's stationary detector fired 385 times a second and the phone spent a whole core on it (measured). */

@@ -13,7 +13,7 @@ What [vision.md](vision.md) describes and hwio doesn't do yet. An item leaves wh
   - The `sensors` feed in `watch` and rules, and a phone's health in `status` read from it, not apart.
   - Computers: Windows' sensors and traffic; disk health, room on every disk; power by part, the GPU's use.
   - A Mac's keyboard light. Linux: its lid, screen, Wi-Fi, light and motion, and the batteries of what is joined to it.
-  - Phones: throttling by part, battery health and cycles, signal strength, location.
+  - Phones: throttling by part, battery health and cycles, signal strength.
   - What is joined over Bluetooth and reports of itself: heart rate from a strap or watch, the battery where it tells one.
 - **Capture cards:** one no device claims is itself a device, showing whatever is plugged into it.
 - **DSLRs over USB** (`ptp:<serial>`): live picture, focus, ISO, shutter, aperture, full-size photos.
@@ -65,7 +65,7 @@ What [vision.md](vision.md) describes and hwio doesn't do yet. An item leaves wh
 - A phone's sensor readings carried in each camera's MPEG-TS, where players skip them, to stay in step with the picture.
 - Every Pixel tested has accelerometer, gyro, compass, barometer, light, proximity, gravity, rotation and steps.
 - Per frame: exposure, ISO, zoom, the lens in use, brightness.
-- Location, infrared, vibration, torch and NFC, as far as each opens without an app.
+- Infrared, vibration, torch and NFC, as far as each opens without an app.
 - A MacBook's motion sensor answers admins only.
 - UWB, Bluetooth and Wi-Fi scans; the speaker and screen as outputs (tally light, two-way audio).
 
