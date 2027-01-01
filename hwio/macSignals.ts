@@ -4,7 +4,7 @@ import { earbudsNear } from './macEarbuds'
 import { macTraffic } from './macTraffic'
 import { cstring, type Objc, objc } from './objc'
 import { isApp } from './ownApp'
-import { type Asker, type Found, numbered, slug, timed } from './signals'
+import { type Asker, type Found, MAC_THERMAL, numbered, slug, timed } from './signals'
 
 /** The sensors a Mac gives any program, no admin asked, through calls Apple doesn't document: each kind's HID usage page and usage, and the event type its value comes as. */
 const SENSORS = [
@@ -12,8 +12,6 @@ const SENSORS = [
 	{ kind: 'light', unit: 'lx', page: 0xff_00, usage: 4, type: 12 },
 ] as const
 
-/** macOS's word for how hard heat presses on the Mac, by `NSProcessInfo.thermalState`. */
-const THERMAL = ['nominal', 'fair', 'serious', 'critical'] as const
 /** The Mac's controller (SMC), as its open-source readers know it: the call that asks, its two questions, and where each field sits in the 80 bytes asked and answered. */
 const SMC = { call: 2, info: 9, read: 5, bytes: 80, size: 28, result: 40, question: 42, data: 48 } as const
 const ABSOLUTE_ZERO_C = -273.15
@@ -31,7 +29,7 @@ const LEVEL_STEP = 10
 
 const thermal = (cocoa: Objc) => {
 	const state = Number(cocoa.send(cocoa.send(cocoa.classOf('NSProcessInfo'), 'processInfo'), 'thermalState') ?? 0)
-	return THERMAL[state] ?? String(state)
+	return MAC_THERMAL[state] ?? String(state)
 }
 
 /** What a Mac's body tells, no admin asked: how far its lid is open, how bright each screen that says is, its Wi-Fi link, and the battery of each thing joined to it. */

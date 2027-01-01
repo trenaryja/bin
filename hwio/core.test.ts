@@ -323,6 +323,7 @@ describe('complete', () => {
 			'orient',
 			'set',
 			'status',
+			'rules',
 			'time',
 			'config',
 			'obs',

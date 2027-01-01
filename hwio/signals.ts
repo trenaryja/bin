@@ -266,3 +266,6 @@ export const thinner = (rates: Rates) => {
 
 /** The last line of a readings stream that failed under way, where a reading would be: why. */
 export const ReadingsEnd = z.object({ error: z.string() })
+
+/** A Mac's `thermal` words, coolest first: macOS's for how hard heat presses on it (`NSProcessInfo.thermalState`). A phone's are `THERMAL`. */
+export const MAC_THERMAL = ['nominal', 'fair', 'serious', 'critical'] as const

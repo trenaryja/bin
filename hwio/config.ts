@@ -21,6 +21,7 @@ import {
 	type UpOption,
 	type UpOptions,
 } from './core'
+import { RuleTiming } from './rules'
 import type { OptionShape } from './steer'
 
 /** The options a preset sets: a device's own bar `preset`, so one preset never names another. */
@@ -140,6 +141,12 @@ export const ConfigFile = z
 			.meta({
 				description: `named bundles of ${PRESET_OPTIONS.join(', ')}; \`preset\` takes one by name, over the built-ins ${R.keys(BUILT_IN_PRESETS).join(', ')} (a name here replaces the built-in)`,
 			}),
+		rules: z
+			.array(z.strictObject({ ...RuleTiming, ...R.mapValues(R.pick(UP_OPTIONS, PHONE_OPTIONS), optional) }))
+			.optional()
+			.meta({
+				description: `options that hold while a condition on readings is true, per device: \`when\`, \`for\`, \`until\`, then any of ${PHONE_OPTIONS.join(', ')}. Where several hold, a later rule wins, option by option. \`hwio rules\` says which are true now, and why`,
+			}),
 	})
 	.superRefine((config, context) => {
 		for (const { path, message } of failoverFaults(config.failover ?? {}, isPhoneIn(config)))
@@ -164,7 +171,13 @@ const keyPath = (path: readonly PropertyKey[]) => path.map(String).join('.')
 
 /** The keys an object at `path` takes: the top level's, or a device entry's. */
 const keysAt = (path: readonly PropertyKey[]) =>
-	path.length === 0 ? R.keys(ConfigFile.shape) : path[0] === 'presets' ? PRESET_OPTIONS : DEVICE_KEYS
+	path.length === 0
+		? R.keys(ConfigFile.shape)
+		: path[0] === 'presets'
+			? PRESET_OPTIONS
+			: path[0] === 'rules'
+				? [...R.keys(RuleTiming), ...PHONE_OPTIONS]
+				: DEVICE_KEYS
 
 /** What belongs where zod found the wrong type: a cause the user can act on, not zod's type name. */
 const expectedAt = (path: readonly PropertyKey[], expected: string) => {
@@ -217,15 +230,21 @@ export const loadConfig = (path: string): ConfigFile => {
 	const checked = ConfigFile.safeParse(json)
 	if (!checked.success)
 		throw new Error(`bad config ${path}:\n${checked.error.issues.map(describeIssue(json)).join('\n')}\n${repair}`)
+	const rules = (checked.data.rules ?? []).map(optionsOfRule)
 	for (const device of [undefined, ...R.keys(checked.data.devices ?? {})])
 		try {
-			parseStreamOptions(resolveOptions(checked.data, {}, device), AUTO)
+			for (const held of [[], ...rules.map((rule) => [rule])])
+				parseStreamOptions(resolveOptions(checked.data, {}, device, held), AUTO)
 		} catch (error) {
 			const where = device === undefined ? 'the file' : `device ${device}`
 			throw new Error(`bad config ${path}: ${where}: ${messageOf(error)}\n${repair}`, { cause: error })
 		}
 	return { ...checked.data, ...(checked.data.devices && { devices: R.mapKeys(checked.data.devices, deviceOf) }) }
 }
+
+export type Rule = NonNullable<ConfigFile['rules']>[number]
+/** What a rule sets while it holds: its options, without when it holds. */
+export const optionsOfRule = (rule: Rule) => R.pick(rule, PHONE_OPTIONS)
 
 /** Every preset by name: the built-ins, each replaced whole by the file's of the same name. */
 const presetsOf = (config: ConfigFile): Record<string, Preset> => ({ ...BUILT_IN_PRESETS, ...config.presets })
@@ -241,9 +260,14 @@ const presetValues = (config: ConfigFile, name: string | undefined): Preset => {
 	return found
 }
 
-/** The options a session runs with, or `device` when named, each from the first of these that has it: the flags typed (`flags` holds only those), the preset they name, the device's entry, the preset it names, the file's top level, the preset it names, `UP_OPTIONS`' default. */
-export const resolveOptions = (config: ConfigFile, flags: Partial<UpOptions>, device = ''): UpOptions => {
-	const top = R.omit(config, ['$schema', 'failover', 'devices', 'presets'])
+/** The options a session runs with, or `device` when named, each from the first of these that has it: the flags typed (`flags` holds only those), the preset they name, the rules that hold (`held`, the later first, each over the preset it names), the device's entry, the preset it names, the file's top level, the preset it names, `UP_OPTIONS`' default. */
+export const resolveOptions = (
+	config: ConfigFile,
+	flags: Partial<UpOptions>,
+	device = '',
+	held: readonly Partial<PhoneOptions>[] = [],
+): UpOptions => {
+	const top = R.omit(config, ['$schema', 'failover', 'devices', 'presets', 'rules'])
 	const own = R.omit(config.devices?.[device] ?? {}, ['command'])
 	return {
 		...DEFAULTS,
@@ -251,6 +275,7 @@ export const resolveOptions = (config: ConfigFile, flags: Partial<UpOptions>, de
 		...top,
 		...presetValues(config, own.preset),
 		...own,
+		...R.mergeAll(held.flatMap((options) => [presetValues(config, options.preset), options])),
 		...presetValues(config, flags.preset),
 		...flags,
 	}

@@ -22,6 +22,7 @@ import type { Chosen, DeviceGroup, GroupState } from './driver'
 import { type Due, encoderSeam } from './encoderSeam'
 import { failover } from './failover'
 import { applyGroupState } from './groupState'
+import type { HeldRules } from './heldRules'
 import type { Log } from './log'
 import { serialQueue } from './queue'
 import { feedReading, readVerbs } from './reading'
@@ -245,6 +246,38 @@ const groupUpdater =
 		for (const line of settings.replay(phone, streams)) group?.runner.control(line)
 	}
 
+/** What takes up a device's options that change while it streams (a rule starting or ending): `starts` notes what each group starts with, `refresh` restarts the pictures that started under others. Steering and sync take hold as they are, and sound keeps going. */
+const optionTaker = ({
+	groups,
+	options,
+	enqueue,
+	changed,
+}: {
+	groups: ReadonlyMap<string, { phone: string; group: Group; runner: DeviceGroup; streams: readonly Stream[] }>
+	options: (phone: string) => StreamOptions
+	enqueue: (what: string, run: () => Promise<void>) => Promise<void>
+	changed: () => void
+}) => {
+	const serverSide = (phone: string) => R.omit(options(phone), ['steer', 'sync'])
+	const started = new Map<string, ReturnType<typeof serverSide>>()
+	return {
+		starts: (phone: string, group: Group) => started.set(groupKey(phone, group), serverSide(phone)),
+		refresh: (device: string) =>
+			void enqueue('taking up changed options', async () => {
+				changed()
+				const stale = groups
+					.values()
+					.filter(
+						({ phone, group, streams }) =>
+							phone === device &&
+							streams.some((stream) => !isAudio(stream)) &&
+							!R.isDeepEqual(started.get(groupKey(phone, group)), serverSide(phone)),
+					)
+				await Promise.all(stale.map(({ runner, streams }) => runner.set(streams)))
+			}),
+	}
+}
+
 /** A live set of feeds, each streaming while it is on or read, toggled at any time while the rest keep going: each device's group restarts only when its own streams change. `options` gives a device's server options at each start of its server. */
 export const startSession = ({
 	devices: { driverOf, isPhone },
@@ -253,6 +286,7 @@ export const startSession = ({
 	lingerMs = 0,
 	remembered = rememberedFile(),
 	sensors,
+	rules,
 	log,
 }: {
 	devices: Pick<Devices, 'driverOf' | 'isPhone'>
@@ -265,6 +299,8 @@ export const startSession = ({
 	remembered?: Remembered
 	/** Whose `sensors` feeds are read through the session (`readingsHub`), for its status. */
 	sensors?: () => SessionStatus['sensors']
+	/** The rules the session holds (`heldRules`): judged for each device with a feed; `options` gives a device's with those that hold. */
+	rules?: Pick<HeldRules, 'follow' | 'standing'>
 	log: Log
 }) => {
 	const feeds = new Map<string, FeedStatus>()
@@ -299,6 +335,7 @@ export const startSession = ({
 	const warnFloors = floorWarner(log, missesOf)
 	const update = groupUpdater({ feeds, groups, chosen, settings, warnFloors, health, recovery, changed })
 
+	const taking = optionTaker({ groups, options, enqueue, changed })
 	const restartGroups = reconciler({
 		feeds,
 		groups,
@@ -308,7 +345,10 @@ export const startSession = ({
 			driverOf(phone).group({
 				phone,
 				owned: () => Array.from(groups.values(), (held) => held.runner.id),
-				options: serverOptions(phone, group),
+				options: (running) => {
+					taking.starts(phone, group)
+					return serverOptions(phone, group)(running)
+				},
 				log: (line, fields) => log(line, { phone, ...(group !== 'camera' && { stream: group }), ...fields }),
 				onState: (running, state) => update(phone, running, state),
 				onRefused: (running, refusal) => {
@@ -340,7 +380,10 @@ export const startSession = ({
 			...feedNotes(settings, missesOf, recovery),
 		}),
 		...(sensors && { sensors: sensors() }),
+		...(rules && { rules: rules.standing() }),
 	})
+	if (rules)
+		listeners.add(() => rules.follow(R.unique(Array.from(feeds.values(), ({ feed }) => feed.phone)), taking.refresh))
 	const { forget, ...readers } = readVerbs({ feeds, isPhone, hold, follow, chains, lingerMs, enqueue, reconcile })
 	return {
 		/** Turns `targets` on or off (`toggle` flips each); off with none named turns every feed off. One turned on that failed starts again. Resolves once each feed turned on is live or failing, or after `SETTLE_MS`. */

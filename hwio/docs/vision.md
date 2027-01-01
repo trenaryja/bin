@@ -112,12 +112,19 @@
 ### Rules
 
 - A rule is a condition on any signals, and the options that hold while it is true.
-  - `{ "when": { "battery": "..20", "charging": false }, "until": { "battery": "30.." }, "preset": "saver" }`
+  - `{ "when": { "battery": "<20", "plugged": false }, "for": 30, "until": [{ "battery": ">25" }, { "plugged": true }], "preset": "saver" }`
   - Options are a preset's name, or the same options and camera settings a preset can hold, written in place.
-- Conditions in one `when` all hold; a list means any of them; `!` in front means not.
-  - Ranges are written as `--fps` takes them. The time, the weekday and the device are signals like the rest.
-  - Another device's signal is named by its address: `"porch:light": "..10"`.
-- `for` says how long the condition must last first; `until` is what ends it, when not the condition's own end.
+- Conditions in one `when` all hold; a list means any of them.
+  - A test is a value, a comparison (`"<20"`, `">=severe"`), a range with its ends as `--fps` writes it (`"20..25"`), or any after `!` for not.
+  - Numbers, clock times and words with an order compare; a range whose floor is past its ceiling wraps (`"22:00..06:00"`).
+  - The time, the weekday and the device are signals like the rest. Another device's signal is named by its address: `"porch:light": "<10"`.
+  - A name that heads one reading means it (`light`: `light.als`); one that heads several must name one.
+- A missing signal is unknown, and so is its `!`: unknown never starts a rule and never ends one.
+- `for` is the seconds the condition must last first; `until` is what ends it, when not the condition's own end.
+- A running `hwio up` holds the rules for each device with a feed, and reads only the signals they name, each `every` seconds.
+  - A rule that starts or ends restarts only the pictures whose options it changes; sound keeps going.
+  - `hwio rules` says which are true now and why; `ls` lists those that hold; `watch` tells each start and end.
+- A value computed from several signals (a ratio, a count across devices, the hottest of many) is a signal the owner defines once, in CEL, and tests like any other.
 - Several rules hold at once -> the later one wins, option by option. A flag typed by hand beats every rule.
 - A signal hwio lacks comes from the owner's own command, which prints JSON lines: sums, trends, the weather.
 - An action other than an option is a script's: `hwio watch --json` tells it each rule's start and end.

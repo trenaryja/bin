@@ -79,12 +79,21 @@ export type PhoneHealth = z.infer<typeof PhoneHealth>
 /** One reader of a `sensors` feed: what it calls itself (`as`, else its User-Agent), what it asks, and since when. */
 const SensorsReader = z.object({ who: z.string(), every: z.string(), since: z.string() })
 
+const HeldRule = z.object({
+	rule: z.number(),
+	device: z.string(),
+	since: z.string(),
+	options: z.record(z.string(), z.string()),
+})
+
 export const SessionStatus = z.object({
 	feeds: z.array(FeedStatus),
 	phones: z.record(z.string(), PhoneHealth),
 	orient: z.record(z.string(), z.enum(ORIENTS)),
 	/** Each device whose `sensors` feed is being read through the session: what is asked of it (`--every`, united) and each reader. */
 	sensors: z.array(z.object({ device: z.string(), every: z.string(), readers: z.array(SensorsReader) })).optional(),
+	/** Each rule that holds, by its number in the config file (`hwio rules`), with its device, since when, and the options it sets. */
+	rules: z.array(HeldRule).optional(),
 })
 export type SessionStatus = z.infer<typeof SessionStatus>
 
@@ -142,11 +151,12 @@ export const describeFeed = ({
 	return `${state === 'retrying' || state === 'failed' ? `${state}: ${error}` : state}${extra}`
 }
 
-/** One line of `hwio watch --json`: a feed's or phone's new state, or a warning that just started; `at` is ISO 8601. */
+/** One line of `hwio watch --json`: a feed's or phone's new state, a warning that just started, or a rule that now holds or ended; `at` is ISO 8601. */
 export const SessionEvent = z.discriminatedUnion('type', [
 	z.object({ type: z.literal('feed'), at: z.string(), ...FeedStatus.shape }),
 	z.object({ type: z.literal('phone'), at: z.string(), phone: z.string(), ...PhoneHealth.shape }),
 	z.object({ type: z.literal('warning'), at: z.string(), phone: z.string(), warning: z.string() }),
+	z.object({ type: z.literal('rule'), at: z.string(), holds: z.boolean(), ...HeldRule.shape }),
 ])
 export type SessionEvent = z.infer<typeof SessionEvent>
 
@@ -158,7 +168,13 @@ export const sessionEvents = (before: SessionStatus | undefined, after: SessionS
 		return !was || !R.isDeepEqual(steady(was), steady(status))
 	})
 	const phones = R.entries(after.phones).filter(([phone, health]) => !R.isDeepEqual(before?.phones[phone], health))
+	const ruleEvents = (from: SessionStatus | undefined, to: SessionStatus | undefined, holds: boolean) =>
+		R.differenceWith(to?.rules ?? [], from?.rules ?? [], (a, b) => a.rule === b.rule && a.device === b.device).map(
+			(held) => ({ type: 'rule' as const, at, holds, ...held }),
+		)
 	return [
+		...ruleEvents(after, before, false),
+		...ruleEvents(before, after, true),
 		...feeds.map((status) => ({ type: 'feed' as const, at, ...status })),
 		...phones.flatMap(([phone, health]) => {
 			const was = before?.phones[phone]
@@ -173,22 +189,37 @@ export const sessionEvents = (before: SessionStatus | undefined, after: SessionS
 	]
 }
 
+const describeRule = ({
+	rule,
+	holds = true,
+	options,
+}: {
+	rule: number
+	holds?: boolean
+	options: Record<string, string>
+}) =>
+	`rule ${rule} ${holds ? 'holds' : 'ended'}: ${R.entries(options)
+		.map(([key, value]) => `${key}=${value}`)
+		.join(' ')}`
+
 const clockTime = (at: string) => new Date(at).toTimeString().slice(0, 8)
 
 export const formatEvent = (event: SessionEvent) => {
 	const time = clockTime(event.at)
 	if (event.type === 'feed') return `${time}  ${feedName(event.feed)}  ${describeFeed(event)}`
 	if (event.type === 'phone') return `${time}  ${event.phone}  ${describeHealth(event)}`
+	if (event.type === 'rule') return `${time}  ${event.device}  ${describeRule(event)}`
 	return `${time}  ${event.phone}  ⚠ ${event.warning}`
 }
 
-export const formatSession = ({ feeds, phones, sensors = [] }: SessionStatus) => {
+export const formatSession = ({ feeds, phones, sensors = [], rules = [] }: SessionStatus) => {
 	if (feeds.length === 0 && sensors.length === 0) return 'no feeds yet — `hwio on <device>[:<stream>]`'
 	const read = sensors.map(({ device, readers, every }) => ({ name: `${device}:${SENSORS}`, readers, every }))
 	const width = Math.max(
 		...feeds.map(({ feed }) => feedName(feed).length),
 		...read.map(({ name }) => name.length),
 		...R.keys(phones).map((phone) => phone.length),
+		...rules.map(({ device }) => device.length),
 	)
 	return [
 		...feeds.map((status) => `${feedName(status.feed).padEnd(width)}  ${describeFeed(status)}`),
@@ -198,6 +229,7 @@ export const formatSession = ({ feeds, phones, sensors = [] }: SessionStatus) =>
 				(reader) => `${''.padEnd(width)}    ${reader.who}, --every ${reader.every}, since ${clockTime(reader.since)}`,
 			),
 		]),
+		...rules.map((held) => `${held.device.padEnd(width)}  ${describeRule(held)}, since ${clockTime(held.since)}`),
 		...(R.isEmpty(phones) ? [] : ['']),
 		...R.entries(phones).flatMap(([phone, health]) => [
 			`${phone.padEnd(width)}  ${describeHealth(health)}`,

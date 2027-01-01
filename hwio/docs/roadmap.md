@@ -22,8 +22,9 @@ What [vision.md](vision.md) describes and hwio doesn't do yet. An item leaves wh
   - HDMI through a capture card gives the cleaner picture, USB the controls. USB doesn't carry the camera's mic.
   - Always on, on wall power. A Canon SL3 ends live view after 30 min whatever auto power off says (manual, p. 183).
   - To test: gphoto2's keep-awake ping; restarting live view by USB while HDMI has the picture; heat over hours.
-- **Rules** and the quality grammar, with how often each signal is read as an option.
-  - `hwio status` says which rule holds and why, so a rule can be checked before it is trusted.
+- **Rules**: signals defined in CEL from other signals; one vocabulary for `thermal` across phones and Macs.
+  - A rule that sets a camera setting; two hwio processes starting runs on one phone at once can still sweep each other's jars.
+- The quality grammar.
 
 ## Devices
 

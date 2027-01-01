@@ -3,7 +3,8 @@ import { runCLI } from '@/lib'
 import { messageOf } from '@trenaryja/config'
 import { parseArgs } from 'node:util'
 import * as R from 'remeda'
-import { adb$, connectedPhones, fleetNames, phoneNames, releaseAdb } from './adb'
+import { adb$, fleetNames, phoneNames, releaseAdb } from './adb'
+import { checkRules, everyDevice, time } from './checks'
 import { complete, SHELLS, ZSH_COMPLETION } from './completion'
 import { COMPUTER } from './computerName'
 import {
@@ -42,6 +43,7 @@ import {
 	type UpOptions,
 } from './core'
 import { type Devices, openDevices } from './devices'
+import { heldRules } from './heldRules'
 import { formatLog, type Log, LOG_FORMATS } from './log'
 import { runMenu } from './menu'
 import { obsRequest, offerFeeds } from './obs'
@@ -52,8 +54,6 @@ import { serveSession } from './serve'
 import { startSession } from './session'
 import { SENSORS } from './signals'
 import { sessionText } from './status'
-import { checkTime, formatTime, systemMs, timeServers } from './time'
-import { installHint } from './tools'
 
 const flagHelp = (options: Record<string, { default: string; help: string }>) =>
 	R.entries(options)
@@ -99,7 +99,7 @@ on      Turns feeds on in the running \`hwio up\`; answers once they're live or 
 off     Turns feeds off (none named: all); one something still reads streams until its reader leaves.
         on|off - reads feeds from stdin, e.g. \`echo my-phone:mic | hwio on -\`.
 ls      The running session's feeds and their state. --json for scripts.
-watch   The running session's feeds and phone health as they change, from the current state on, until
+watch   The running session's feeds, phone health and rules as they change, from the current state on, until
         Ctrl+C. --json prints one JSON object per line (NDJSON), for jq or alerts.
 cat     A feed as MPEG-TS on stdout, playable from its first byte, until the reader closes or Ctrl+C:
         \`| ffplay -\`, \`| iina --stdin\`, \`> door.ts\`, \`| ffmpeg -i - -c copy -f segment …\`. A camera
@@ -129,6 +129,9 @@ set     Changes a camera feed's picture in the running \`hwio up\`, live, kept a
 status  Every computer's cameras, mics and screens; connected phones, their lenses with zoom, and whether
         back + front stream at once. Devices named: those alone. --json adds labels, ids, sizes, frame rates
         and focal lengths.
+rules   Each of the config file's rules judged now for each device (or those named): true, not, or unknown,
+        with every test and the reading it met. --json for scripts. A running \`hwio up\` holds them for each
+        device with a feed: \`ls\` lists those that hold, \`watch\` each start and end.
 time    True time (UTC) now, how far off it can be, and which server said so; this computer's own clock,
         unchecked, when none answers. --json for scripts: utc, offsetMs, errorMs, source.
 config  The options each device runs with: the flag typed, else the device's entry in the config file, else
@@ -235,7 +238,8 @@ type UpSetup = {
 	/** The session's options. */
 	options: UpOptions
 	/** One device's (config `devices`, under the flags typed). */
-	optionsOf: (device: string) => UpOptions
+	optionsOf: (device: string, held?: Parameters<typeof resolveOptions>[3]) => UpOptions
+	rules: ConfigFile['rules']
 	devices: Devices
 	chains: ReturnType<typeof failoverChains>
 }
@@ -243,7 +247,7 @@ type UpSetup = {
 /** `hwio up`, until told to stop or `beside`, what it runs for, ends. */
 const up = async (
 	specs: string[],
-	{ options, optionsOf, devices, chains }: UpSetup,
+	{ options, optionsOf, rules, devices, chains }: UpSetup,
 	beside: (signal: AbortSignal, log: Log) => Promise<void> = () => new Promise(R.doNothing()),
 ) => {
 	const feeds = await parseFeeds(specs, devices)
@@ -255,9 +259,11 @@ const up = async (
 	await Promise.try(() => parseStreamOptions(options, AUTO)).catch((error: unknown) => usageError(messageOf(error)))
 	await warnNoBurst(feeds, devices, log)
 	const readings = deviceReadings(devices, options.time)
+	const held = heldRules({ rules, readings, log })
 	const session = startSession({
 		devices,
-		options: (device) => parseStreamOptions(optionsOf(device), AUTO),
+		options: (device) => parseStreamOptions(optionsOf(device, held.of(device)), AUTO),
+		rules: held,
 		chains,
 		lingerMs: Number(options.linger) * 1000,
 		sensors: readings.reading,
@@ -283,30 +289,19 @@ const up = async (
 		over.abort()
 		await server.stop()
 		log('stopping…')
+		held.close()
 		await Promise.all([session.close(), readings.close()])
 		await releaseAdb()
 	}
-}
-
-const everyDevice = async ({ computers }: Devices) => {
-	if (!Bun.which('adb')) warn(`no phone is listed: ${installHint('adb')}`)
-	return [...computers.map((serial) => ({ serial, model: '' })), ...(await connectedPhones())]
 }
 
 const status = async (names: string[], { json, resolve }: { json: boolean; resolve?: string }) => {
 	const file = readConfig()
 	const devices = openDevices(file, resolve ?? resolveOptions(file, {}).resolve)
 	const asked =
-		names.length > 0 ? names.map((name) => ({ serial: deviceOf(name), model: '' })) : await everyDevice(devices)
+		names.length > 0 ? names.map((name) => ({ serial: deviceOf(name), model: '' })) : await everyDevice(devices, warn)
 	const found = await Promise.all(asked.map(({ serial, model }) => devices.statusOf(serial, model)))
 	console.log(json ? JSON.stringify(found, undefined, 2) : formatStatus(found))
-}
-
-const time = async (servers: string, json: boolean) => {
-	const check = await checkTime(timeServers(servers))
-	const nowMs = systemMs()
-	const utc = new Date(nowMs + (check?.offsetMs ?? 0)).toISOString()
-	console.log(json ? JSON.stringify({ utc, ...check }, undefined, 2) : formatTime(check, nowMs))
 }
 
 const completeWords = async (words: string[]) => {
@@ -316,7 +311,7 @@ const completeWords = async (words: string[]) => {
 	const resolve = (flag === -1 ? undefined : words[flag + 1]) ?? resolveOptions(file, {}).resolve
 	const [command] = words
 	const takesPhones =
-		isCommand(command) && (['orient', 'status', 'config'].includes(command) || FEED_COMMANDS.has(command))
+		isCommand(command) && (['orient', 'status', 'rules', 'config'].includes(command) || FEED_COMMANDS.has(command))
 	const phones = takesPhones ? await fleetNames(resolve) : []
 	for (const candidate of complete(words, { phones, computers: computersIn(file) })) console.log(candidate)
 }
@@ -447,10 +442,10 @@ const run = async (
 	const path = configPath()
 	const file = loadConfig(path)
 	const options = resolveOptions(file, flags)
-	const optionsOf = (device: string) => resolveOptions(file, flags, device)
+	const optionsOf: UpSetup['optionsOf'] = (device, held) => resolveOptions(file, flags, device, held)
 	const devices = openDevices(file, options.resolve)
 	if (command === 'up' || command === 'obs') {
-		const setup = { options, optionsOf, devices, chains: failoverChains(file) }
+		const setup = { options, optionsOf, rules: file.rules, devices, chains: failoverChains(file) }
 		return command === 'up' ? up(rest, setup) : obs(setup)
 	}
 	const port = Number(options.port)
@@ -460,6 +455,10 @@ const run = async (
 	if (command === 'cat' || command === 'url' || command === 'snap')
 		return pipeFeed(command, rest, { optionsOf, devices }, values)
 	if (command === 'time') return time(options.time, values.json)
+	if (command === 'rules') {
+		const asked = rest.length > 0 ? rest.map(deviceOf) : (await everyDevice(devices, warn)).map(({ serial }) => serial)
+		return checkRules(asked, file, { open: devices, time: options.time, json: values.json })
+	}
 	if (command === 'orient') return orient(rest, port)
 	if (command === 'set') return set(rest, { port, over: values.over, reset: values.reset, devices })
 	return config(rest, { path, config: file, flags, json: values.json })
