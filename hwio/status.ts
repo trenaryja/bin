@@ -130,6 +130,8 @@ export type SessionStatus = z.infer<typeof SessionStatus>
 export const AdjustedStatus = SessionStatus.extend({
 	/** How long the camera's answer was waited for, where it did not come: the settings shown are as asked, and it may yet refuse or clamp them. */
 	unansweredMs: z.number().optional(),
+	/** Why the phone refused all that was asked at once, where it did: the settings shown are those from before. */
+	refused: z.string().optional(),
 })
 export type AdjustedStatus = z.infer<typeof AdjustedStatus>
 

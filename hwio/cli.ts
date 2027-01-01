@@ -272,6 +272,7 @@ const up = async (
 		rules: held,
 		chains,
 		lingerMs: Number(options.linger) * 1000,
+		answerMs: Number(options['set-wait']) * 1000,
 		readings,
 		log,
 	})

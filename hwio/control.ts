@@ -70,7 +70,7 @@ const heldNotes = ({ feeds, rules = [] }: SessionStatus, feed: Feed, words: read
 	})
 }
 
-/** Sets `feed`'s camera in the session at `port`, numbers eased over `ms`; each setting a rule holds instead, and a camera that has not answered, goes to `log`. */
+/** Sets `feed`'s camera in the session at `port`, numbers eased over `ms`; each setting a rule holds instead, a phone that refused them all, and a camera that has not answered, go to `log`. */
 export const adjustSession = async (
 	port: number,
 	feed: Feed,
@@ -78,6 +78,13 @@ export const adjustSession = async (
 ) => {
 	const body = { feed: feedSpec(feed), settings, ms }
 	const status = AdjustedStatus.parse(await (await ask(port, '/settings', { body })).json())
+	if (status.refused !== undefined) {
+		log(
+			`nothing was set, the phone refused it: ${status.refused}. If the feed is off, \`hwio on ${feedSpec(feed)}\` first, then set it again`,
+			{ ...feed, level: 'warning' },
+		)
+		return status
+	}
 	for (const note of heldNotes(status, feed, settings)) log(note, feed)
 	if (status.unansweredMs !== undefined)
 		log(

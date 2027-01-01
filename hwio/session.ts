@@ -3,7 +3,7 @@ import { cameraVerbs } from './cameraVerbs'
 import { severe } from './caps'
 import { frameMs, type Latency } from './clock'
 import type { DeviceReadings } from './computed'
-import { controlMemory, type Refusal } from './controls'
+import { controlMemory, type Refusal, SET_WAIT_OPTION } from './controls'
 import {
 	AUTO,
 	type Feed,
@@ -35,7 +35,6 @@ import { floorWarner, missesWhileLive } from './steer'
 import { COOL_HOLD_MS, screenCap } from './thermal'
 
 import { watchHealth } from './watch'
-import { ANSWER_MS } from './watchFeeds'
 
 /** What each feed's camera holds below its phone's floors (`missesWhileLive`), by phone and stream. */
 const floorMisser =
@@ -325,7 +324,7 @@ export const startSession = ({
 	options,
 	chains = new Map(),
 	lingerMs = 0,
-	answerMs = ANSWER_MS,
+	answerMs = Number(SET_WAIT_OPTION.default) * 1000,
 	remembered = rememberedFile(),
 	readings,
 	rules,
@@ -337,7 +336,7 @@ export const startSession = ({
 	chains?: ReadonlyMap<string, readonly Feed[]>
 	/** How long a feed outlives its last reader (`--linger`). */
 	lingerMs?: number
-	/** How long `adjust` waits for a camera's answer before its status says none came (`unansweredMs`); a slow link may need longer. */
+	/** How long `adjust` waits for a camera's answer before its status says none came (`unansweredMs`, `--set-wait`). */
 	answerMs?: number
 	/** Where phones' learned caps and relay paths persist: none, the user's cache. */
 	remembered?: Remembered

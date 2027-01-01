@@ -7,7 +7,7 @@ export const HOLDS_RATE = 0.85
 /** How long a live camera feed may go without a frame before it counts as stalled: a cold start measured 2–5 s to its first frame. */
 export const FEED_STALL_MS = 5000
 
-/** How long a device may take to answer before a frameless feed counts as its link's doing, and a camera's answer to `hwio set` is waited for unless the session's host says otherwise (`answerMs`): a phone's answer took 50 ms over Wi-Fi (measured), and one that comes later comes with the frames the link held. */
+/** How long a device may take to answer before a frameless feed counts as its link's doing: a phone's answer took 50 ms over Wi-Fi (measured), and one that comes later comes with the frames the link held. */
 export const ANSWER_MS = 1000
 
 /** Calls `onStall` for each live camera feed that's read but has had no frame for `FEED_STALL_MS`. A phone can keep a stream "live" yet send nothing: the Pixel 7 Pro at thermal severe fed one of two lenses and not the other (measured, either lens, each fine alone). Until `close`. */

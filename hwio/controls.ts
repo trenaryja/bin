@@ -2,6 +2,7 @@
 
 import { messageOf } from '@trenaryja/config'
 import * as R from 'remeda'
+import type { OptionShape } from './steer'
 
 type Control = {
 	help: string
@@ -168,6 +169,14 @@ export const SET_OPTIONS = {
 	over: { default: '0', help: 'milliseconds settings that are numbers ease over; 0 switches at once' },
 } as const
 
+/** `--set-wait`: how long a session's `adjust` waits for the camera's answer. */
+export const SET_WAIT_OPTION = {
+	default: '1',
+	pattern: /^\d+(?:\.\d+)?$/,
+	expected: 'seconds, 0 or more',
+	help: "seconds `hwio set` waits for a phone's camera to say what it took, clamped or refused, before it prints the settings as asked and warns that no answer came; 1 = twenty times what an answer took over Wi-Fi (50 ms, measured), so only a slower link needs more; 0 = no wait",
+} as const satisfies OptionShape
+
 export const SET_SWITCHES = {
 	reset: { help: 'return every setting of the feed to default' },
 } as const
@@ -225,13 +234,14 @@ export const refusedSetting = (line: string): { stream: string; refusal: Refusal
  * What a line of the phone's stderr answers of the `set` lines it was given; undefined for any other line.
  * - One setting, taken or refused: `setting`, as the line asked it (`<key>=<wire>`).
  * - A clamp names none: the answer to its setting follows it.
- * - A whole line it could not run (`ignored "<line>": <why>`): that `line`.
+ * - A whole line it could not run (`ignored "<line>": <why>`): that `line`, and `why`.
  */
-const answerOf = (said: string): { setting?: string; line?: string } | undefined => {
+const answerOf = (said: string): { setting?: string; line?: string; why?: string } | undefined => {
 	const refusal = refusedSetting(said)?.refusal
 	if (refusal) return refusal.kept === undefined ? { setting: `${refusal.key}=${refusal.wire}` } : {}
 	return (
-		/^camera \S+ (?<setting>[\w.-]+=\S+)(?: over \d+ ms)?$/u.exec(said) ?? /^ignored "(?<line>set [^"]*)": /u.exec(said)
+		/^camera \S+ (?<setting>[\w.-]+=\S+)(?: over \d+ ms)?$/u.exec(said) ??
+		/^ignored "(?<line>set [^"]*)": (?<why>.*)$/u.exec(said)
 	)?.groups
 }
 
@@ -239,27 +249,27 @@ const answerOf = (said: string): { setting?: string; line?: string } | undefined
 export const answersSetting = (line: string) => answerOf(line) !== undefined
 
 /**
- * The `set` lines one live run is given with `send`, and the phone's answers to them: each line of its stderr is told to `heard`. What `send` returns resolves once every setting of its line was answered, and never for a line whose answers don't come.
+ * The `set` lines one live run is given with `send`, and the phone's answers to them: each line of its stderr is told to `heard`. What `send` returns resolves once every setting of its line was answered, with why where the phone refused the line whole, and never for a line whose answers don't come.
  * - An answer names no stream, so it goes to the oldest line waiting on that setting: the phone answers its lines in order. Every line goes through here, a rule's too, and one given up on still takes its own answer.
  */
 export const settingAnswers = (send: (line: string) => void) => {
-	const waiting: { line: string; left: string[]; answered: PromiseWithResolvers<void> }[] = []
+	const waiting: { line: string; left: string[]; answered: PromiseWithResolvers<string | undefined> }[] = []
 	return {
 		send: (line: string) => {
 			const left = line.split(' ').filter((word) => word.includes('='))
-			const answered: PromiseWithResolvers<void> = Promise.withResolvers()
+			const answered: PromiseWithResolvers<string | undefined> = Promise.withResolvers()
 			if (left.length > 0) waiting.push({ line, left, answered })
-			else answered.resolve()
+			else answered.resolve(undefined)
 			send(line)
 			return answered.promise
 		},
 		heard: (said: string) => {
-			const { setting = '', line: ignored } = answerOf(said) ?? {}
+			const { setting = '', line: ignored, why } = answerOf(said) ?? {}
 			const index = waiting.findIndex(({ line, left }) => left.includes(setting) || line === ignored)
 			const due = waiting[index]
 			if (!due) return
 			due.left = due.line === ignored ? [] : due.left.filter((word) => word !== setting)
-			if (due.left.length === 0) due.answered.resolve()
+			if (due.left.length === 0) due.answered.resolve(why)
 			// Any line before it was passed over: its answers are not to come.
 			waiting.splice(0, due.left.length === 0 ? index + 1 : index)
 		},
@@ -297,6 +307,15 @@ const clampedTo = <T extends Setting>(setting: T, refusal: Refusal): T => {
 }
 
 type Asked = { phone: string; stream: string; history: (Setting & { at: number })[] }
+/** Puts `asked`'s `id` back to what it `was` before `entry`. */
+const undoing =
+	(asked: Map<string, Asked>, { id, entry, was }: { id: string; entry: Asked; was?: Asked }) =>
+	() => {
+		// Asked again since: that ask's own undo comes back to this entry.
+		if (asked.get(id) !== entry) entry.history = was?.history ?? []
+		else if (was) asked.set(id, was)
+		else asked.delete(id)
+	}
 /** `history` without the value refused, or with what the camera clamped it to in its place. */
 const withoutRefused = (history: Asked['history'], refusal: Refusal) =>
 	refusal.kept === undefined
@@ -379,24 +398,25 @@ export const controlMemory = (held: (phone: string) => readonly Setting[] = () =
 		return linesOf(effective(lenses).slice(-1))
 	}
 	return {
-		/** Remembers camera `phone`'s `stream`'s `settings` and returns the line that sets them over `ms`; one a rule holds is remembered for when it ends, and the line keeps the held value. */
+		/** Remembers camera `phone`'s `stream`'s `settings` and returns the `line` that sets them over `ms`; one a rule holds is remembered for when it ends, and the line keeps the held value. `undo` is for a line the phone refused whole, which changed no camera: what was asked before stands again. */
 		ask: (phone: string, stream: string, words: readonly Setting[], ms: number) => {
 			// The last word on a setting is the one that counts, so turning others off first can't change which that is.
 			const settings = new Map(words.map((setting) => [setting.key, setting])).values().toArray()
-			for (const setting of settings) {
+			const undoes = settings.map((setting) => {
 				const id = at(phone, stream, setting.key)
+				const was = asked.get(id)
 				answered.get(id)?.delete(setting.wire)
-				const before = isReset(setting)
-					? []
-					: (asked.get(id)?.history.filter(({ wire: value }) => value !== setting.wire) ?? [])
-				asked.set(id, { phone, stream, history: [...before, { ...setting, at: asks++ }] })
-			}
+				const before = isReset(setting) ? [] : (was?.history.filter(({ wire: value }) => value !== setting.wire) ?? [])
+				const entry: Asked = { phone, stream, history: [...before, { ...setting, at: asks++ }] }
+				asked.set(id, entry)
+				return undoing(asked, { id, entry, was })
+			})
 			const holding = holdingOn(phone, stream)
-			return setLine(
-				stream,
-				offFirst(settings.map((setting) => holding.find(({ key }) => key === setting.key) ?? setting)),
-				ms,
-			)
+			const sent = settings.map((setting) => holding.find(({ key }) => key === setting.key) ?? setting)
+			return {
+				line: setLine(stream, offFirst(sent), ms),
+				undo: () => void R.forEach(undoes, (undo) => undo()),
+			}
 		},
 		/** The lines that set `phone`'s just-started `streams` back the way they were asked, then as its rules hold, at once: what was asked stays where the camera refuses the held value. */
 		replay: (phone: string, streams: readonly string[]) => {

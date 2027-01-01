@@ -41,7 +41,7 @@ describe('parseSettings', () => {
 describe('controlMemory', () => {
 	test('replays each feed’s settings oldest first, forgetting what was reset', () => {
 		const memory = controlMemory()
-		expect(memory.ask('5a', 'wide', parseSettings(['zoom=2x', 'focus=2m']), 1500)).toBe(
+		expect(memory.ask('5a', 'wide', parseSettings(['zoom=2x', 'focus=2m']), 1500).line).toBe(
 			'set wide 1500 0,1 zoom=2 focus=0.5',
 		)
 		memory.ask('5a', 'ultrawide', parseSettings(['zoom=0.6x']), 0)
@@ -110,8 +110,7 @@ describe('default and clamps', () => {
 	test("keeps a 60 fps camera's clamp through the line that then confirms the value asked", async () => {
 		const memory = controlMemory()
 		const answers = settingAnswers(() => {})
-		const asked = memory.ask('5a', 'back', parseSettings(['shutter=1']), 0)
-		const answered = answers.send(asked)
+		const answered = answers.send(memory.ask('5a', 'back', parseSettings(['shutter=1']), 0).line)
 		for (const line of [
 			'camera 0 shutter reaches 2.635e-05-0.01667 s at 60 fps; 1 clamped to 0.01667 for back',
 			'camera 0 shutter=1',
@@ -122,6 +121,17 @@ describe('default and clamps', () => {
 		}
 		await answered
 		expect(memory.of('5a', 'back')).toEqual({ shutter: '0.01667s' })
+	})
+	test('a line the phone refuses whole says why, and undone leaves what was asked before', async () => {
+		const memory = controlMemory()
+		const answers = settingAnswers(() => {})
+		memory.ask('5a', 'back', parseSettings(['zoom=2x']), 0)
+		const { line, undo } = memory.ask('5a', 'back', parseSettings(['zoom=default', 'torch=on']), 0)
+		const answered = answers.send(line)
+		answers.heard(`ignored "${line}": no back stream running`)
+		expect(await answered).toBe('no back stream running')
+		undo()
+		expect(memory.of('5a', 'back')).toEqual({ zoom: '2x' })
 	})
 	test('remembers what the camera clamped to, not what was typed', () => {
 		const memory = controlMemory()

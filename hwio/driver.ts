@@ -44,8 +44,8 @@ export type Within = { deadline: AbortSignal; onStep: (step: string) => void; on
 /** One device's streams that start and stop together (`groupOf`), re-targetable while they run. */
 export type DeviceGroup = {
 	id: string
-	/** Sends the live run a control line (`setLine`): false when nothing took it, else what resolves once its camera answered each setting of it, and never when it doesn't. */
-	control: (line: string) => Promise<void> | false
+	/** Sends the live run a control line (`setLine`): false when nothing took it, else what resolves once its camera answered each setting of it, with why where the device refused the line whole, and never when it doesn't. */
+	control: (line: string) => Promise<string | undefined> | false
 	/** The device's clock on this computer's; undefined while unknown, which leaves its feeds untimed. */
 	clock: () => ClockOffset | undefined
 	/** Whether the device's live run answers within `withinMs`; a device with no link to lose leaves it out. */

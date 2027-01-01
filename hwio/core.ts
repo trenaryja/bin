@@ -2,7 +2,7 @@ import * as R from 'remeda'
 import { z } from 'zod'
 import { CLOCK } from './clock'
 import { COMPUTER } from './computerName'
-import { SET_OPTIONS, SET_SWITCHES } from './controls'
+import { SET_OPTIONS, SET_SWITCHES, SET_WAIT_OPTION } from './controls'
 import { LOG_FORMATS } from './log'
 import { oneOf } from './oneOf'
 import { READ_OPTIONS, READINGS_OPTION, type ReadingsArgs } from './signals'
@@ -171,6 +171,7 @@ export const UP_OPTIONS = {
 		expected: 'seconds, 0 or more',
 		help: 'seconds a feed keeps streaming after its last reader leaves, so a page reloaded or a scene switched back finds it live; 5 = the longest cold start measured (2–5 s), so waiting never costs more than starting again',
 	},
+	'set-wait': SET_WAIT_OPTION,
 	resolve: {
 		default: '',
 		help: 'your own command, by path, that finds phones by name: given a name it connects that phone and prints its serial, given --list it prints every name. None by default: a bare address (100.64.0.7, phone.lan) needs none, hwio finds its debug port',

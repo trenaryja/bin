@@ -22,7 +22,7 @@ const until = (listeners: Set<() => void>, over: () => boolean, signal: AbortSig
 	})
 
 /** Whether `answer` comes within `ms`. */
-const comesWithin = async (answer: Promise<void>, ms: number) => {
+const comesWithin = async (answer: Promise<unknown>, ms: number) => {
 	const came = new AbortController()
 	void answer.then(() => came.abort())
 	await pause(ms, came.signal)
@@ -79,17 +79,24 @@ export const cameraVerbs = ({
 		)
 		return status()
 	},
-	/** Sets `feed`'s camera (`CONTROLS`), numbers eased over `ms`; kept across restarts, and every lens stream of that camera follows. The status is as the camera's answer left it, or says none came within `answerMs`. */
+	/** Sets `feed`'s camera (`CONTROLS`), numbers eased over `ms`; kept across restarts, and every lens stream of that camera follows. The status is as the camera's answer left it, or says none came within `answerMs`; a line the phone refuses whole is undone whenever that is heard, and `refused` says why if it was in time. */
 	adjust: async (feed: Feed, words: readonly string[], ms: number): Promise<AdjustedStatus> => {
 		if (groupOf(feed.stream) !== 'camera')
 			throw new Error(`${feedSpec(feed)} has no camera settings: \`hwio set\` takes a camera or lens feed`)
 		if (!feeds.has(feedName(feed))) throw new Error(`${feedSpec(feed)} isn't in this session — \`hwio on\` it first`)
-		const line = settings.ask(feed.phone, feed.stream, parseSettings(words), ms)
+		const { line, undo } = settings.ask(feed.phone, feed.stream, parseSettings(words), ms)
 		const runner = groups.get(groupKey(feed.phone, 'camera'))?.runner
 		const answer = words.length > 0 && runner?.control(line)
 		changed()
-		const isUnanswered = answer && !(await comesWithin(answer, answerMs))
-		return { ...status(), ...(isUnanswered && { unansweredMs: answerMs }) }
+		if (!answer) return status()
+		const taken = answer.then((refused) => {
+			if (refused === undefined) return {}
+			undo()
+			changed()
+			return { refused }
+		})
+		const outcome = (await comesWithin(taken, answerMs)) ? await taken : { unansweredMs: answerMs }
+		return { ...status(), ...outcome }
 	},
 	/** One full-sensor photo from `feed`'s lens, which streams on, held as by a reader until the photo is over; one still starting is waited for, and so, for twice `patienceMs` at most, is one whose camera another app has. */
 	photo: async ({ phone, stream }: Feed, asked: Omit<PhotoArgs, 'stream'> & { log: Log; signal: AbortSignal }) => {
