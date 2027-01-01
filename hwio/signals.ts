@@ -13,7 +13,7 @@ export const EVERY_OPTION = {
 	default: '1',
 	pattern: /^(?:\d+(?:\.\d+)?|off)(?:,[a-z0-9.-]+=(?:\d+(?:\.\d+)?|off))*$/,
 	expected: 'seconds (0 or more) or off, then any name=seconds or name=off',
-	help: "seconds between two readings of a device's sensors feed; 0 = as fast as the device answers. Readings that should differ follow by name, with their own seconds or off: 1,accelerometer=0,light=5,gyroscope=off. A name covers what it heads (temperature: every temperature.…), the longest that fits wins, and off first leaves only the named. A phone runs only the sensors asked for, each at its own rate. at 1 a MacBook's 60 readings cost under 1% of one core (measured, M4)",
+	help: "seconds between two readings of a device's sensors feed; 0 = as fast as the device answers. Readings that should differ follow by name, with their own seconds or off: 1,accelerometer=0,light=5,gyroscope=off. A name covers what it heads (temperature: every temperature.…), the longest that fits wins, and off first leaves only the named. A phone runs only the sensors asked for, each at its own rate. at 1 a MacBook's 120 readings cost 1% of one core (measured, M4)",
 } as const satisfies OptionShape
 
 /** `--every` as asked: the rate of what isn't named, and of each name; no rate is off. */
@@ -103,6 +103,19 @@ export const numbered = <T extends Found>(signals: readonly T[]) => {
 		return count === 1 ? signal : { ...signal, name: `${signal.name}-${count}` }
 	})
 }
+
+/** The bytes something has moved each way since its computer started, as two signals under `name`; none where it has moved none. */
+export const moved = (
+	name: string,
+	[into, out]: readonly [string, string],
+	[cameIn = 0, wentOut = 0]: readonly number[],
+): Found[] =>
+	cameIn || wentOut
+		? [
+				{ name: `${name}.${into}`, value: cameIn, unit: 'By' },
+				{ name: `${name}.${out}`, value: wentOut, unit: 'By' },
+			]
+		: []
 
 const spent = () =>
 	cpus().map(({ times }) => ({ busy: times.user + times.nice + times.sys + times.irq, all: R.sum(R.values(times)) }))

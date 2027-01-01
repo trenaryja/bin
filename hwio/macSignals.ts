@@ -1,6 +1,7 @@
 import { dlopen, FFIType, ptr } from 'bun:ffi'
 import * as R from 'remeda'
 import { earbudsNear } from './macEarbuds'
+import { macTraffic } from './macTraffic'
 import { cstring, type Objc, objc } from './objc'
 import { isApp } from './ownApp'
 import { type Found, numbered, slug, timed } from './signals'
@@ -24,11 +25,11 @@ const NO_ESTIMATE = 65_535
  */
 const EARBUDS_WAIT_MS = 4500
 
-/** What a Mac's body tells, no admin asked: how far its lid is open, how bright each screen that says is, its Wi-Fi link, and the battery of each thing joined to it. */
 const SIDES = ['left', 'right'] as const
 /** The percent between two levels earbuds can say in a broadcast. */
 const LEVEL_STEP = 10
 
+/** What a Mac's body tells, no admin asked: how far its lid is open, how bright each screen that says is, its Wi-Fi link, and the battery of each thing joined to it. */
 const body = (cocoa: Objc) => {
 	const { symbols: io } = dlopen('/System/Library/Frameworks/IOKit.framework/IOKit', {
 		IOHIDManagerCreate: { args: [FFIType.ptr, FFIType.u32], returns: FFIType.ptr },
@@ -161,10 +162,11 @@ const body = (cocoa: Objc) => {
 	return { read, settle }
 }
 
-/** Reads a Mac's signals: every temperature sensor and the light sensor, each fan, how hard heat presses, its battery's state, wear and the power it draws, and its `body`. One pass took 140 ms on an M4 MacBook Pro, the first 660 (measured). */
+/** Reads a Mac's signals: every temperature sensor and the light sensor, each fan, how hard heat presses, its battery's state, wear and the power it draws, its `body`, and the bytes it has moved (`macTraffic`). One pass took 140 ms on an M4 MacBook Pro, the first 660 (measured). */
 export const macSignals = () => {
 	const cocoa = objc(['IOKit', 'CoreWLAN', 'CoreBluetooth'])
 	const bodily = body(cocoa)
+	const traffic = macTraffic(cocoa)
 	const { symbols: io } = dlopen('/System/Library/Frameworks/IOKit.framework/IOKit', {
 		IOHIDEventSystemClientCreate: { args: [FFIType.ptr], returns: FFIType.ptr },
 		IOHIDEventSystemClientSetMatching: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
@@ -298,7 +300,13 @@ export const macSignals = () => {
 			...sensors(),
 			...timed(() => {
 				const state = Number(cocoa.send(cocoa.send(cocoa.classOf('NSProcessInfo'), 'processInfo'), 'thermalState') ?? 0)
-				return [{ name: 'thermal', value: THERMAL[state] ?? String(state) }, ...fans(), ...power(), ...bodily.read()]
+				return [
+					{ name: 'thermal', value: THERMAL[state] ?? String(state) },
+					...fans(),
+					...power(),
+					...bodily.read(),
+					...traffic(),
+				]
 			}),
 		])
 	}

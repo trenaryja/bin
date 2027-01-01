@@ -1,5 +1,5 @@
 import { readdir } from 'node:fs/promises'
-import { type Found, numbered, slug, timedLater } from './signals'
+import { type Found, moved, numbered, slug, timedLater } from './signals'
 
 /** The kernel's hwmon files (Documentation/hwmon/sysfs-interface): each kind's file prefix, its unit, and what one of the file's steps is in it. */
 const HWMON = [
@@ -56,15 +56,46 @@ const supply = async (directory: string): Promise<Found[]> => {
 	]
 }
 
+/** The bytes a network interface has received and sent, by the kernel's statistics files (Documentation/ABI/testing/sysfs-class-net-statistics). */
+const link = async (directory: string) =>
+	moved(
+		`network.${directory.slice(directory.lastIndexOf('/') + 1)}`,
+		['received', 'sent'],
+		await Promise.all(['rx_bytes', 'tx_bytes'].map((file) => number(`${directory}/statistics/${file}`))),
+	)
+
+/** The kernel's sector, whatever the disk's own (Documentation/block/stat.rst). */
+const SECTOR_BYTES = 512
+/** The bytes read from and written to a whole disk, the third and seventh numbers of its `stat` file, in sectors; a partition, which has a `partition` file, is in its disk's. */
+const disk = async (directory: string) => {
+	const [stat = '', part] = await Promise.all([text(`${directory}/stat`), text(`${directory}/partition`)])
+	const sectors = stat.split(/\s+/).map(Number)
+	const bytes = [sectors[2], sectors[6]].map((count = 0) => count * SECTOR_BYTES)
+	return part === undefined
+		? moved(`disk.${directory.slice(directory.lastIndexOf('/') + 1)}`, ['read', 'written'], bytes)
+		: []
+}
+
 const under = async (directory: string, read: (directory: string) => Promise<Found[]>) => {
 	const names = (await list(directory)).toSorted()
 	return (await Promise.all(names.map((name) => read(`${directory}/${name}`)))).flat()
 }
 
-/** A Linux computer's signals, from the files under `root` any user may read: every hwmon chip's temperatures, fans, voltages, currents and power, and each battery and charger (several chargers: plugged when any is). */
+/** A Linux computer's signals, from the files under `root` any user may read: every hwmon chip's temperatures, fans, voltages, currents and power, each battery and charger (several chargers: plugged when any is), and the bytes each network interface and disk has moved since it started. */
 export const linuxSignals = (root = '/sys/class') =>
 	timedLater(async () => {
-		const found = [...(await under(`${root}/hwmon`, chip)), ...(await under(`${root}/power_supply`, supply))]
+		const found = (
+			await Promise.all(
+				(
+					[
+						['hwmon', chip],
+						['power_supply', supply],
+						['net', link],
+						['block', disk],
+					] as const
+				).map(([kind, read]) => under(`${root}/${kind}`, read)),
+			)
+		).flat()
 		const anyPlugged = found.some(({ name, value }) => name === 'plugged' && value === true)
 		const [first, ...chargers] = found.filter(({ name }) => name === 'plugged')
 		return numbered(
