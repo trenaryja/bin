@@ -25,11 +25,11 @@ import android.view.Surface;
 import java.io.BufferedOutputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -53,12 +53,14 @@ final class Still {
   /** About the size the preview runs at, well inside the 1080p Camera2 guarantees beside a camera's largest photo: only its frames' results are read. */
   private static final Size PREVIEW = new Size(640, 480);
 
-  /** One size the camera lists; {@code maximum}: only in its maximum-resolution pixel mode, each photosite read on its own (Android 12+). */
+  /** One size the camera lists, in {@code format} ({@code ImageFormat}); {@code maximum}: only in its maximum-resolution pixel mode, each photosite read on its own (Android 12+). */
   private static final class Shot {
+    final int format;
     final Size size;
     final boolean maximum;
 
-    Shot(Size size, boolean maximum) {
+    Shot(int format, Size size, boolean maximum) {
+      this.format = format;
       this.size = size;
       this.maximum = maximum;
     }
@@ -67,15 +69,14 @@ final class Still {
   private final HwioServer.Lens lens;
   /** The camera that opens, and the glass itself: the same, but for a lens inside a logical multi-camera. */
   private final CameraCharacteristics opened, own;
-  private final int format, turns;
+  private final int turns;
   private final long patienceMs;
   private final Handler handler;
   private final ImageReader preview;
   private CameraDevice camera;
 
-  private Still(CameraManager manager, HwioServer.Lens lens, int format, int rotation, long patienceMs, Handler handler) throws CameraAccessException {
+  private Still(CameraManager manager, HwioServer.Lens lens, int rotation, long patienceMs, Handler handler) throws CameraAccessException {
     this.lens = lens;
-    this.format = format;
     this.patienceMs = patienceMs;
     this.handler = handler;
     opened = manager.getCameraCharacteristics(lens.id);
@@ -103,16 +104,15 @@ final class Still {
       CameraManager manager = HwioServer.cameraManager();
       List<HwioServer.Lens> lenses = HwioServer.lenses(manager);
       if (lenses.isEmpty()) HwioServer.fail(1, "the camera service is restarting (it lists no cameras); take the photo again in a few seconds");
-      int format = imageFormat(args[2]);
-      Still still = new Still(manager, HwioServer.named(lenses, name), format, orientation.initial(), Long.parseLong(args[4]), handler);
-      List<Shot> shots = shots(still.own, format);
+      Still still = new Still(manager, HwioServer.named(lenses, name), orientation.initial(), Long.parseLong(args[4]), handler);
+      List<Shot> shots = shots(still.own, args[2]);
       if (shots.isEmpty())
         HwioServer.fail(HwioServer.EXIT_UNSUPPORTED, name + " has no " + args[2] + " output; it gives "
-            + (format == ImageFormat.RAW_SENSOR && !shots(still.own, ImageFormat.JPEG).isEmpty() ? "jpg" : "no photos"));
+            + (args[2].equals("dng") && !shots(still.own, "jpg").isEmpty() ? "jpg" : "no photos"));
       still.open(manager);
       for (Shot shot : shots) {
         if (still.take(shot, out)) HwioServer.exit(0);
-        System.err.println(name + " gave no " + args[2] + " at " + shot.size);
+        System.err.println(name + " gave no " + args[2] + " at " + shot.size + (shot.format == ImageFormat.RAW10 ? " from its packed raw" : ""));
       }
       HwioServer.fail(1, name + " gave no " + args[2] + " at any size it lists"
           + (still.lens.physical == null ? "" : "; `" + still.lens.facing + "` is the camera it is part of"));
@@ -121,39 +121,39 @@ final class Still {
     }
   }
 
-  private static int imageFormat(String format) {
-    return format.equals("dng") ? ImageFormat.RAW_SENSOR : ImageFormat.JPEG;
-  }
-
   private static long area(Size size) {
     return (long) size.getWidth() * size.getHeight();
   }
 
-  /** What {@code HwioServer list} tells of {@code own}'s photos: each format's largest size, and the maximum-resolution mode's largest as an entry of its own, each format's in the order a photo tries them. */
+  /** What {@code HwioServer list} tells of {@code own}'s photos: each format's largest size, and before it the maximum-resolution mode's largest where that is larger still. */
   static JSONArray photos(CameraCharacteristics own) throws JSONException {
     JSONArray photos = new JSONArray();
     for (String format : FORMATS) {
-      Set<Boolean> told = new HashSet<>();
-      for (Shot shot : shots(own, imageFormat(format)))
-        if (told.add(shot.maximum)) photos.put(new JSONObject().put("format", format).put("size", shot.size.toString()).put("maximumResolution", shot.maximum));
+      boolean told = false;
+      for (Shot shot : shots(own, format)) {
+        if (!shot.maximum || !told) photos.put(new JSONObject().put("format", format).put("size", shot.size.toString()).put("maximumResolution", shot.maximum));
+        if (!shot.maximum) break;
+        told = true;
+      }
     }
     return photos;
   }
 
-  /** Every size {@code own}'s glass gives {@code format} at, largest first. Raw leaves out the maximum-resolution sizes: in that mode the sensor's color filter may not be the plain Bayer pattern a DNG declares ({@code SENSOR_INFO_BINNING_FACTOR}). */
-  private static List<Shot> shots(CameraCharacteristics own, int format) {
+  /** Every size {@code own}'s glass gives {@code format} at, largest first; of one size, the ordinary mode before the maximum-resolution one and 16-bit raw before packed. */
+  private static List<Shot> shots(CameraCharacteristics own, String format) {
     List<Shot> shots = new ArrayList<>();
-    add(shots, own.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP), format, false);
-    if (format == ImageFormat.JPEG && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
-      add(shots, own.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION), format, true);
-    shots.sort((x, y) -> Long.compare(area(y.size), area(x.size)));
+    for (int layout : format.equals("dng") ? new int[] {ImageFormat.RAW_SENSOR, ImageFormat.RAW10} : new int[] {ImageFormat.JPEG}) {
+      add(shots, own.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP), layout, false);
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(shots, own.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION), layout, true);
+    }
+    shots.sort((x, y) -> area(x.size) != area(y.size) ? Long.compare(area(y.size), area(x.size)) : Boolean.compare(x.maximum, y.maximum));
     return shots;
   }
 
   private static void add(List<Shot> shots, StreamConfigurationMap map, int format, boolean maximum) {
     if (map == null) return;
     for (Size[] sizes : new Size[][] {map.getOutputSizes(format), map.getHighResolutionOutputSizes(format)})
-      if (sizes != null) for (Size size : sizes) shots.add(new Shot(size, maximum));
+      if (sizes != null) for (Size size : sizes) shots.add(new Shot(format, size, maximum));
   }
 
   private void open(CameraManager manager) throws Exception {
@@ -187,18 +187,19 @@ final class Still {
 
   /** Takes the photo at {@code shot} and writes it; false when the camera won't at that size, nothing written. */
   private boolean take(Shot shot, FileOutputStream out) throws Exception {
-    try (ImageReader reader = ImageReader.newInstance(shot.size.getWidth(), shot.size.getHeight(), format, 1)) {
+    try (ImageReader reader = ImageReader.newInstance(shot.size.getWidth(), shot.size.getHeight(), shot.format, 1)) {
       CameraCaptureSession session = configure(reader.getSurface(), shot.maximum);
       if (session == null) return false;
       settle(session);
       CompletableFuture<Image> arrived = new CompletableFuture<>();
       reader.setOnImageAvailableListener(from -> arrived.complete(from.acquireNextImage()), handler);
-      TotalCaptureResult result = capture(session, reader.getSurface(), shot.maximum, arrived).get();
+      TotalCaptureResult result = capture(session, reader.getSurface(), shot, arrived).get();
       try (Image image = result == null ? null : arrived.get()) {
-        if (image == null) return false;
-        write(image, result, out);
-        return true;
+        return image != null && write(shot, image, result, out);
       }
+    } catch (IllegalArgumentException refused) {
+      // How Android turns down a session or a request this camera can't run.
+      return false;
     }
   }
 
@@ -209,21 +210,17 @@ final class Still {
     if (maximum) still.addSensorPixelModeUsed(CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION);
     List<OutputConfiguration> outputs = List.of(new OutputConfiguration(preview.getSurface()), still);
     if (lens.physical != null) for (OutputConfiguration output : outputs) output.setPhysicalCameraId(lens.physical);
-    try {
-      camera.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, handler::post, new CameraCaptureSession.StateCallback() {
-        @Override
-        public void onConfigured(CameraCaptureSession session) {
-          configured.complete(session);
-        }
+    camera.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, handler::post, new CameraCaptureSession.StateCallback() {
+      @Override
+      public void onConfigured(CameraCaptureSession session) {
+        configured.complete(session);
+      }
 
-        @Override
-        public void onConfigureFailed(CameraCaptureSession session) {
-          configured.complete(null);
-        }
-      }));
-    } catch (IllegalArgumentException refused) {
-      return null;
-    }
+      @Override
+      public void onConfigureFailed(CameraCaptureSession session) {
+        configured.complete(null);
+      }
+    }));
     return configured.get();
   }
 
@@ -281,11 +278,11 @@ final class Still {
   }
 
   /** Captures into {@code photo}; null when the camera failed it. {@code arrived} completes null should the picture be lost after. */
-  private CompletableFuture<TotalCaptureResult> capture(CameraCaptureSession session, Surface photo, boolean maximum, CompletableFuture<Image> arrived) throws CameraAccessException {
+  private CompletableFuture<TotalCaptureResult> capture(CameraCaptureSession session, Surface photo, Shot shot, CompletableFuture<Image> arrived) throws CameraAccessException {
     CompletableFuture<TotalCaptureResult> taken = new CompletableFuture<>();
     CaptureRequest.Builder request = request(CameraDevice.TEMPLATE_STILL_CAPTURE, photo);
-    if (maximum) request.set(CaptureRequest.SENSOR_PIXEL_MODE, CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION);
-    if (format == ImageFormat.JPEG) {
+    if (shot.maximum) request.set(CaptureRequest.SENSOR_PIXEL_MODE, CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION);
+    if (shot.format == ImageFormat.JPEG) {
       request.set(CaptureRequest.JPEG_ORIENTATION, turns * 90);
       request.set(CaptureRequest.JPEG_QUALITY, JPEG_QUALITY);
     } else {
@@ -311,15 +308,91 @@ final class Still {
     return taken;
   }
 
-  private void write(Image image, TotalCaptureResult result, FileOutputStream out) throws IOException {
-    if (format == ImageFormat.JPEG) {
-      ByteBuffer bytes = image.getPlanes()[0].getBuffer();
+  /** Writes the photo; false when no DNG can be made of it, nothing written. */
+  private boolean write(Shot shot, Image image, TotalCaptureResult result, FileOutputStream out) throws IOException {
+    Image.Plane plane = image.getPlanes()[0];
+    if (shot.format == ImageFormat.JPEG) {
+      ByteBuffer bytes = plane.getBuffer();
       while (bytes.hasRemaining()) out.getChannel().write(bytes);
-      return;
+      return true;
     }
     int[] upright = {ExifInterface.ORIENTATION_NORMAL, ExifInterface.ORIENTATION_ROTATE_90, ExifInterface.ORIENTATION_ROTATE_180, ExifInterface.ORIENTATION_ROTATE_270};
-    try (DngCreator dng = new DngCreator(own, telling(result, CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)); BufferedOutputStream buffered = new BufferedOutputStream(out)) {
-      dng.setOrientation(upright[turns]).writeImage(buffered, image);
+    // Not closed: that would close stdout, which the next size down still needs when this one is refused.
+    BufferedOutputStream buffered = new BufferedOutputStream(out);
+    try (DngCreator dng = new DngCreator(shot.maximum ? maximumResolution() : own, telling(result, CaptureResult.SENSOR_NEUTRAL_COLOR_POINT))) {
+      dng.setOrientation(upright[turns]);
+      if (shot.format == ImageFormat.RAW10) dng.writeInputStream(buffered, shot.size, new Unpacked(plane.getBuffer(), plane.getRowStride(), shot.size.getWidth(), shot.size.getHeight(), own.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)), 0);
+      else dng.writeImage(buffered, image);
+    } catch (ReflectiveOperationException | IllegalArgumentException | IllegalStateException | AssertionError refused) {
+      // DngCreator checks the size and the metadata before it writes a byte, and throws an IOException for what fails after.
+      System.err.println(lens.name + "'s " + shot.size + " raw makes no dng: " + refused);
+      return false;
+    }
+    buffered.flush();
+    Size group = shot.maximum ? own.get(CameraCharacteristics.SENSOR_INFO_BINNING_FACTOR) : null;
+    if (group != null && area(group) > 1)
+      System.err.println(lens.name + "'s color filters cover " + group + " pixels each, and the camera doesn't say whether its " + shot.size + " raw is rearranged to the plain Bayer pattern the dng declares: if colors look wrong, that is why");
+    return true;
+  }
+
+  /** {@code own} with the maximum-resolution mode's sensor sizes as its ordinary ones. {@code DngCreator} looks those up itself only for a camera with the {@code ULTRA_HIGH_RESOLUTION_SENSOR} capability, and refuses the size from one that lists the mode without it. Through Android's hidden setters: the SDK has none. */
+  private CameraCharacteristics maximumResolution() throws ReflectiveOperationException {
+    Object metadata = CameraCharacteristics.class.getMethod("getNativeCopy").invoke(own);
+    Method set = metadata.getClass().getMethod("set", CameraCharacteristics.Key.class, Object.class);
+    set.invoke(metadata, CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE, own.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE_MAXIMUM_RESOLUTION));
+    set.invoke(metadata, CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE, own.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE_MAXIMUM_RESOLUTION));
+    return CameraCharacteristics.class.getConstructor(metadata.getClass()).newInstance(metadata);
+  }
+
+  /**
+   * A {@code RAW10} image as the little-endian 16-bit samples {@code DngCreator} reads, a row at a time: all of 8160x6144 would be 100 MB of heap.
+   * - Four pixels lie in five bytes: the high 8 bits of each, then the low 2 bits of all four, the first pixel's lowest.
+   * - A DNG carries the camera's one white level, so where that is past 10 bits the samples are shifted up to it.
+   */
+  private static final class Unpacked extends InputStream {
+    private final ByteBuffer packed;
+    private final int stride, rows, shift;
+    private final byte[] from, samples;
+    private int row, at;
+
+    Unpacked(ByteBuffer packed, int stride, int width, int height, Integer white) {
+      this.packed = packed;
+      this.stride = stride;
+      rows = height;
+      shift = white == null ? 0 : Math.max(0, Integer.SIZE - Integer.numberOfLeadingZeros(white) - 10);
+      from = new byte[width / 4 * 5];
+      samples = new byte[width * 2];
+      at = samples.length;
+    }
+
+    @Override
+    public int read(byte[] into, int offset, int length) {
+      if (at == samples.length) {
+        if (row == rows) return -1;
+        unpack();
+      }
+      int count = Math.min(length, samples.length - at);
+      System.arraycopy(samples, at, into, offset, count);
+      at += count;
+      return count;
+    }
+
+    @Override
+    public int read() {
+      byte[] one = new byte[1];
+      return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
+    }
+
+    private void unpack() {
+      packed.position(row++ * stride);
+      packed.get(from);
+      for (int pixel = 0; pixel < samples.length / 2; pixel++) {
+        int group = pixel / 4 * 5, place = pixel % 4;
+        int sample = ((from[group + place] & 0xff) << 2 | from[group + 4] >> place * 2 & 3) << shift;
+        samples[pixel * 2] = (byte) sample;
+        samples[pixel * 2 + 1] = (byte) (sample >> 8);
+      }
+      at = 0;
     }
   }
 }

@@ -455,7 +455,7 @@ export const PhoneCameras = z.object({
 			facing: z.string(),
 			equivalentMm: z.number(),
 			zoom: z.number(),
-			/** The largest photo `snap --photo` can ask of it, per format, as the sensor lies; `maximumResolution`: the one of its maximum-resolution mode, told beside the ordinary mode's (jpg alone: `Still.java` takes no raw there). Absent from an older phone program. */
+			/** The largest photo `snap --photo` can ask of it, per format, as the sensor lies; `maximumResolution`: the one of its maximum-resolution mode, told beside the ordinary mode's where it is larger. Absent from an older phone program. */
 			photos: z
 				.array(z.object({ format: z.enum(SNAP_FORMATS.photo), size: z.string(), maximumResolution: z.boolean() }))
 				.optional(),
