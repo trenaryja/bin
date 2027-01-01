@@ -76,6 +76,9 @@ final class Still {
     }
   }
 
+  /** One pixel under each color filter: the Bayer pattern {@code DngCreator} declares. */
+  private static final Size PLAIN = new Size(1, 1);
+
   /** What takes the photo: a camera opened for it ({@link Alone}), or one that streams ({@code HwioServer.Device}). Each call waits until {@code deadline} at most ({@link #within}). */
   interface Source {
     /** A session that reaches {@code photo} too and runs, each of its frames' results going to {@code frames}; null when the camera won't run it. */
@@ -99,6 +102,8 @@ final class Still {
   private final Consumer<String> note;
   /** Whether the camera ran a session with the photo in it. */
   private boolean ran;
+  /** The latest result of the frames that run beside the photo, in the camera's ordinary mode; null before the first. Set on the camera's thread. */
+  private volatile TotalCaptureResult frame;
 
   private Still(Source source, HwioServer.Lens lens, CameraCharacteristics own, int rotation, long patienceMs, long deadline, Handler handler, Consumer<String> note) {
     this.source = source;
@@ -292,12 +297,12 @@ final class Still {
     return name + " has no " + format + " output; it gives " + (format.equals("dng") && !shots(own, "jpg").isEmpty() ? "jpg" : "no photos");
   }
 
-  /** Every size {@code own}'s glass gives {@code format} at, largest first; of one size, the ordinary mode before the maximum-resolution one and 16-bit raw before packed. */
+  /** Every size {@code own}'s glass gives {@code format} at, largest first; of one size, the ordinary mode before the maximum-resolution one and 16-bit raw before packed. Maximum-resolution raw only where the camera tells how many pixels each color filter covers ({@link Samples#filters}). */
   private static List<Shot> shots(CameraCharacteristics own, String format) {
     List<Shot> shots = new ArrayList<>();
     for (int layout : format.equals("dng") ? new int[] {ImageFormat.RAW_SENSOR, ImageFormat.RAW10} : new int[] {ImageFormat.JPEG}) {
       add(shots, own.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP), layout, false);
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(shots, own.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION), layout, true);
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (layout == ImageFormat.JPEG || own.get(CameraCharacteristics.SENSOR_INFO_BINNING_FACTOR) != null)) add(shots, own.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION), layout, true);
     }
     shots.sort((x, y) -> area(x.size) != area(y.size) ? Long.compare(area(y.size), area(x.size)) : Boolean.compare(x.maximum, y.maximum));
     return shots;
@@ -322,6 +327,7 @@ final class Still {
       CountDownLatch settled = new CountDownLatch(1);
       AtomicReference<String> waiting = new AtomicReference<>("a first frame");
       CameraCaptureSession session = source.session(photo, result -> {
+        frame = result;
         String left = unsettled(result);
         if (left.isEmpty()) settled.countDown();
         else waiting.set(left);
@@ -414,22 +420,28 @@ final class Still {
       while (bytes.hasRemaining()) channel.write(bytes);
       return true;
     }
+    Samples samples = new Samples(plane, shot, own.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL));
+    if (shot.maximum) {
+      samples.filter = samples.filters(own.get(CameraCharacteristics.SENSOR_INFO_BINNING_FACTOR));
+      if (samples.filter == null) {
+        note.accept(lens.name + "'s " + shot.size + " raw doesn't show which pixels share a color filter, so a dng of it could have wrong colors: more light may help");
+        return false;
+      }
+    }
     int[] upright = {ExifInterface.ORIENTATION_NORMAL, ExifInterface.ORIENTATION_ROTATE_90, ExifInterface.ORIENTATION_ROTATE_180, ExifInterface.ORIENTATION_ROTATE_270};
     // Not closed: that would close `out`, which the next size down still needs when this one is refused.
     BufferedOutputStream buffered = new BufferedOutputStream(out);
-    try (DngCreator dng = new DngCreator(shot.maximum ? maximumResolution() : own, telling(result, CaptureResult.SENSOR_NEUTRAL_COLOR_POINT))) {
+    CaptureResult told = telling(result, CaptureResult.SENSOR_NEUTRAL_COLOR_POINT);
+    try (DngCreator dng = new DngCreator(shot.maximum ? maximumResolution() : own, shot.maximum && samples.shift > 0 ? leveled(told, samples.shift) : told)) {
       dng.setOrientation(upright[turns]);
-      if (shot.format == ImageFormat.RAW10) dng.writeInputStream(buffered, shot.size, new Unpacked(plane.getBuffer(), plane.getRowStride(), shot.size.getWidth(), shot.size.getHeight(), own.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)), 0);
-      else dng.writeImage(buffered, image);
+      if (shot.format == ImageFormat.RAW_SENSOR && samples.filter.equals(PLAIN)) dng.writeImage(buffered, image);
+      else dng.writeInputStream(buffered, shot.size, samples, 0);
     } catch (ReflectiveOperationException | IllegalArgumentException | IllegalStateException | AssertionError refused) {
       // DngCreator checks the size and the metadata before it writes a byte, and throws an IOException for what fails after.
       note.accept(lens.name + "'s " + shot.size + " raw makes no dng: " + refused);
       return false;
     }
     buffered.flush();
-    Size group = shot.maximum ? own.get(CameraCharacteristics.SENSOR_INFO_BINNING_FACTOR) : null;
-    if (group != null && area(group) > 1)
-      note.accept(lens.name + "'s color filters cover " + group + " pixels each, and the camera doesn't say whether its " + shot.size + " raw is rearranged to the plain Bayer pattern the dng declares: if colors look wrong, that is why");
     return true;
   }
 
@@ -440,6 +452,35 @@ final class Still {
     set.invoke(metadata, CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE, own.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE_MAXIMUM_RESOLUTION));
     set.invoke(metadata, CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE, own.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE_MAXIMUM_RESOLUTION));
     return CameraCharacteristics.class.getConstructor(metadata.getClass()).newInstance(metadata);
+  }
+
+  /**
+   * {@code result} with its black level counted up to the white level, as samples shifted by {@code shift} are; {@code DngCreator} writes it as told.
+   * - Android doesn't say whether a maximum-resolution result counts it in the packed 10 bits, and one phone does: 64, where its ordinary mode tells 255.75 for the same white level of 4095. So it is taken on the scale that brings it nearer the ordinary mode's.
+   * - Through Android's hidden setters: the SDK has none.
+   */
+  private CaptureResult leveled(CaptureResult result, int shift) throws ReflectiveOperationException {
+    TotalCaptureResult last = frame;
+    float[] told = black(result), ordinary = black(last == null ? null : telling(last, CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)), shifted = new float[told.length];
+    double asTold = 0, asShifted = 0;
+    for (int i = 0; i < told.length; i++) {
+      shifted[i] = told[i] * (1 << shift);
+      asTold += Math.abs(told[i] - ordinary[i]);
+      asShifted += Math.abs(shifted[i] - ordinary[i]);
+    }
+    if (asTold <= asShifted) return result;
+    Object metadata = CaptureResult.class.getMethod("getNativeCopy").invoke(result);
+    metadata.getClass().getMethod("set", CaptureResult.Key.class, Object.class).invoke(metadata, CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL, shifted);
+    return CaptureResult.class.getConstructor(metadata.getClass(), int.class).newInstance(metadata, result.getSequenceId());
+  }
+
+  /** The black level a DNG of {@code result} gets from {@code DngCreator}: the result's own, else the camera's fixed one. */
+  private float[] black(CaptureResult result) {
+    float[] dynamic = result == null ? null : result.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL);
+    if (dynamic != null) return dynamic;
+    int[] fixed = new int[4];
+    own.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN).copyTo(fixed, 0);
+    return new float[] {fixed[0], fixed[1], fixed[2], fixed[3]};
   }
 
   /** A camera opened for a photo: a small preview runs until it is taken, and the process ends with it. */
@@ -546,31 +587,80 @@ final class Still {
   }
 
   /**
-   * A {@code RAW10} image as the little-endian 16-bit samples {@code DngCreator} reads, a row at a time: all of 8160x6144 would be 100 MB of heap.
-   * - Four pixels lie in five bytes: the high 8 bits of each, then the low 2 bits of all four, the first pixel's lowest.
-   * - A DNG carries the camera's one white level, so where that is past 10 bits the samples are shifted up to it.
+   * A raw image as the little-endian 16-bit samples {@code DngCreator} reads, a row at a time: all of 8160x6144 would be 100 MB of heap.
+   * - {@code RAW10} packs four pixels in five bytes: the high 8 bits of each, then the low 2 bits of all four, the first pixel's lowest.
+   * - A DNG carries the camera's one white level, so where that is past 10 bits the packed samples are shifted up to it.
+   * - Where a {@link #filter} covers several pixels, they trade places within each 2x2 filters to lie in the plain Bayer pattern, every value kept: {@code DngCreator} declares no other, and LibRaw opens a declared 4x4 pattern in wrong colors.
    */
-  private static final class Unpacked extends InputStream {
-    private final ByteBuffer packed;
+  private static final class Samples extends InputStream {
+    /** How much closer the pixels must fit one layout than the other: simulated frames averaging one level above black fit the right one over 1000 times closer, and black ones fit both alike. */
+    private static final int CLEARLY = 10;
+    private final ByteBuffer raw;
     private final int stride, rows, shift;
+    private final boolean packed;
     private final byte[] from, samples;
+    private final int[] line;
+    /** The pixels under one color filter. */
+    private Size filter = PLAIN;
     private int row, at;
 
-    Unpacked(ByteBuffer packed, int stride, int width, int height, Integer white) {
-      this.packed = packed;
-      this.stride = stride;
-      rows = height;
-      shift = white == null ? 0 : Math.max(0, Integer.SIZE - Integer.numberOfLeadingZeros(white) - 10);
-      from = new byte[width / 4 * 5];
-      samples = new byte[width * 2];
+    Samples(Image.Plane plane, Shot shot, Integer white) {
+      raw = plane.getBuffer().duplicate();
+      stride = plane.getRowStride();
+      rows = shot.size.getHeight();
+      packed = shot.format == ImageFormat.RAW10;
+      shift = white == null || !packed ? 0 : Math.max(0, Integer.SIZE - Integer.numberOfLeadingZeros(white) - 10);
+      line = new int[shot.size.getWidth()];
+      from = new byte[packed ? line.length / 4 * 5 : line.length * 2];
+      samples = new byte[line.length * 2];
       at = samples.length;
+    }
+
+    /**
+     * The pixels under one color filter as this frame shows them: {@code group}, or 1x1 when the camera has rearranged them; null when it can't be told.
+     * - Android says which only of a camera with the {@code ULTRA_HIGH_RESOLUTION_SENSOR} capability, and others list the mode too.
+     * - Over a whole frame, pixels under one color average the same, and those under another don't.
+     */
+    Size filters(Size group) {
+      if (group.equals(PLAIN)) return PLAIN;
+      int across = group.getWidth() * 2, down = group.getHeight() * 2;
+      if (line.length % across != 0 || rows % down != 0) return null;
+      long[][] sums = new long[down][across];
+      for (int y = 0; y < rows; y++) {
+        load(y);
+        for (int x = 0; x < line.length; x++) sums[y % down][x % across] += line[x];
+      }
+      double[][] means = new double[down][across];
+      for (int y = 0; y < down; y++) for (int x = 0; x < across; x++) means[y][x] = sums[y][x] / ((double) line.length / across * (rows / down));
+      double asPlain = misfit(means, PLAIN), asGroup = misfit(means, group);
+      return asGroup * CLEARLY < asPlain ? group : asPlain * CLEARLY < asGroup ? PLAIN : null;
+    }
+
+    /** How far {@code means} lie from their own color's, were each filter to cover {@code filter} pixels: summed squares. */
+    private static double misfit(double[][] means, Size filter) {
+      double[] sums = new double[4], squares = new double[4];
+      for (int y = 0; y < means.length; y++)
+        for (int x = 0; x < means[y].length; x++) {
+          int color = y / filter.getHeight() % 2 * 2 + x / filter.getWidth() % 2;
+          sums[color] += means[y][x];
+          squares[color] += means[y][x] * means[y][x];
+        }
+      double misfit = 0;
+      for (int color = 0; color < 4; color++) misfit += squares[color] - sums[color] * sums[color] * 4 / (means.length * means[0].length);
+      return misfit;
     }
 
     @Override
     public int read(byte[] into, int offset, int length) {
       if (at == samples.length) {
         if (row == rows) return -1;
-        unpack();
+        load(source(row++, filter.getHeight()));
+        for (int x = 0; x < line.length; x++) {
+          int sample = line[source(x, filter.getWidth())];
+          samples[x * 2] = (byte) sample;
+          samples[x * 2 + 1] = (byte) (sample >> 8);
+        }
+        at = 0;
       }
       int count = Math.min(length, samples.length - at);
       System.arraycopy(samples, at, into, offset, count);
@@ -584,16 +674,20 @@ final class Still {
       return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
     }
 
-    private void unpack() {
-      packed.position(row++ * stride);
-      packed.get(from);
-      for (int pixel = 0; pixel < samples.length / 2; pixel++) {
-        int group = pixel / 4 * 5, place = pixel % 4;
-        int sample = ((from[group + place] & 0xff) << 2 | from[group + 4] >> place * 2 & 3) << shift;
-        samples[pixel * 2] = (byte) sample;
-        samples[pixel * 2 + 1] = (byte) (sample >> 8);
+    /** Where the pixel for {@code place} of a plain Bayer row or column lies, when each filter covers {@code covered} of them. */
+    private static int source(int place, int covered) {
+      int within = place % (covered * 2);
+      return place - within + within % 2 * covered + within / 2;
+    }
+
+    /** Reads row {@code y}, as the sensor gave it, into {@link #line}. */
+    private void load(int y) {
+      raw.position(y * stride);
+      raw.get(from);
+      for (int x = 0; x < line.length; x++) {
+        int group = x / 4 * 5, place = x % 4;
+        line[x] = packed ? ((from[group + place] & 0xff) << 2 | from[group + 4] >> place * 2 & 3) << shift : (from[x * 2] & 0xff) | (from[x * 2 + 1] & 0xff) << 8;
       }
-      at = 0;
     }
   }
 }
