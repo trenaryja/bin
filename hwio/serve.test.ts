@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import * as R from 'remeda'
 import { AUTO, parseStreamOptions, UP_OPTIONS } from './core'
 import { openDevices } from './devices'
+import { deviceReadings } from './readingsHub'
 import { serveSession } from './serve'
 import { startSession } from './session'
 
@@ -11,7 +12,13 @@ test('only its own page and programs here reach the feeds, never another site op
 	const options = parseStreamOptions(R.mapValues(UP_OPTIONS, R.prop('default')), AUTO)
 	const devices = openDevices({}, '')
 	const session = startSession({ devices, options: () => options, log })
-	const { url, stop } = await serveSession({ session, port: 0, devices, log })
+	const { url, stop } = await serveSession({
+		session,
+		port: 0,
+		devices,
+		readings: deviceReadings(devices, 'none'),
+		log,
+	})
 	const { origin, port } = new URL(url)
 	const status = async (headers: Record<string, string>) => (await fetch(`${url}/feeds`, { headers })).status
 

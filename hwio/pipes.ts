@@ -4,7 +4,7 @@ import { pipeline } from 'node:stream/promises'
 import { CLOCK } from './clock'
 import { computerClock } from './computer'
 import { COMPUTER } from './computerName'
-import { controlSession, sessionEventsFrom, sessionRunning, streamFromSession } from './control'
+import { controlSession, readingsFromSession, sessionEventsFrom, sessionRunning, streamFromSession } from './control'
 import {
 	AUTO,
 	type Feed,
@@ -20,10 +20,10 @@ import {
 import type { Devices } from './devices'
 import type { Log } from './log'
 import { tsDemuxer } from './mpegts'
+import { deviceReadings } from './readingsHub'
 import { startSession } from './session'
-import { parseRates, passMsOf, thinner } from './signals'
+import { parseRates, type Reading } from './signals'
 import { formatEvent, type SessionStatus } from './status'
-import { trueClock } from './time'
 import { toolPath } from './tools'
 
 const statusIn = ({ feeds }: SessionStatus, feed: Feed) =>
@@ -129,25 +129,23 @@ const answerClock = async (signal: AbortSignal) => {
 	}
 }
 
-/** `hwio cat|snap <device>:sensors`: each reading a JSON line on stdout (`Reading`), pass after pass until Ctrl+C or the reader closes; `once`, one pass. */
+/** `hwio cat|snap <device>:sensors`: each reading a JSON line on stdout (`Reading`), pass after pass until Ctrl+C or the reader closes; `once`, one pass. Through the `hwio up` running on `options.port` when there is one, which reads a device once for all its readers and dates by its own `--time`. */
 export const catReadings = async (device: string, once: boolean, { options, devices }: PipeSetup) => {
 	const signal = stopSignal()
-	const clock = await trueClock(options.time)
-	const rates = parseRates(options.every)
-	const thin = thinner(rates)
-	const args = { device, everyMs: passMsOf(rates), rates, once, clock, signal }
+	const port = Number(options.port)
+	const shared = await sessionRunning(port)
+	const readings = shared ? undefined : deviceReadings(devices, options.time)
 	try {
-		for await (const pass of devices.driverOf(device).readings(args))
-			await Bun.write(
-				Bun.stdout,
-				thin(pass)
-					.map((reading) => `${JSON.stringify(reading)}\n`)
-					.join(''),
-			)
+		const lines = readings
+			? Readable.from(readings.read(device, parseRates(options.every), { once, signal })).map((pass: Reading[]) =>
+					pass.map((reading) => `${JSON.stringify(reading)}\n`).join(''),
+				)
+			: Readable.from(readingsFromSession(port, { device, every: options.every, once }, signal))
+		await pipeline(lines, process.stdout, { signal })
 	} catch (error) {
-		if (!isClosedPipe(error)) throw error
+		if (!signal.aborted && !isClosedPipe(error)) throw error
 	} finally {
-		clock.close()
+		await readings?.close()
 	}
 }
 

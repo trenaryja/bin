@@ -1,6 +1,8 @@
 import * as R from 'remeda'
 import { feedSpec, type Feed } from './core'
 import { Offer } from './devices'
+import { lines } from './lines'
+import { ReadingsEnd } from './signals'
 import { SessionEvent, SessionStatus } from './status'
 
 /** The address of a `hwio up` on this computer. */
@@ -58,6 +60,26 @@ export const streamFromSession = async (port: number, feed: Feed, sound: boolean
 	return body
 }
 
+/** `device`'s readings from the session at `port`, a line of JSON each, at `every`; `once`, one pass. Throws what the session says ended them (`ReadingsEnd`). */
+export async function* readingsFromSession(
+	port: number,
+	{ device, every, once }: { device: string; every: string; once: boolean },
+	signal: AbortSignal,
+) {
+	const query = new URLSearchParams({
+		device,
+		every,
+		as: `hwio ${once ? 'snap' : 'cat'}, pid ${process.pid}`,
+		...(once && { once: '' }),
+	})
+	const { body } = await ask(port, `/sensors?${query.toString()}`, { signal })
+	if (!body) throw new Error('the session answered with no readings')
+	for await (const line of lines(body)) {
+		if (line.startsWith('{"error"')) throw new Error(ReadingsEnd.parse(JSON.parse(line)).error)
+		yield `${line}\n`
+	}
+}
+
 /** Each event of the session at `port`, everything first, until `signal` aborts or it stops. */
 export async function* sessionEventsFrom(port: number, signal: AbortSignal) {
 	const answer = await ask(port, '/events', { signal }).catch((error: unknown) => {
@@ -69,8 +91,8 @@ export async function* sessionEventsFrom(port: number, signal: AbortSignal) {
 	for (;;) {
 		const { done, value = '' } = await reader.read().catch(() => ({ done: true, value: undefined }))
 		if (done) return
-		const lines = (carry + value).split('\n')
-		carry = lines.pop() ?? ''
-		for (const line of lines) if (line) yield SessionEvent.parse(JSON.parse(line))
+		const whole = (carry + value).split('\n')
+		carry = whole.pop() ?? ''
+		for (const line of whole) if (line) yield SessionEvent.parse(JSON.parse(line))
 	}
 }

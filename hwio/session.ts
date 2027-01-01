@@ -252,6 +252,7 @@ export const startSession = ({
 	chains = new Map(),
 	lingerMs = 0,
 	remembered = rememberedFile(),
+	sensors,
 	log,
 }: {
 	devices: Pick<Devices, 'driverOf' | 'isPhone'>
@@ -262,6 +263,8 @@ export const startSession = ({
 	lingerMs?: number
 	/** Where phones' learned caps and relay paths persist: none, the user's cache. */
 	remembered?: Remembered
+	/** Whose `sensors` feeds are read through the session (`readingsHub`), for its status. */
+	sensors?: () => SessionStatus['sensors']
 	log: Log
 }) => {
 	const feeds = new Map<string, FeedStatus>()
@@ -326,8 +329,8 @@ export const startSession = ({
 	const { check, follow } = failover({ feeds, chains, tap: hub.tap, enqueue, reconcile, log })
 	listeners.add(check)
 
-	const status = () =>
-		sessionStatus({
+	const status = () => ({
+		...sessionStatus({
 			feeds,
 			rate: hub.rate,
 			latency: readLatency(hub.rate, latencies),
@@ -335,7 +338,9 @@ export const startSession = ({
 			streaming: phones(),
 			orient: { of: orientOf, changed: orients.keys() },
 			...feedNotes(settings, missesOf, recovery),
-		})
+		}),
+		...(sensors && { sensors: sensors() }),
+	})
 	const { forget, ...readers } = readVerbs({ feeds, isPhone, hold, follow, chains, lingerMs, enqueue, reconcile })
 	return {
 		/** Turns `targets` on or off (`toggle` flips each); off with none named turns every feed off. One turned on that failed starts again. Resolves once each feed turned on is live or failing, or after `SETTLE_MS`. */

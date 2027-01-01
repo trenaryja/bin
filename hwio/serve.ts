@@ -4,11 +4,13 @@ import * as R from 'remeda'
 import { z } from 'zod'
 import { COMPUTER } from './computerName'
 import { sessionRunning } from './control'
-import { type Feed, feedSpec, groupOf, isAudio, parseFeed, parseOrient, SOUND } from './core'
+import { deviceOf, type Feed, feedSpec, groupOf, isAudio, parseFeed, parseOrient, SOUND } from './core'
 import type { Devices } from './devices'
 import { BACKLOG_MS, recentBytes } from './hub'
 import type { Log } from './log'
+import type { ReadingsHub } from './readingsHub'
 import type { Session } from './session'
+import { EVERY_OPTION, parseRates, type Reading } from './signals'
 import { describeFeed, sessionEvents, type SessionStatus } from './status'
 import { feedPage, viewMessage, WALL_PAGE } from './viewer'
 
@@ -51,6 +53,23 @@ const isOurs = ({ url, headers }: Request, port: number | undefined) => {
 	)
 }
 
+const ended = (error: unknown) => ({ done: false as const, value: [{ error: messageOf(error) }] })
+
+/** `passes` as lines of JSON, sent as fast as its reader takes them; answers once the first pass is in, so a device that can't be read is an error, not an empty stream. One that fails later ends with a line saying why (`readingsEnded`). */
+const readingLines = async (passes: AsyncIterator<readonly Reading[], void>, stop: () => void) => {
+	const encoder = new TextEncoder()
+	const first = [await passes.next()]
+	return new ReadableStream<Uint8Array>({
+		pull: async (controller) => {
+			const { done, value } = first.pop() ?? (await passes.next().catch(ended))
+			const lines = done ? [] : value.map((line) => `${JSON.stringify(line)}\n`)
+			if (lines.length > 0) controller.enqueue(encoder.encode(lines.join('')))
+			if (done || 'error' in (value[0] ?? {})) controller.close()
+		},
+		cancel: stop,
+	})
+}
+
 const html = (page: string) =>
 	new Response(page, { headers: { 'content-type': 'text/html', 'cache-control': 'no-store' } })
 const streamed = (body: ReadableStream<Uint8Array>, type: string) =>
@@ -77,7 +96,12 @@ const show = (session: Session, viewer: ServerWebSocket<Viewer>) => {
 	)
 }
 
-type Served = { session: Session; devices: Pick<Devices, 'offers' | 'isPhone'>; log: Log }
+type Served = {
+	session: Session
+	devices: Pick<Devices, 'offers' | 'isPhone'>
+	readings: Pick<ReadingsHub, 'read'>
+	log: Log
+}
 type Route = {
 	/** What it is for; none for one only hwio's own pages ask. */
 	help?: string
@@ -90,7 +114,10 @@ const feedReader =
 		parseFeed(query.get('feed') ?? '', isPhone)
 
 /** Every address a session answers at, bar the pages' `/ws`. */
-const routesOf = ({ session, devices, log }: Served, feedIn: ReturnType<typeof feedReader>): Record<string, Route> => ({
+const routesOf = (
+	{ session, devices, readings, log }: Served,
+	feedIn: ReturnType<typeof feedReader>,
+): Record<string, Route> => ({
 	'GET /': {
 		help: 'a page of every feed, live; ?feed=<feed>: that feed alone, for a browser or an OBS Browser Source',
 		answer: (_, query) => {
@@ -137,6 +164,20 @@ const routesOf = ({ session, devices, log }: Served, feedIn: ReturnType<typeof f
 	'GET /devices': {
 		help: 'each device and the streams it offers',
 		answer: async () => Response.json(await devices.offers()),
+	},
+	'GET /sensors': {
+		help: '?device=<device>[&every=<rates>][&once][&as=<name>]: its readings, a line of JSON each (`hwio cat <device>:sensors --every <rates>`; `once`: `hwio snap`), read once for all who ask; `GET /feeds` lists each reader by `as`, else its User-Agent',
+		answer: async (request, query) => {
+			const device = query.get('device')
+			if (!device) throw new Error('sensors takes ?device=<device>')
+			const every = query.get('every') ?? EVERY_OPTION.default
+			if (!EVERY_OPTION.pattern.test(every)) throw new Error(`every takes ${EVERY_OPTION.expected}`)
+			const left = new AbortController()
+			const signal = AbortSignal.any([request.signal, left.signal])
+			const who = query.get('as') ?? request.headers.get('user-agent') ?? undefined
+			const passes = readings.read(deviceOf(device), parseRates(every), { once: query.has('once'), signal, who })
+			return streamed(await readingLines(passes, () => left.abort()), 'application/x-ndjson')
+		},
 	},
 	'GET /wall': {
 		answer: () =>

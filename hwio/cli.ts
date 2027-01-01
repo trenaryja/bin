@@ -47,10 +47,11 @@ import { runMenu } from './menu'
 import { obsRequest, offerFeeds } from './obs'
 import { becomeApp } from './ownApp'
 import { catFeed, catReadings, snapFeed, stopSignal, watchEvents } from './pipes'
+import { deviceReadings } from './readingsHub'
 import { serveSession } from './serve'
 import { startSession } from './session'
 import { SENSORS } from './signals'
-import { formatSession, type SessionStatus } from './status'
+import { sessionText } from './status'
 import { checkTime, formatTime, systemMs, timeServers } from './time'
 import { installHint } from './tools'
 
@@ -114,6 +115,7 @@ cat     A feed as MPEG-TS on stdout, playable from its first byte, until the rea
         {"at","errorMs","device","name","value","unit"}. \`at\` is true time (UTC, see time) and
         errorMs how far off it can be, absent while no time server answers; units are UCUM's codes (Cel, %, W, lx,
         deg, dB[mW], By…). \`hwio cat ${LOCAL}:${SENSORS} | jq 'select(.name == "battery")'\`
+        Through a running \`hwio up\`, all who ask share one read of a device (ls lists them), dated by its --time.
 url     The address the running \`hwio up\` serves a feed at, as cat gives it, for players that open URLs:
         \`iina "$(hwio url spare-phone)"\`, VLC.
 snap    One frame of a camera or screen feed on stdout, decoded by ffmpeg; same sources as cat. Of ${SENSORS}:
@@ -252,14 +254,16 @@ const up = async (
 	askAsHwio(log)
 	await Promise.try(() => parseStreamOptions(options, AUTO)).catch((error: unknown) => usageError(messageOf(error)))
 	await warnNoBurst(feeds, devices, log)
+	const readings = deviceReadings(devices, options.time)
 	const session = startSession({
 		devices,
 		options: (device) => parseStreamOptions(optionsOf(device), AUTO),
 		chains,
 		lingerMs: Number(options.linger) * 1000,
+		sensors: readings.reading,
 		log,
 	})
-	const server = await serveSession({ session, port: Number(options.port), devices, log })
+	const server = await serveSession({ session, port: Number(options.port), devices, readings, log })
 	const over = new AbortController()
 	try {
 		const tty = process.stdin.isTTY && process.stderr.isTTY
@@ -279,13 +283,10 @@ const up = async (
 		over.abort()
 		await server.stop()
 		log('stopping…')
-		await session.close()
+		await Promise.all([session.close(), readings.close()])
 		await releaseAdb()
 	}
 }
-
-const printSession = (session: SessionStatus, json: boolean) =>
-	console.log(json ? JSON.stringify(session, undefined, 2) : formatSession(session))
 
 const everyDevice = async ({ computers }: Devices) => {
 	if (!Bun.which('adb')) warn(`no phone is listed: ${installHint('adb')}`)
@@ -329,7 +330,7 @@ const switchFeeds = async (
 	if (command === 'on' && specs.length === 0) return usageError(`hwio on needs feeds: ${FEED}...`)
 	const feeds = await parseFeeds(specs, devices)
 	const to = command === 'on'
-	printSession(await controlSession(values.port, { feeds: feeds.map(feedSpec), to }), values.json)
+	console.log(sessionText(await controlSession(values.port, { feeds: feeds.map(feedSpec), to }), values.json))
 }
 
 const pipeFeed = async (
@@ -454,7 +455,7 @@ const run = async (
 	}
 	const port = Number(options.port)
 	if (command === 'on' || command === 'off') return switchFeeds(command, rest, { port, json: values.json, devices })
-	if (command === 'ls') return void printSession(await controlSession(port), values.json)
+	if (command === 'ls') return void console.log(sessionText(await controlSession(port), values.json))
 	if (command === 'watch') return watchEvents(port, values.json)
 	if (command === 'cat' || command === 'url' || command === 'snap')
 		return pipeFeed(command, rest, { optionsOf, devices }, values)

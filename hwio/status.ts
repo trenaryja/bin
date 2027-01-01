@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { describeLatency, Latency } from './clock'
 import { feedName, ORIENTS, STREAM, type Stream } from './core'
 import type { Log } from './log'
+import { SENSORS } from './signals'
 
 /** Where a feed stands in a session. `retrying` keeps trying with backoff until it's turned off: a phone asleep, rebooting or off Wi-Fi comes back by itself. `failed` is a request the phone can never meet (a lens it lacks, cameras it can't stream together); turning the feed off and on tries again. `learned` is what the session found best for the feed's set and applies itself (a relay path), until its entry in the learned file is removed. */
 export const FeedStatus = z.object({
@@ -75,10 +76,15 @@ export const PhoneHealth = z.object({
 export type PhoneHealth = z.infer<typeof PhoneHealth>
 
 /** What `hwio ls --json` prints: every feed, the health of each phone streaming one, and each phone's orientation. */
+/** One reader of a `sensors` feed: what it calls itself (`as`, else its User-Agent), what it asks, and since when. */
+const SensorsReader = z.object({ who: z.string(), every: z.string(), since: z.string() })
+
 export const SessionStatus = z.object({
 	feeds: z.array(FeedStatus),
 	phones: z.record(z.string(), PhoneHealth),
 	orient: z.record(z.string(), z.enum(ORIENTS)),
+	/** Each device whose `sensors` feed is being read through the session: what is asked of it (`--every`, united) and each reader. */
+	sensors: z.array(z.object({ device: z.string(), every: z.string(), readers: z.array(SensorsReader) })).optional(),
 })
 export type SessionStatus = z.infer<typeof SessionStatus>
 
@@ -167,21 +173,31 @@ export const sessionEvents = (before: SessionStatus | undefined, after: SessionS
 	]
 }
 
+const clockTime = (at: string) => new Date(at).toTimeString().slice(0, 8)
+
 export const formatEvent = (event: SessionEvent) => {
-	const time = new Date(event.at).toTimeString().slice(0, 8)
+	const time = clockTime(event.at)
 	if (event.type === 'feed') return `${time}  ${feedName(event.feed)}  ${describeFeed(event)}`
 	if (event.type === 'phone') return `${time}  ${event.phone}  ${describeHealth(event)}`
 	return `${time}  ${event.phone}  ⚠ ${event.warning}`
 }
 
-export const formatSession = ({ feeds, phones }: SessionStatus) => {
-	if (feeds.length === 0) return 'no feeds yet — `hwio on <device>[:<stream>]`'
+export const formatSession = ({ feeds, phones, sensors = [] }: SessionStatus) => {
+	if (feeds.length === 0 && sensors.length === 0) return 'no feeds yet — `hwio on <device>[:<stream>]`'
+	const read = sensors.map(({ device, readers, every }) => ({ name: `${device}:${SENSORS}`, readers, every }))
 	const width = Math.max(
 		...feeds.map(({ feed }) => feedName(feed).length),
+		...read.map(({ name }) => name.length),
 		...R.keys(phones).map((phone) => phone.length),
 	)
 	return [
 		...feeds.map((status) => `${feedName(status.feed).padEnd(width)}  ${describeFeed(status)}`),
+		...read.flatMap(({ name, readers, every }) => [
+			`${name.padEnd(width)}  read by ${readers.length}, --every ${every}`,
+			...readers.map(
+				(reader) => `${''.padEnd(width)}    ${reader.who}, --every ${reader.every}, since ${clockTime(reader.since)}`,
+			),
+		]),
 		...(R.isEmpty(phones) ? [] : ['']),
 		...R.entries(phones).flatMap(([phone, health]) => [
 			`${phone.padEnd(width)}  ${describeHealth(health)}`,
@@ -189,3 +205,7 @@ export const formatSession = ({ feeds, phones }: SessionStatus) => {
 		]),
 	].join('\n')
 }
+
+/** A session's status as `ls` prints it: its lines, or `json`. */
+export const sessionText = (session: SessionStatus, json: boolean) =>
+	json ? JSON.stringify(session, undefined, 2) : formatSession(session)

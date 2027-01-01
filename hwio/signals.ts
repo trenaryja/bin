@@ -263,3 +263,6 @@ export const thinner = (rates: Rates) => {
 			return true
 		})
 }
+
+/** The last line of a readings stream that failed under way, where a reading would be: why. */
+export const ReadingsEnd = z.object({ error: z.string() })
