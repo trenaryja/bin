@@ -249,7 +249,11 @@ export async function* poll(
 	}
 }
 
-/** A pass's readings that are due by their own rate (`rateOf`), by their own times; the ones off dropped. Due comes half a pass early, passes never being exactly apart. */
+/**
+ * A pass's readings that are due by their own rate (`rateOf`), by their own times; the ones off dropped. Due comes half a pass early, passes never being exactly apart.
+ * - Each is due a rate after the last was, not after the last came: a device whose own beat isn't the rate asked still gives as many as asked (an accelerometer asked each 100 ms that came each 80 gave one each 160, measured).
+ * - One that comes a whole rate late starts the count again.
+ */
 export const thinner = (rates: Rates) => {
 	const rate = rateOf(rates)
 	const slackMs = passMsOf(rates) / 2
@@ -258,8 +262,9 @@ export const thinner = (rates: Rates) => {
 		pass.filter(({ name, at }) => {
 			const everyMs = rate(name)
 			const atMs = Date.parse(at)
-			if (everyMs === undefined || atMs < (due.get(name) ?? 0) - slackMs) return false
-			due.set(name, atMs + everyMs)
+			const dueMs = due.get(name) ?? atMs
+			if (everyMs === undefined || atMs < dueMs - slackMs) return false
+			due.set(name, (atMs - dueMs > everyMs ? atMs : dueMs) + everyMs)
 			return true
 		})
 }

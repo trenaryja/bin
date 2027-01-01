@@ -31,7 +31,7 @@ import javax.crypto.spec.SecretKeySpec;
  * - {@code type} is Android's ({@code android.sensor.light}), {@code name} the part's own, 1 marks the sensor Android gives by default for its type, {@code values} are {@code SensorEvent.values} as they come.
  * - {@code ns} is the event's own time on the boot clock, which {@link HwioServer#clock} lets hwio map onto its own.
  * - A sensor runs at its kind's rate ({@code light=5000}; {@code battery} for what is paired), else at the rest's; off, it isn't run.
- * - Every {@code every} ms, each sensor's newest event since the last pass is printed; at 0 every event is, as fast as the sensor gives them. {@code once} exits after the first pass.
+ * - Every {@code every} ms, what came since the last pass is printed: a steady sensor's events each its own rate apart, any other's newest; at 0 every event is, as fast as the sensor gives them. {@code once} exits after the first pass.
  * - A paired Bluetooth device's battery is a line too, of type {@code bluetooth.battery}: {@link #batteries}.
  * - A one-shot sensor (significant motion) is armed again a pass after it fires.
  * - A sensor reports no slower than its own slowest rate, and as fast as any other app has it running; Android holds a pass's events and hands them over together.
@@ -47,6 +47,10 @@ final class Sensors implements SensorEventListener {
   private final long rearmMs;
   private final Map<Sensor, float[]> newest = new LinkedHashMap<>();
   private final Map<Sensor, Long> times = new java.util.concurrent.ConcurrentHashMap<>();
+  /** Each sensor that reports at a steady rate: {@code {the least ns between two of its events kept, the ns its next is due}}. */
+  private final Map<Sensor, long[]> steady = new HashMap<>();
+  /** The steady sensors' events kept since the last pass, a line each. */
+  private final StringBuilder kept = new StringBuilder();
   /** Each connected pair of Apple's earbuds' keys by its address, {@code {identity, battery}}, held for this run only and never written or said; none where it gave none. */
   private final Map<String, byte[][]> keys = new java.util.concurrent.ConcurrentHashMap<>();
   /** The earbuds last heard, by the address of the pair whose key knows them, "" for the strongest of the rest: {@code {<levels>\t<states>, <rssi>, <ns>}}. */
@@ -94,8 +98,10 @@ final class Sensors implements SensorEventListener {
         @Override
         public void run() {
           if (once) sensors.batteries(bluetooth);
+          System.out.print(sensors.kept);
           sensors.newest.forEach((sensor, values) -> System.out.println(sensors.line(sensor, sensors.times.get(sensor), values)));
           System.out.flush();
+          sensors.kept.setLength(0);
           sensors.newest.clear();
           if (once) HwioServer.exit(0);
           handler.postDelayed(this, everyMs);
@@ -272,6 +278,8 @@ final class Sensors implements SensorEventListener {
         ask(sensor, rateMs, everyMs);
       }, Math.max(rateMs, rearmMs));
     }
+    // Three quarters of its rate: asked at 20 ms, a Pixel 10 Pro XL's accelerometer came 19 to 21 ms apart (measured).
+    if (sensor.getReportingMode() == Sensor.REPORTING_MODE_CONTINUOUS) steady.put(sensor, new long[] {rateMs * 750_000, Long.MIN_VALUE});
     manager.registerListener(this, sensor, (int) Math.min(rateMs * 1000, Integer.MAX_VALUE), (int) Math.min(everyMs * 1000, Integer.MAX_VALUE), handler);
   }
 
@@ -289,10 +297,18 @@ final class Sensors implements SensorEventListener {
       System.out.flush();
       return;
     }
+    // A steady sensor's events are kept by their own times, each its rate after the last: the newest of a pass alone lost 1 in 10 of an accelerometer's at 20 ms, the pass and the sensor drifting past each other (measured).
+    long[] pace = steady.get(sensor);
+    if (pace != null) {
+      if (ns < pace[1]) return;
+      pace[1] = ns + pace[0];
+      kept.append(line(sensor, ns, values)).append('\n');
+      return;
+    }
     // Android hands every event of a sensor the same array: copied into the one kept for it.
-    float[] kept = newest.get(sensor);
-    if (kept == null || kept.length != values.length) newest.put(sensor, values.clone());
-    else System.arraycopy(values, 0, kept, 0, values.length);
+    float[] last = newest.get(sensor);
+    if (last == null || last.length != values.length) newest.put(sensor, values.clone());
+    else System.arraycopy(values, 0, last, 0, values.length);
   }
 
   @Override
