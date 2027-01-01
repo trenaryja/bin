@@ -7,7 +7,7 @@ import { ffmpegArgs, PACKED } from './ffmpeg'
 import { linux } from './linux'
 import { mac } from './mac'
 import { processGroup, streamFrom, type StreamRun } from './processGroup'
-import { poll, type Signal, systemSignals } from './signals'
+import { type Asker, asker, poll, type Signal, systemSignals } from './signals'
 import { toolPath } from './tools'
 import { windows } from './windows'
 
@@ -31,7 +31,7 @@ export type Platform = {
 	encoder: (codec: StreamOptions['codec'], bitrate: number) => Promise<Encoder>
 	clock: () => ClockOffset
 	/** Opens what reads the computer's own signals, a pass a call; a system hwio reads none on has none. */
-	signals?: () => () => Signal[] | Promise<Signal[]>
+	signals?: (ask: Asker) => () => Signal[] | Promise<Signal[]>
 	/** Whether the system lets this app use `source`; `why` says what the person must do. */
 	access: (source: Source) => { allowed: true; why?: string } | { allowed: false; why: string }
 }
@@ -222,7 +222,8 @@ export const computerDriver: Driver = {
 	},
 	health: () => Promise.resolve(undefined),
 	readings: (args) => {
-		const [read, system] = [platform().signals?.(), systemSignals()]
+		const ask = asker(args.rates)
+		const [read, system] = [platform().signals?.(ask), systemSignals(ask)]
 		return poll(async () => [...((await read?.()) ?? []), ...system()], args)
 	},
 	hardware: async () => ({

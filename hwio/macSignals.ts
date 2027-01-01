@@ -4,7 +4,7 @@ import { earbudsNear } from './macEarbuds'
 import { macTraffic } from './macTraffic'
 import { cstring, type Objc, objc } from './objc'
 import { isApp } from './ownApp'
-import { type Found, numbered, slug, timed } from './signals'
+import { type Asker, type Found, numbered, slug, timed } from './signals'
 
 /** The sensors a Mac gives any program, no admin asked, through calls Apple doesn't document: each kind's HID usage page and usage, and the event type its value comes as. */
 const SENSORS = [
@@ -29,8 +29,13 @@ const SIDES = ['left', 'right'] as const
 /** The percent between two levels earbuds can say in a broadcast. */
 const LEVEL_STEP = 10
 
+const thermal = (cocoa: Objc) => {
+	const state = Number(cocoa.send(cocoa.send(cocoa.classOf('NSProcessInfo'), 'processInfo'), 'thermalState') ?? 0)
+	return THERMAL[state] ?? String(state)
+}
+
 /** What a Mac's body tells, no admin asked: how far its lid is open, how bright each screen that says is, its Wi-Fi link, and the battery of each thing joined to it. */
-const body = (cocoa: Objc) => {
+const body = (cocoa: Objc, ask: Asker) => {
 	const { symbols: io } = dlopen('/System/Library/Frameworks/IOKit.framework/IOKit', {
 		IOHIDManagerCreate: { args: [FFIType.ptr, FFIType.u32], returns: FFIType.ptr },
 		IOHIDManagerSetDeviceMatching: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.void },
@@ -63,7 +68,8 @@ const body = (cocoa: Objc) => {
 	const hinge = cocoa.send(io.IOHIDManagerCopyDevices(hinges), 'anyObject')
 	if (hinge) io.IOHIDDeviceOpen(hinge, 0)
 
-	const near = isApp() ? earbudsNear(cocoa) : undefined
+	const joined = ask('battery')
+	const near = joined.wanted && isApp() ? earbudsNear(cocoa) : undefined
 	const began = Date.now()
 
 	const lid = (): Found[] => {
@@ -148,25 +154,28 @@ const body = (cocoa: Objc) => {
 			]
 		})
 	}
-	const read = () => [...lid(), ...numbered([...brightness(), ...accessories()]), ...wifi()]
+	const [hinged, bright, linked] = (['lid', 'brightness', 'wifi'] as const).map((head) => ask(head).due)
+	const read = () => [
+		...(hinged?.() ? lid() : []),
+		...numbered([...(bright?.() ? brightness() : []), ...(joined.due() ? accessories() : [])]),
+		...(linked?.() ? wifi() : []),
+	]
 	/** Waits, a first pass only, for earbuds joined to the Mac to be heard: they speak seconds apart, and one pass would miss them. */
 	const settle = async () => {
 		for (;;) {
-			const names = near ? cocoa.pooled(accessories).map(({ name }) => name) : []
+			if (!near || Date.now() - began >= EARBUDS_WAIT_MS) return
+			const names = cocoa.pooled(accessories).map(({ name }) => name)
 			const waits =
 				names.some((name) => /\.(?:left|right)$/.test(name)) && names.every((name) => !name.endsWith('.worn'))
-			if (!waits || Date.now() - began >= EARBUDS_WAIT_MS) return
+			if (!waits) return
 			await Bun.sleep(50)
 		}
 	}
 	return { read, settle }
 }
 
-/** Reads a Mac's signals: every temperature sensor and the light sensor, each fan, how hard heat presses, its battery's state, wear and the power it draws, its `body`, and the bytes it has moved (`macTraffic`). One pass took 140 ms on an M4 MacBook Pro, the first 660 (measured). */
-export const macSignals = () => {
-	const cocoa = objc(['IOKit', 'CoreWLAN', 'CoreBluetooth'])
-	const bodily = body(cocoa)
-	const traffic = macTraffic(cocoa)
+/** Reads each of `SENSORS` that is asked for by name: a sensor's name is known before it is read. */
+const sensed = (cocoa: Objc, ask: Asker) => {
 	const { symbols: io } = dlopen('/System/Library/Frameworks/IOKit.framework/IOKit', {
 		IOHIDEventSystemClientCreate: { args: [FFIType.ptr], returns: FFIType.ptr },
 		IOHIDEventSystemClientSetMatching: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
@@ -175,6 +184,55 @@ export const macSignals = () => {
 		IOHIDServiceClientGetRegistryID: { args: [FFIType.ptr], returns: FFIType.ptr },
 		IOHIDServiceClientCopyEvent: { args: [FFIType.ptr, FFIType.i64, FFIType.i32, FFIType.i64], returns: FFIType.ptr },
 		IOHIDEventGetFloatValue: { args: [FFIType.ptr, FFIType.i32], returns: FFIType.f64 },
+	})
+	type Id = Parameters<typeof cocoa.textOf>[0]
+	const described = (object: Id) => cocoa.textOf(cocoa.send(object, 'description'))
+	const clients = SENSORS.map((sensor) => {
+		const client = io.IOHIDEventSystemClientCreate(null)
+		const matching = `<dict><key>PrimaryUsagePage</key><integer>${sensor.page}</integer><key>PrimaryUsage</key><integer>${sensor.usage}</integer></dict>`
+		io.IOHIDEventSystemClientSetMatching(client, cocoa.plist(matching))
+		return { ...sensor, client, due: ask(sensor.kind).due }
+	})
+	return () =>
+		clients.flatMap(({ kind, unit, type, client, due }) => {
+			if (!due()) return []
+			const services = io.IOHIDEventSystemClientCopyServices(client)
+			const listed = R.times(Number(cocoa.send(services, 'count') ?? 0), (i) => {
+				const service = cocoa.send(services, 'objectAtIndex:', i)
+				const label = cocoa.textOf(
+					cocoa.send(io.IOHIDServiceClientCopyProperty(service, cocoa.nsString('Product')), 'autorelease'),
+				)
+				const id = Number(described(io.IOHIDServiceClientGetRegistryID(service)))
+				return { service, id, name: [kind, slug(label)].filter(Boolean).join('.') }
+			})
+			// Several sensors share a name; the registry's order numbers them the same way at every pass.
+			const found = numbered(listed.toSorted((a, b) => a.id - b.id))
+				.filter(({ name }) => ask.wants(name))
+				.flatMap(({ service, name }) =>
+					timed(() => {
+						const event = io.IOHIDServiceClientCopyEvent(service, type, 0, 0)
+						// Four decimals: a sensor counts in 65536ths, where 32.8 reads 32.79998779296875.
+						const value = event ? Number(io.IOHIDEventGetFloatValue(event, type * 2 ** 16).toFixed(4)) : NaN
+						if (event) cocoa.send(event, 'release')
+						return [{ name, value, unit }]
+					}),
+				)
+			cocoa.send(services, 'release')
+			// A sensor with nothing behind it answers far below what any temperature can be (-9201 °C, measured).
+			return found.filter(({ value }) => typeof value === 'number' && value > ABSOLUTE_ZERO_C)
+		})
+}
+
+/** Reads a Mac's signals: every temperature sensor and the light sensor, each fan, how hard heat presses, its battery's state, wear and the power it draws, its `body`, and the bytes it has moved (`macTraffic`). One pass took 140 ms on an M4 MacBook Pro, the first 660 (measured). */
+export const macSignals = (ask: Asker) => {
+	const cocoa = objc(['IOKit', 'CoreWLAN', 'CoreBluetooth'])
+	const [bodily, traffic, sensors] = [body(cocoa, ask), macTraffic(cocoa, ask), sensed(cocoa, ask)]
+	const [heat, fanned, powered] = [
+		ask('thermal').due,
+		ask('fan').due,
+		ask('battery', 'charging', 'plugged', 'power').due,
+	]
+	const { symbols: io } = dlopen('/System/Library/Frameworks/IOKit.framework/IOKit', {
 		IOServiceOpen: { args: [FFIType.u32, FFIType.u32, FFIType.u32, FFIType.ptr], returns: FFIType.i32 },
 		IOConnectCallStructMethod: {
 			args: [FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr],
@@ -187,14 +245,7 @@ export const macSignals = () => {
 			returns: FFIType.i32,
 		},
 	})
-	type Id = Parameters<typeof cocoa.textOf>[0]
-	const described = (object: Id) => cocoa.textOf(cocoa.send(object, 'description'))
-	const clients = SENSORS.map((sensor) => {
-		const client = io.IOHIDEventSystemClientCreate(null)
-		const matching = `<dict><key>PrimaryUsagePage</key><integer>${sensor.page}</integer><key>PrimaryUsage</key><integer>${sensor.usage}</integer></dict>`
-		io.IOHIDEventSystemClientSetMatching(client, cocoa.plist(matching))
-		return { ...sensor, client }
-	})
+	const described = (object: Parameters<typeof cocoa.textOf>[0]) => cocoa.textOf(cocoa.send(object, 'description'))
 	const battery = io.IOServiceGetMatchingService(0, io.IOServiceMatching(cstring('AppleSmartBattery')))
 
 	const { symbols: mach } = dlopen('/usr/lib/libSystem.B.dylib', { task_self_trap: { args: [], returns: FFIType.u32 } })
@@ -206,7 +257,7 @@ export const macSignals = () => {
 		ptr(controller),
 	)
 	/** Asks the Mac's controller (SMC) one thing of a four-letter `key`: `SMC.info`, or `SMC.read` of `size` bytes. */
-	const ask = (key: string, question: number, size = 0) => {
+	const smc = (key: string, question: number, size = 0) => {
 		const [request, reply] = [new Uint8Array(SMC.bytes), new Uint8Array(SMC.bytes)]
 		const [asked, answer] = [new DataView(request.buffer), new DataView(reply.buffer)]
 		asked.setUint32(0, Buffer.from(key).readUInt32BE(0), true)
@@ -225,35 +276,11 @@ export const macSignals = () => {
 	}
 	/** Each fan's speed, where the controller counts fans and gives a speed as a float, as Apple silicon does (measured: M4 Pro, one fan). */
 	const fans = () =>
-		R.range(0, ask('FNum', SMC.read, 1)?.getUint8(SMC.data) ?? 0).flatMap((fan) => {
+		R.range(0, smc('FNum', SMC.read, 1)?.getUint8(SMC.data) ?? 0).flatMap((fan) => {
 			const key = `F${fan}Ac`
-			const size = ask(key, SMC.info)?.getUint32(SMC.size, true)
-			const speed = size === 4 ? ask(key, SMC.read, size)?.getFloat32(SMC.data, true) : undefined
+			const size = smc(key, SMC.info)?.getUint32(SMC.size, true)
+			const speed = size === 4 ? smc(key, SMC.read, size)?.getFloat32(SMC.data, true) : undefined
 			return speed === undefined ? [] : { name: `fan.${fan + 1}`, value: Math.round(speed), unit: '/min' }
-		})
-
-	const sensors = () =>
-		clients.flatMap(({ kind, unit, type, client }) => {
-			const services = io.IOHIDEventSystemClientCopyServices(client)
-			const found = Array.from({ length: Number(cocoa.send(services, 'count') ?? 0) }, (_, i) => {
-				const service = cocoa.send(services, 'objectAtIndex:', i)
-				const label = cocoa.textOf(
-					cocoa.send(io.IOHIDServiceClientCopyProperty(service, cocoa.nsString('Product')), 'autorelease'),
-				)
-				const [signal] = timed(() => {
-					const event = io.IOHIDServiceClientCopyEvent(service, type, 0, 0)
-					// Four decimals: a sensor counts in 65536ths, where 32.8 reads 32.79998779296875.
-					const value = event ? Number(io.IOHIDEventGetFloatValue(event, type * 2 ** 16).toFixed(4)) : NaN
-					if (event) cocoa.send(event, 'release')
-					return [{ name: [kind, slug(label)].filter(Boolean).join('.'), value, unit }]
-				})
-				return { signal, id: Number(described(io.IOHIDServiceClientGetRegistryID(service))) }
-			})
-			cocoa.send(services, 'release')
-			// A sensor with nothing behind it answers far below what any temperature can be (-9201 °C, measured).
-			const real = found.filter(({ signal }) => typeof signal?.value === 'number' && signal.value > ABSOLUTE_ZERO_C)
-			// Several sensors share a name; the registry's order numbers them the same way at every pass.
-			return numbered(real.toSorted((a, b) => a.id - b.id).flatMap(({ signal }) => (signal ? [signal] : [])))
 		})
 
 	const power = () => {
@@ -298,16 +325,13 @@ export const macSignals = () => {
 		await bodily.settle()
 		return cocoa.pooled(() => [
 			...sensors(),
-			...timed(() => {
-				const state = Number(cocoa.send(cocoa.send(cocoa.classOf('NSProcessInfo'), 'processInfo'), 'thermalState') ?? 0)
-				return [
-					{ name: 'thermal', value: THERMAL[state] ?? String(state) },
-					...fans(),
-					...power(),
-					...bodily.read(),
-					...traffic(),
-				]
-			}),
+			...timed(() => [
+				...(heat() ? [{ name: 'thermal', value: thermal(cocoa) }] : []),
+				...(fanned() ? fans() : []),
+				...(powered() ? power() : []),
+				...bodily.read(),
+				...traffic(),
+			]),
 		])
 	}
 }

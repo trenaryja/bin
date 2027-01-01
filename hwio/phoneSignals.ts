@@ -1,24 +1,30 @@
 import { adb$ } from './adb'
-import { type Found, numbered, timedLater } from './signals'
+import { type Asker, type Found, numbered, timedLater } from './signals'
 import { THERMAL } from './status'
 
 /** Android's code for a battery taking charge (`BatteryManager.BATTERY_STATUS_CHARGING`). */
 const CHARGING = 2
 const KB = 1024
 
-/** `dumpsys battery`, `dumpsys thermalservice` and /proc/meminfo's two lines -> the phone's signals: battery, every temperature its thermal HAL names, how hard heat presses (`THERMAL`), memory. */
+/** What `dumpsys thermalservice` says the phone's thermal HAL reads now. */
+const halOf = (dump: string) => dump.split('Current temperatures from HAL:', 2)[1]?.split(/^\S/m, 1)[0] ?? ''
+
+/** Any of `dumpsys battery`, `dumpsys thermalservice` and /proc/meminfo's two lines -> what they tell of the phone's signals: battery, every temperature its thermal HAL names, how hard heat presses (`THERMAL`), memory. */
 export const parseSignals = (dump: string): Found[] => {
 	const field = (name: string) => Number(new RegExp(String.raw`^\s*${name}:\s+(\S+)`, 'm').exec(dump)?.[1])
-	const hal = dump.split('Current temperatures from HAL:', 2)[1]?.split(/^\S/m, 1)[0] ?? ''
-	const temperatures = hal
+	const temperatures = halOf(dump)
 		.matchAll(/mValue=([\d.-]+),.*?mName=([^,}]+)/g)
 		.map(([, value, name]) => ({ name: `temperature.${name}`, value: Number(value), unit: 'Cel' }))
 		.toArray()
 	const thermal = THERMAL[field('Thermal Status')]
 	const found: Found[] = [
 		{ name: 'battery', value: (field('level') / field('scale')) * 100, unit: '%' },
-		{ name: 'charging', value: field('status') === CHARGING },
-		{ name: 'plugged', value: /^\s*\w+ powered: true/m.test(dump) },
+		...(Number.isNaN(field('status'))
+			? []
+			: [
+					{ name: 'charging', value: field('status') === CHARGING },
+					{ name: 'plugged', value: /^\s*\w+ powered: true/m.test(dump) },
+				]),
 		{ name: 'battery.voltage', value: field('voltage') / 1000, unit: 'V' },
 		...temperatures,
 		// The battery service's own, in tenths, where the HAL names none.
@@ -32,10 +38,22 @@ export const parseSignals = (dump: string): Found[] => {
 	return numbered(found.filter(({ value }) => !Number.isNaN(value)))
 }
 
-/** `serial`'s signals in one adb shell: dated to the middle of the trip there and back. */
-export const phoneSignals = (serial: string) =>
-	timedLater(async () =>
-		parseSignals(
-			await adb$`adb -s ${serial} shell ${'dumpsys battery; dumpsys thermalservice; grep -E "^(MemAvailable|MemTotal):" /proc/meminfo'}`.text(),
-		),
-	)
+/** `serial`'s signals that are due, in one adb shell of only the commands that tell them, none where none is: dated to the middle of the trip there and back. */
+export const phoneSignals = (serial: string, ask: Asker) => {
+	const [levels, spare] = [ask('battery', 'charging', 'plugged').due, ask('temperature').due]
+	// The battery service has the battery's temperature too: asked for it until the thermal HAL is seen to name it.
+	const hal = { named: false }
+	const parts = [
+		{ command: 'dumpsys battery', due: () => [levels(), !hal.named && spare()].some(Boolean) },
+		{ command: 'dumpsys thermalservice', due: ask('temperature', 'thermal').due },
+		{ command: 'grep -E "^(MemAvailable|MemTotal):" /proc/meminfo', due: ask('memory').due },
+	]
+	return () =>
+		timedLater(async () => {
+			const commands = parts.filter(({ due }) => due()).map(({ command }) => command)
+			if (commands.length === 0) return []
+			const dump = await adb$`adb -s ${serial} shell ${commands.join('; ')}`.text()
+			hal.named ||= /mName=battery[,}]/.test(halOf(dump))
+			return parseSignals(dump)
+		})
+}

@@ -24,7 +24,7 @@ import type { Log } from './log'
 import { MEMORY_COMMAND, parseMemory } from './memory'
 import { parseSensor, sensorKinds } from './phoneSensors'
 import { phoneSignals } from './phoneSignals'
-import { paced, poll, type ReadingsArgs, type Signal } from './signals'
+import { asker, poll, type ReadingsArgs, type Signal } from './signals'
 import { parseHealth } from './status'
 import { toolPath } from './tools'
 
@@ -473,7 +473,7 @@ export const phoneDriver = (phone: string, resolve: string): Driver => ({
 		const serial = await resolvePhone(phone, resolve)
 		const sensors = await sensorsRun(serial, args)
 		try {
-			const told = paced(() => phoneSignals(serial), args.rates)
+			const told = phoneSignals(serial, asker(args.rates))
 			yield* poll(async () => [...(await told()), ...(await sensors.read())], args)
 		} finally {
 			await sensors.stop()

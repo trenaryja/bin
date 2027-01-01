@@ -13,7 +13,7 @@ export const EVERY_OPTION = {
 	default: '1',
 	pattern: /^(?:\d+(?:\.\d+)?|off)(?:,[a-z0-9.-]+=(?:\d+(?:\.\d+)?|off))*$/,
 	expected: 'seconds (0 or more) or off, then any name=seconds or name=off',
-	help: "seconds between two readings of a device's sensors feed; 0 = as fast as the device answers. Readings that should differ follow by name, with their own seconds or off: 1,accelerometer=0,light=5,gyroscope=off. A name covers what it heads (temperature: every temperature.…), the longest that fits wins, and off first leaves only the named. A phone runs only the sensors asked for, each at its own rate. at 1 a MacBook's 120 readings cost 1% of one core (measured, M4)",
+	help: "seconds between two readings of a device's sensors feed; 0 = as fast as the device answers. Readings that should differ follow by name, with their own seconds or off: 1,accelerometer=0,light=5,gyroscope=off. A name covers what it heads (temperature: every temperature.…), the longest that fits wins, and off first leaves only the named. A device reads only what is asked for, each kind at its own rate. at 1 a MacBook's 120 readings cost 1 to 2% of one core, its light alone (off,light=1) under 0.5% (measured, M4)",
 } as const satisfies OptionShape
 
 /** `--every` as asked: the rate of what isn't named, and of each name; no rate is off. */
@@ -52,6 +52,32 @@ export const passMsOf = ({ everyMs, named }: Rates) => {
 		throw new Error('--every off names nothing to read: name a reading with its seconds (off,battery=5)')
 	return Math.min(...asked)
 }
+
+/**
+ * For a reader that can spare its computer work: whether the readings under `heads` (as `rateOf` heads them) are `wanted` at all, and at each pass whether they are `due`, by the fastest rate asked of any (half a pass early, as `thinner`).
+ * - `wants` says whether a reading of one name is asked at all: a reader that knows a name before it reads skips what isn't.
+ */
+export const asker = (rates: Rates) => {
+	const rate = rateOf(rates)
+	const slackMs = passMsOf(rates) / 2
+	const part = (...heads: string[]) => {
+		const asked = heads.flatMap((head) => [
+			rate(head),
+			...rates.named.filter(([name]) => name.startsWith(`${head}.`)).map(([name]) => rate(name)),
+		])
+		const everyMs = Math.min(...asked.filter(R.isDefined))
+		const next = { dueMs: 0 }
+		const due = () => {
+			const nowMs = performance.now()
+			if (nowMs < next.dueMs) return false
+			next.dueMs = nowMs + everyMs - slackMs
+			return everyMs !== Infinity
+		}
+		return { wanted: everyMs !== Infinity, due }
+	}
+	return Object.assign(part, { wants: (name: string) => rate(name) !== undefined })
+}
+export type Asker = ReturnType<typeof asker>
 
 /** The options a sensors feed is read with. */
 export const READ_OPTIONS = { every: EVERY_OPTION, time: TIME_OPTION } as const
@@ -95,7 +121,7 @@ export const slug = (label: string) =>
 		.replaceAll(/^-|-$/g, '')
 
 /** `signals` with each name borne once: a second of the same name is numbered (`-2`), in the order given. */
-export const numbered = <T extends Found>(signals: readonly T[]) => {
+export const numbered = <T extends { name: string }>(signals: readonly T[]) => {
 	const taken = new Map<string, number>()
 	return signals.map((signal) => {
 		const count = (taken.get(signal.name) ?? 0) + 1
@@ -119,45 +145,54 @@ export const moved = (
 
 const spent = () =>
 	cpus().map(({ times }) => ({ busy: times.user + times.nice + times.sys + times.irq, all: R.sum(R.values(times)) }))
-const use = (busy: number, all: number) => Math.round((busy / all) * 1000) / 10
+const share = (busy: number, all: number) => Math.round((busy / all) * 1000) / 10
 
 /**
  * What every system tells of the computer it runs, pass after pass.
  * - Its load (the runnable processes, a minute's mean; none on Windows), its memory, and its system disk's room.
  * - From the second pass, how busy its processor was since the last: `cpu` the whole, `cpu.<n>` each core. One pass has no span to measure over.
  */
-export const systemSignals = () => {
+export const systemSignals = (ask: Asker) => {
 	const last = { cores: spent(), first: true }
+	const [load, cpu, memory, room] = (['load', 'cpu', 'memory', 'disk'] as const).map((head) => ask(head).due)
+	const busy = (): Found[] => {
+		const cores = spent()
+		const used = cores.map(
+			(core, i) => [core.busy - (last.cores[i]?.busy ?? 0), core.all - (last.cores[i]?.all ?? 0)] as const,
+		)
+		const measured = !last.first && used.every(([, all]) => all > 0)
+		Object.assign(last, { cores, first: false })
+		const whole = share(
+			R.sumBy(used, ([some]) => some),
+			R.sumBy(used, ([, all]) => all),
+		)
+		return measured
+			? [
+					{ name: 'cpu', value: whole, unit: '%' },
+					...used.map(([some, all], i) => ({ name: `cpu.${i + 1}`, value: share(some, all), unit: '%' })),
+				]
+			: []
+	}
 	return () =>
-		timed(() => {
-			const cores = spent()
-			const used = cores.map(
-				(core, i) => [core.busy - (last.cores[i]?.busy ?? 0), core.all - (last.cores[i]?.all ?? 0)] as const,
-			)
-			const measured = !last.first && used.every(([, all]) => all > 0)
-			Object.assign(last, { cores, first: false })
-			const disk = statfsSync(process.env.SystemDrive ? `${process.env.SystemDrive}\\` : '/')
-			return [
-				...(process.platform === 'win32' ? [] : [{ name: 'load', value: loadavg()[0] ?? 0 }]),
-				...(measured
-					? [
-							{
-								name: 'cpu',
-								value: use(
-									R.sumBy(used, ([busy]) => busy),
-									R.sumBy(used, ([, all]) => all),
-								),
-								unit: '%',
-							},
-							...used.map(([busy, all], i) => ({ name: `cpu.${i + 1}`, value: use(busy, all), unit: '%' })),
-						]
-					: []),
-				{ name: 'memory.free', value: freemem(), unit: 'By' },
-				{ name: 'memory.total', value: totalmem(), unit: 'By' },
-				{ name: 'disk.free', value: disk.bavail * disk.bsize, unit: 'By' },
-				{ name: 'disk.total', value: disk.blocks * disk.bsize, unit: 'By' },
-			]
-		})
+		timed(() => [
+			...(process.platform !== 'win32' && load?.() ? [{ name: 'load', value: loadavg()[0] ?? 0 }] : []),
+			...(cpu?.() ? busy() : []),
+			...(memory?.()
+				? [
+						{ name: 'memory.free', value: freemem(), unit: 'By' },
+						{ name: 'memory.total', value: totalmem(), unit: 'By' },
+					]
+				: []),
+			...(room?.()
+				? R.pipe(
+						statfsSync(process.env.SystemDrive ? `${process.env.SystemDrive}\\` : '/'),
+						({ bavail, blocks, bsize }) => [
+							{ name: 'disk.free', value: bavail * bsize, unit: 'By' },
+							{ name: 'disk.total', value: blocks * bsize, unit: 'By' },
+						],
+					)
+				: []),
+		])
 }
 
 /** A signal as `hwio cat <device>:sensors` prints it, one a line: dated in true time (UTC), `errorMs` how far off that can be, absent while no time server answered. */
@@ -227,19 +262,4 @@ export const thinner = (rates: Rates) => {
 			due.set(name, atMs + everyMs)
 			return true
 		})
-}
-
-/** `read`, run again only once the fastest rate among what it last gave is due (half a pass early, as `thinner`); nothing in between. */
-export const paced = (read: () => Promise<Signal[]>, rates: Rates) => {
-	const rate = rateOf(rates)
-	const slackMs = passMsOf(rates) / 2
-	const next = { dueMs: 0 }
-	return async () => {
-		const startMs = performance.now()
-		if (startMs < next.dueMs) return []
-		const signals = await read()
-		if (signals.length > 0)
-			next.dueMs = startMs + Math.min(...signals.map(({ name }) => rate(name) ?? Infinity)) - slackMs
-		return signals
-	}
 }

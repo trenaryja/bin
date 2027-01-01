@@ -240,7 +240,7 @@ export const linux = (): Platform => {
 			return { args: ffmpegArgs({ f: 'v4l2', ts: 'abs', threads: 1, input_format: format, ...opened }) }
 		},
 		encoder: encoderPicker(),
-		signals: () => linuxSignals,
+		signals: (ask) => linuxSignals(ask),
 		clock: () => {
 			const offsetMs = performance.now() - Date.now()
 			return { offsetMs, monotonicOffsetMs: offsetMs, errorMs: 1 }
